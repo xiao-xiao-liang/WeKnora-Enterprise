@@ -190,6 +190,10 @@
                         <span>{{ $t('knowledgeList.menu.duplicate') }}</span>
                       </div>
                       <template v-if="canManageKBCard(kb)">
+                        <div class="popup-menu-item" @click.stop="handleOpenKBPermissions(kb)">
+                          <t-icon class="menu-icon" name="lock-on" />
+                          <span>{{ $t('knowledgeBase.acl.menuAction') }}</span>
+                        </div>
                         <div class="popup-menu-item" @click.stop="handleSettingsById(kb.id)">
                           <t-icon class="menu-icon" name="setting" />
                           <span>{{ $t('knowledgeBase.settings') }}</span>
@@ -250,6 +254,12 @@
                       :content="$t('knowledgeList.sharedToOrgs', { count: kb.share_count })" placement="top">
                       <div class="feature-badge shared">
                         <t-icon name="share" size="14px" />
+                      </div>
+                    </t-tooltip>
+                    <t-tooltip v-if="kb.is_partial_access"
+                      :content="$t('knowledgeList.partialAccessHint')" placement="top">
+                      <div class="feature-badge role-editor">
+                        <span>{{ $t('knowledgeList.partialAccess') }}</span>
                       </div>
                     </t-tooltip>
                   </div>
@@ -421,6 +431,10 @@
                         <span>{{ $t('knowledgeList.menu.duplicate') }}</span>
                       </div>
                       <template v-if="canManageKBCard(kb)">
+                        <div class="popup-menu-item" @click.stop="handleOpenKBPermissions(kb)">
+                          <t-icon class="menu-icon" name="lock-on" />
+                          <span>{{ $t('knowledgeBase.acl.menuAction') }}</span>
+                        </div>
                         <div class="popup-menu-item" @click.stop="handleSettings(kb)">
                           <t-icon class="menu-icon" name="setting" />
                           <span>{{ $t('knowledgeBase.settings') }}</span>
@@ -483,6 +497,12 @@
                       :content="$t('knowledgeList.sharedToOrgs', { count: kb.share_count ?? 0 })" placement="top">
                       <div class="feature-badge shared">
                         <t-icon name="share" size="14px" />
+                      </div>
+                    </t-tooltip>
+                    <t-tooltip v-if="kb.is_partial_access"
+                      :content="$t('knowledgeList.partialAccessHint')" placement="top">
+                      <div class="feature-badge role-editor">
+                        <span>{{ $t('knowledgeList.partialAccess') }}</span>
                       </div>
                     </t-tooltip>
                   </div>
@@ -707,6 +727,16 @@
     </Teleport>
 
     <ContextualGuide tour="kbList" :when="showKbListContextualGuide" />
+
+    <ResourcePermissionDrawer
+      :visible="permDrawerVisible"
+      resource-type="kb"
+      :knowledge-base-id="permDrawerKbId"
+      :resource-title="permDrawerKbName"
+      :wiki-enabled="permDrawerWikiEnabled"
+      @close="permDrawerVisible = false"
+      @saved="fetchList(true)"
+    />
   </div>
 </template>
 
@@ -729,6 +759,7 @@ import { mergeAllScopeKnowledgeBases, type OwnedKnowledgeBase, type SharedKnowle
 import KnowledgeBaseEditorModal from './KnowledgeBaseEditorModal.vue'
 import KbWikiBadge from './components/KbWikiBadge.vue'
 import KbTypeAvatar from './components/KbTypeAvatar.vue'
+import ResourcePermissionDrawer from './components/ResourcePermissionDrawer.vue'
 import ResourceListToolbar from '@/components/ResourceListToolbar.vue'
 import { matchesResourceQuery } from '@/utils/resourceListSearch'
 import ResourceOriginBadge from '@/components/ResourceOriginBadge.vue'
@@ -801,6 +832,8 @@ interface KB {
   processing_count?: number;
   share_count?: number;
   is_pinned?: boolean;
+  my_permission?: string;
+  is_partial_access?: boolean;
   // creator_id is the owner-id matched against authStore.user.id when
   // gating the per-card more-menu (Settings / Delete). Empty for legacy
   // KBs created before PR 5; those fall back to the role gate.
@@ -1266,20 +1299,26 @@ const handleSettings = (kb: KB) => {
 // Legacy KBs created before PR 5 have an empty creator_id; treat
 // those as tenant-owned (Admin+ may manage) so existing KBs aren't
 // suddenly unmanageable for everyone.
+const permDrawerVisible = ref(false)
+const permDrawerKbId = ref('')
+const permDrawerKbName = ref('')
+const permDrawerWikiEnabled = ref(false)
+
+function handleOpenKBPermissions(kb: { id: string; name?: string; indexing_strategy?: { wiki_enabled?: boolean } }) {
+  openKbMenuId.value = null
+  permDrawerKbId.value = kb.id
+  permDrawerKbName.value = kb.name || ''
+  permDrawerWikiEnabled.value = Boolean(kb.indexing_strategy?.wiki_enabled)
+  permDrawerVisible.value = true
+}
+
 function canManageKBCard(kb: KB): boolean {
-  // Shared-space cards carry the org-share permission; when it exists it is
-  // the only signal that counts. A read-only (viewer) or editor share must
-  // not surface Settings/Delete even when the browsing user is an admin of
-  // their own personal workspace — the backend 3-D permission cap would 403
-  // the call anyway (#3098).
+  const aclPerm = (kb as any).my_permission as string | undefined
+  if (aclPerm) return permissionCanManageKB(aclPerm)
   const sharePermission = (kb as any).permission as string | undefined
   if (sharePermission) return permissionCanManageKB(sharePermission)
-  // Shared-card shapes that lost their permission field (pin/recents merges)
-  // are marked isMine === false; they must not fall through to the local
-  // admin/creator fallbacks either.
   if ((kb as any).isMine === false) return false
   const userId = authStore.user?.id || ''
-  // A creator demoted to Viewer no longer manages it (access.CreatorRoleFloor).
   if (kb.creator_id && userId && kb.creator_id === userId && authStore.hasRole('contributor')) return true
   return authStore.hasRole('admin')
 }

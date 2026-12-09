@@ -16,8 +16,14 @@ import (
 )
 
 type graphSearchService struct {
-	graph    interfaces.GraphSearchRepository
-	evidence interfaces.GraphSearchEvidenceRepository
+	graph     interfaces.GraphSearchRepository
+	evidence  interfaces.GraphSearchEvidenceRepository
+	aclEngine interfaces.EnterprisePermissionEngine
+}
+
+// SetEnterpriseACLEngine injects the enterprise permission engine for graph Cypher filtering.
+func (s *graphSearchService) SetEnterpriseACLEngine(aclEngine interfaces.EnterprisePermissionEngine) {
+	s.aclEngine = aclEngine
 }
 
 // NewGraphSearchService constructs the public-query provenance boundary.
@@ -42,6 +48,13 @@ func (s *graphSearchService) Search(
 	}
 	if !kb.IsGraphEnabled() {
 		return nil, apperrors.NewConflictError("Knowledge graph is not enabled for this knowledge base")
+	}
+	if s.aclEngine != nil {
+		filter, aclErr := s.aclEngine.ResolveGraphAccessFilter(ctx, kb)
+		if aclErr != nil {
+			return nil, apperrors.NewServiceUnavailableError("Cannot verify knowledge graph access")
+		}
+		ctx = types.WithGraphAccessFilter(ctx, filter)
 	}
 	ctx, cancel := context.WithTimeout(ctx, types.GraphSearchTimeout)
 	defer cancel()

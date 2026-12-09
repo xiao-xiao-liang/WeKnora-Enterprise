@@ -27,6 +27,7 @@ export const SETTINGS_SECTION_MIN_ROLE: Record<string, SettingsRoleKey> = {
   browserconnection: 'viewer',
   tenant: 'viewer',
   members: 'viewer',
+  'org-acl': 'admin',
   mymemory: 'viewer',
   memory: 'admin',
   // Members read which model each feature falls back to; editing is Admin+ inside.

@@ -183,6 +183,7 @@ type sessionService struct {
 	// allocation rows.
 	workspaceCleaner *sandboxalloc.WorkspaceCleaner
 	background       *BackgroundWork
+	aclEngine        interfaces.EnterprisePermissionEngine
 }
 
 // NewSessionService creates a new session service instance with all required dependencies
@@ -1353,4 +1354,9 @@ func (s *sessionService) HoldSandboxTurn(
 	ctx context.Context, sessionID, configID string,
 ) (context.Context, func(), error) {
 	return s.holdSandboxTurn(ctx, sessionID, configID)
+}
+
+// SetEnterpriseACLEngine injects the enterprise permission engine into sessionService.
+func (s *sessionService) SetEnterpriseACLEngine(aclEngine interfaces.EnterprisePermissionEngine) {
+	s.aclEngine = aclEngine
 }

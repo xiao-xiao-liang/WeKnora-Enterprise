@@ -581,6 +581,82 @@ export default {
     }
   },
   settings: {
+    orgManagement: {
+      title: '组织与权限',
+      description: '管理企业部门架构、职级、身份标签与自定义用户组，用于知识库与文档细粒度访问控制。',
+      tabs: {
+        departments: '部门与成员',
+        ranks: '职级体系',
+        identityTags: '身份标签',
+        groups: '用户组'
+      },
+      common: {
+        sortOrder: '排序权重',
+        description: '描述',
+        actions: '操作',
+        loadFailed: '加载组织数据失败',
+        saveSuccess: '保存成功',
+        saveFailed: '保存失败',
+        deleteSuccess: '删除成功',
+        deleteFailed: '删除失败'
+      },
+      departments: {
+        treeTitle: '部门结构',
+        add: '新建部门',
+        allMembers: '全部成员',
+        unassigned: '未分配部门',
+        deleteConfirm: '确认删除部门「{name}」吗？',
+        editTitle: '编辑部门',
+        addTitle: '新建部门',
+        parentLabel: '上级部门',
+        rootOption: '顶级部门',
+        nameLabel: '部门名称',
+        nameRequired: '请输入部门名称'
+      },
+      members: {
+        searchPlaceholder: '搜索姓名或邮箱',
+        colUser: '成员',
+        colDepartments: '所属部门',
+        colRank: '职级',
+        colIdentityTags: '身份标签',
+        leaderBadge: '负责人',
+        editTitle: '编辑成员组织属性 - {name}',
+        rankLabel: '职级',
+        noRank: '未设置职级',
+        departmentsLabel: '所属部门与负责人设置',
+        selectDepartment: '选择部门',
+        primary: '主部门',
+        leader: '部门负责人',
+        addDepartment: '添加部门'
+      },
+      ranks: {
+        hint: '数值越大的职级代表更高权限级别，可用于规则中的职级等于或大于等于判断。',
+        add: '新建职级',
+        deleteConfirm: '确认删除职级「{name}」吗？',
+        editTitle: '编辑职级',
+        addTitle: '新建职级',
+        nameLabel: '职级名称',
+        levelLabel: '职级等级（数字）'
+      },
+      identityTags: {
+        hint: '用于标记员工跨部门身份（如项目委员会、法务审计等）。',
+        add: '新建标签',
+        deleteConfirm: '确认删除身份标签「{name}」吗？',
+        editTitle: '编辑身份标签',
+        addTitle: '新建身份标签',
+        nameLabel: '标签名称'
+      },
+      groups: {
+        hint: '将特定成员组合为可复用的用户组以批量授权。',
+        add: '新建用户组',
+        deleteConfirm: '确认删除用户组「{name}」吗？',
+        editTitle: '编辑用户组',
+        addTitle: '新建用户组',
+        nameLabel: '用户组名称',
+        memberCount: '成员数',
+        membersLabel: '组内成员'
+      }
+    },
     modelManagement: '模型管理',
     webSearchConfig: '网络搜索',
     autoCheckUpdate: '自动下载更新',

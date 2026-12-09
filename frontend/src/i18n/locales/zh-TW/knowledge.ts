@@ -1004,6 +1004,8 @@ export default {
     }
   },
   knowledgeList: {
+    partialAccess: '部分文件可見',
+    partialAccessHint: '您僅獲授權存取此知識庫內的部分資料夾或文件',
     create: '新建知識庫',
     subtitle: '管理和組織您的知識庫，支援文件型和問答型知識庫',
     sharedToOrgs: '已共享給 {count} 個空間',
@@ -1366,6 +1368,56 @@ export default {
     }
   },
   knowledgeBase: {
+    acl: {
+      menuAction: '權限設定',
+      drawerTitle: '資源存取權限',
+      wikiWarning: '已開啟 LLM Wiki 的知識庫不會依資料夾或單文件攔截背景編譯，Wiki 閱讀需擁有整庫檢視權限；若需嚴格隔離機密內容，建議單獨建立知識庫。',
+      ownerDepartmentLabel: '所屬負責部門',
+      ownerDepartmentHint: '該部門的部門負責人將擁有目前知識庫的權限管理權限。',
+      ownerDepartmentPlaceholder: '選擇負責部門（可選）',
+      rulesTitle: '存取控制規則',
+      rulesHint: '同路徑下顯式拒絕規則優先於允許規則；整庫與子目錄/文件的授權會合併計算最高允許權限，除非被拒絕。',
+      addRule: '新增規則',
+      noRules: '尚無規則。若無其他允許授權，一般成員預設無權限存取。',
+      selectSubjects: '選擇一個或多個對象',
+      includeSubDepts: '含子部門',
+      rankOpGte: '職級 >=',
+      rankOpEq: '職級 =',
+      selectRank: '選擇目標職級',
+      allTenantMembersHint: '匹配目前租戶下全部成員',
+      notePlaceholder: '備註說明（可選）',
+      previewTitle: '即時生效成員預覽',
+      allowedMembers: '有權限存取 ({count})',
+      deniedMembers: '無權限或被拒絕 ({count})',
+      loadFailed: '載入權限設定失敗',
+      saveSuccess: '權限設定已儲存',
+      saveFailed: '儲存權限設定失敗',
+      subject: {
+        allMembers: '全員',
+        department: '部門',
+        rank: '職級',
+        identityTag: '身份標籤',
+        group: '使用者群組',
+        user: '指定使用者'
+      },
+      effect: {
+        allow: '允許',
+        deny: '拒絕'
+      },
+      perm: {
+        view: '檢視與問答',
+        download: '檢視、問答與下載原檔',
+        edit: '編輯與上傳文件',
+        manage: '完全管理（含設定權限）'
+      },
+      permShort: {
+        none: '無權限',
+        view: '僅檢視問答',
+        download: '可下載',
+        edit: '可編輯',
+        manage: '管理'
+      }
+    },
     tagAddAction: '新增標籤',
     documentCount: '{count} 個文件',
     filters: '篩選',

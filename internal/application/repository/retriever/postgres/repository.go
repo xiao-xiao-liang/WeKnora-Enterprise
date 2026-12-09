@@ -267,6 +267,13 @@ func (g *pgRepository) KeywordsRetrieve(ctx context.Context,
 			Values: common.ToInterfaceSlice(params.KnowledgeIDs),
 		})
 	}
+	if len(params.ExcludeKnowledgeIDs) > 0 {
+		logger.GetLogger(ctx).Debugf("[Postgres] Excluding knowledge IDs: %d", len(params.ExcludeKnowledgeIDs))
+		conds = append(conds, clause.Not(clause.IN{
+			Column: "knowledge_id",
+			Values: common.ToInterfaceSlice(params.ExcludeKnowledgeIDs),
+		}))
+	}
 	// Filter by tag IDs if specified
 	if len(params.TagIDs) > 0 {
 		logger.GetLogger(ctx).Debugf("[Postgres] Filtering by tag IDs: %v", params.TagIDs)
@@ -387,10 +394,8 @@ func (g *pgRepository) VectorRetrieve(ctx context.Context,
 			strings.Join(placeholders, ", ")))
 	}
 	if len(params.KnowledgeIDs) > 0 {
-		logger.GetLogger(ctx).Debugf(
-			"[Postgres] Filtering vector search by knowledge IDs: %v",
-			params.KnowledgeIDs,
-		)
+		logger.GetLogger(ctx).
+			Debugf("[Postgres] Filtering vector search by knowledge IDs: %v", params.KnowledgeIDs)
 		placeholders := make([]string, len(params.KnowledgeIDs))
 		paramStart := len(allVars) + 1
 		for i := range params.KnowledgeIDs {
@@ -398,6 +403,16 @@ func (g *pgRepository) VectorRetrieve(ctx context.Context,
 			allVars = append(allVars, params.KnowledgeIDs[i])
 		}
 		whereParts = append(whereParts, fmt.Sprintf("knowledge_id IN (%s)",
+			strings.Join(placeholders, ", ")))
+	}
+	if len(params.ExcludeKnowledgeIDs) > 0 {
+		placeholders := make([]string, len(params.ExcludeKnowledgeIDs))
+		paramStart := len(allVars) + 1
+		for i := range params.ExcludeKnowledgeIDs {
+			placeholders[i] = fmt.Sprintf("$%d", paramStart+i)
+			allVars = append(allVars, params.ExcludeKnowledgeIDs[i])
+		}
+		whereParts = append(whereParts, fmt.Sprintf("knowledge_id NOT IN (%s)",
 			strings.Join(placeholders, ", ")))
 	}
 	// Filter by tag IDs if specified

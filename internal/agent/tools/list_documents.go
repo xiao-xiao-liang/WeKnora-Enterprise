@@ -212,7 +212,8 @@ func (t *ListDocumentsTool) listScoped(
 		return rows, result.Total, nil
 	}
 
-	var explicitIDs, tagIDs []string
+	var explicitIDs, tagIDs, excludedIDs []string
+	hasExcludeTarget := false
 	for _, target := range t.searchTargets {
 		if target == nil || target.KnowledgeBaseID != kbID {
 			continue
@@ -220,9 +221,41 @@ func (t *ListDocumentsTool) listScoped(
 		if searchTargetIsWholeKB(target) {
 			return listPage(types.KnowledgeListFilter{}, page, pageSize)
 		}
+		if target.Type == types.SearchTargetTypeKnowledgeBase && len(target.ExcludeKnowledgeIDs) > 0 {
+			hasExcludeTarget = true
+			excludedIDs = append(excludedIDs, target.ExcludeKnowledgeIDs...)
+		}
 		ids, tags := searchTargetScope(target)
 		explicitIDs = append(explicitIDs, ids...)
 		tagIDs = append(tagIDs, tags...)
+	}
+	if hasExcludeTarget {
+		rows, _, err := listPage(types.KnowledgeListFilter{}, 1, listDocumentsScopeCap)
+		if err != nil {
+			return nil, 0, err
+		}
+		exSet := make(map[string]struct{}, len(excludedIDs))
+		for _, eid := range excludedIDs {
+			exSet[eid] = struct{}{}
+		}
+		var visible []*types.Knowledge
+		for _, row := range rows {
+			if row != nil {
+				if _, blocked := exSet[row.ID]; !blocked {
+					visible = append(visible, row)
+				}
+			}
+		}
+		total := int64(len(visible))
+		start := (page - 1) * pageSize
+		if start >= len(visible) {
+			return nil, total, nil
+		}
+		end := start + pageSize
+		if end > len(visible) {
+			end = len(visible)
+		}
+		return visible[start:end], total, nil
 	}
 	explicitIDs = dedupNonEmptyStrings(explicitIDs)
 	tagIDs = dedupNonEmptyStrings(tagIDs)

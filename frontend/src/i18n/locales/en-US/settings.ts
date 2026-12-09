@@ -59,6 +59,82 @@ export default {
     }
   },
   settings: {
+    orgManagement: {
+      title: 'Organization & ACL',
+      description: 'Manage departments, ranks, identity tags, and user groups for fine-grained access control.',
+      tabs: {
+        departments: 'Departments & Members',
+        ranks: 'Ranks',
+        identityTags: 'Identity Tags',
+        groups: 'User Groups'
+      },
+      common: {
+        sortOrder: 'Sort Order',
+        description: 'Description',
+        actions: 'Actions',
+        loadFailed: 'Failed to load organization data',
+        saveSuccess: 'Saved successfully',
+        saveFailed: 'Failed to save',
+        deleteSuccess: 'Deleted successfully',
+        deleteFailed: 'Failed to delete'
+      },
+      departments: {
+        treeTitle: 'Departments',
+        add: 'Add Department',
+        allMembers: 'All Members',
+        unassigned: 'Unassigned',
+        deleteConfirm: 'Delete department "{name}"?',
+        editTitle: 'Edit Department',
+        addTitle: 'Add Department',
+        parentLabel: 'Parent Department',
+        rootOption: 'Top-level Department',
+        nameLabel: 'Department Name',
+        nameRequired: 'Department name is required'
+      },
+      members: {
+        searchPlaceholder: 'Search by name or email',
+        colUser: 'Member',
+        colDepartments: 'Departments',
+        colRank: 'Rank',
+        colIdentityTags: 'Identity Tags',
+        leaderBadge: 'Leader',
+        editTitle: 'Edit Org Profile - {name}',
+        rankLabel: 'Rank',
+        noRank: 'Unassigned',
+        departmentsLabel: 'Department & Leader Assignments',
+        selectDepartment: 'Select department',
+        primary: 'Primary',
+        leader: 'Dept Leader',
+        addDepartment: 'Add Department'
+      },
+      ranks: {
+        hint: 'Higher numeric levels represent higher seniority for equal or greater-than-or-equal ACL rules.',
+        add: 'Add Rank',
+        deleteConfirm: 'Delete rank "{name}"?',
+        editTitle: 'Edit Rank',
+        addTitle: 'Add Rank',
+        nameLabel: 'Rank Name',
+        levelLabel: 'Rank Level (Number)'
+      },
+      identityTags: {
+        hint: 'Mark cross-department roles such as Audit or Legal reviewers.',
+        add: 'Add Tag',
+        deleteConfirm: 'Delete identity tag "{name}"?',
+        editTitle: 'Edit Identity Tag',
+        addTitle: 'Add Identity Tag',
+        nameLabel: 'Tag Name'
+      },
+      groups: {
+        hint: 'Group specific users into reusable access groups.',
+        add: 'Add Group',
+        deleteConfirm: 'Delete group "{name}"?',
+        editTitle: 'Edit Group',
+        addTitle: 'Add Group',
+        nameLabel: 'Group Name',
+        memberCount: 'Members',
+        membersLabel: 'Group Members'
+      }
+    },
     modelManagement: 'Model Management',
     webSearchConfig: 'Web Search',
     autoCheckUpdate: 'Auto Download Updates',

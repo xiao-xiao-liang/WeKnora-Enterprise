@@ -49,6 +49,10 @@ func (n *Neo4jRepository) SearchGraph(
 	if n.driver == nil {
 		return nil, nil // Distinguished from an available backend with no matches.
 	}
+	filter, hasFilter := types.GraphAccessFilterFromContext(ctx)
+	if hasFilter && (filter.Mode == types.GraphAccessNone || (filter.Mode == types.GraphAccessAllow && len(filter.KnowledgeIDs) == 0)) {
+		return &types.GraphSearchCandidates{Graph: &types.GraphData{}}, nil
+	}
 	label, err := n.graphSearchLabel(namespace)
 	if err != nil {
 		return nil, err
@@ -61,14 +65,19 @@ func (n *Neo4jRepository) SearchGraph(
 	}()
 	value, err := session.ExecuteRead(ctx, func(tx neo4j.ManagedTransaction) (any, error) {
 		out := &types.GraphSearchCandidates{Graph: &types.GraphData{}}
+		seedPred, aclParams := graphACLClause("n", filter, hasFilter)
+		seedQueryParams := map[string]any{"query": query, "probeLimit": types.GraphSearchMaxSeeds + 1}
+		for k, v := range aclParams {
+			seedQueryParams[k] = v
+		}
 		seedResult, err := tx.Run(ctx, `
 			MATCH (n:`+label+`)
-			WHERE n.name CONTAINS $query
+			WHERE n.name CONTAINS $query`+seedPred+`
 			WITH n ORDER BY CASE WHEN n.name = $query THEN 0 ELSE 1 END,
 				size(n.name), n.name, n.kg, elementId(n)
 			LIMIT $probeLimit
 			RETURN `+graphSearchProjection("n")+` AS n`,
-			map[string]any{"query": query, "probeLimit": types.GraphSearchMaxSeeds + 1})
+			seedQueryParams)
 		if err != nil {
 			return nil, err
 		}
@@ -96,17 +105,22 @@ func (n *Neo4jRepository) SearchGraph(
 		// Keep relation-less seeds, and expand each stored edge only from its
 		// earliest seed. Target matches cannot reverse the stored direction or
 		// fill the budget twice. Both endpoints must carry the KB label.
+		expPred, expAclParams := graphACLClause("m", filter, hasFilter)
+		expParams := map[string]any{"seeds": seedIDs, "probeLimit": types.GraphSearchMaxRows + 1}
+		for k, v := range expAclParams {
+			expParams[k] = v
+		}
 		rows, err := tx.Run(ctx, `
 			UNWIND range(0, size($seeds) - 1) AS seed_index
 			MATCH (n:`+label+`) WHERE elementId(n) = $seeds[seed_index]
 			MATCH (n)-[r]-(m:`+label+`)
-			WHERE NOT elementId(m) IN $seeds[0..seed_index]
+			WHERE NOT elementId(m) IN $seeds[0..seed_index]`+expPred+`
 			WITH n, r, m, seed_index ORDER BY seed_index, elementId(r)
 			LIMIT $probeLimit
 			RETURN `+graphSearchProjection("n")+` AS n, `+graphSearchProjection("m")+` AS m,
 				elementId(r) AS id, elementId(startNode(r)) AS source_id,
 				elementId(endNode(r)) AS target_id, substring(type(r), 0, 129) AS type`,
-			map[string]any{"seeds": seedIDs, "probeLimit": types.GraphSearchMaxRows + 1})
+			expParams)
 		if err != nil {
 			return nil, err
 		}

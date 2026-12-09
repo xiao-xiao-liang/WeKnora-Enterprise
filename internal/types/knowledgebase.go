@@ -75,6 +75,10 @@ type KnowledgeBase struct {
 	// Nullable for backward compatibility with rows created before the
 	// RBAC migration backfilled the column to the workspace Owner.
 	CreatorID string `yaml:"creator_id"              json:"creator_id"              gorm:"type:varchar(36);index"`
+	// OwnerDepartmentID optionally binds this KB to a department so its department leaders can manage ACL.
+	OwnerDepartmentID *string `yaml:"owner_department_id" json:"owner_department_id,omitempty" gorm:"type:varchar(36)"`
+	// ACLEnabled controls whether enterprise ACL rules govern access to this KB.
+	ACLEnabled bool `yaml:"acl_enabled" json:"acl_enabled" gorm:"default:true"`
 	// Chunking configuration
 	ChunkingConfig ChunkingConfig `yaml:"chunking_config"         json:"chunking_config"         gorm:"type:json" extensions:"x-agent,x-agent-detail"`
 	// Image processing configuration
@@ -134,6 +138,10 @@ type KnowledgeBase struct {
 	// PinnedAt records when the current caller pinned this knowledge
 	// base; nil when they have not.
 	PinnedAt *time.Time `yaml:"pinned_at"               json:"pinned_at"               gorm:"-"`
+	// MyPermission reports the caller effective ACL permission on this KB (not persisted).
+	MyPermission ACLPermission `yaml:"-" json:"my_permission,omitempty" gorm:"-"`
+	// IsPartialAccess is true when caller only has access to selected folders/documents inside this KB.
+	IsPartialAccess bool `yaml:"-" json:"is_partial_access,omitempty" gorm:"-"`
 	// Creation time of the knowledge base
 	CreatedAt time.Time `yaml:"created_at"              json:"created_at"`
 	// Last updated time of the knowledge base

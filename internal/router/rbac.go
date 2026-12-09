@@ -142,6 +142,8 @@ type rbacGuards struct {
 	kbShareService    interfaces.KBShareService
 	agentShareService interfaces.AgentShareService
 
+	aclEngine         interfaces.EnterprisePermissionEngine
+
 	// apiKeyAuthorizer is the single source of truth for which routes an
 	// X-API-Key principal may call. Routes opt in via the apiKeyGroup
 	// helpers below; anything not declared is denied by the gate. See
@@ -633,4 +635,184 @@ func (g *rbacGuards) KBAccessWriteFromChunkIDParam(param string) gin.HandlerFunc
 		g.agentShareService,
 		g.cfg,
 	)
+}
+
+func (g *rbacGuards) KBACL(param string, required types.ACLPermission, allowPartial bool, fallback gin.HandlerFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if g.aclEngine == nil {
+			if fallback != nil {
+				fallback(c)
+			} else {
+				c.Next()
+			}
+			return
+		}
+		ctx := c.Request.Context()
+		if _, isAPIKey := types.TenantAPIKeyScopeFromContext(ctx); isAPIKey {
+			c.Next()
+			return
+		}
+		kbID := strings.TrimSpace(c.Param(param))
+		if kbID == "" || g.kbService == nil {
+			c.Next()
+			return
+		}
+		kb, err := g.kbService.GetKnowledgeBaseByID(ctx, kbID)
+		if err != nil || kb == nil {
+			c.Next()
+			return
+		}
+		caller := types.CallerFromContext(ctx)
+		if caller.TenantID != 0 && kb.TenantID != caller.TenantID {
+			if fallback != nil {
+				fallback(c)
+			} else {
+				c.Next()
+			}
+			return
+		}
+		acc, err := g.aclEngine.EvaluateKB(ctx, kb)
+		if err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "cannot verify knowledge base permissions"})
+			c.Abort()
+			return
+		}
+		allowed := acc.WholeKBPerm.Satisfies(required)
+		if !allowed && allowPartial && acc.HasPartialAccess && required == types.ACLPermView {
+			allowed = true
+		}
+		if !allowed && allowPartial && required == types.ACLPermEdit {
+			// Upload/batch routes validate target folder/doc inside handler when partial access exists.
+			if acc.HasPartialAccess || acc.WholeKBPerm.Satisfies(types.ACLPermView) {
+				allowed = true
+			}
+		}
+		if !allowed {
+			c.JSON(http.StatusForbidden, gin.H{"error": "Forbidden: insufficient knowledge base permissions"})
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+}
+
+func (g *rbacGuards) KnowledgeACL(param string, required types.ACLPermission, fallback gin.HandlerFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if g.aclEngine == nil {
+			if fallback != nil {
+				fallback(c)
+			} else {
+				c.Next()
+			}
+			return
+		}
+		ctx := c.Request.Context()
+		if _, isAPIKey := types.TenantAPIKeyScopeFromContext(ctx); isAPIKey {
+			c.Next()
+			return
+		}
+		id := strings.TrimSpace(c.Param(param))
+		if id == "" || g.knowledgeService == nil || g.kbService == nil {
+			c.Next()
+			return
+		}
+		k, err := g.knowledgeService.GetKnowledgeByIDOnly(ctx, id)
+		if err != nil || k == nil {
+			c.Next()
+			return
+		}
+		caller := types.CallerFromContext(ctx)
+		if caller.TenantID != 0 && k.TenantID != caller.TenantID {
+			if fallback != nil {
+				fallback(c)
+			} else {
+				c.Next()
+			}
+			return
+		}
+		kb, err := g.kbService.GetKnowledgeBaseByID(ctx, k.KnowledgeBaseID)
+		if err != nil || kb == nil {
+			c.Next()
+			return
+		}
+		perm, err := g.aclEngine.EvaluateDocument(ctx, kb, k.FolderPath, k.ID)
+		if err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "cannot verify document permissions"})
+			c.Abort()
+			return
+		}
+		if !perm.Satisfies(required) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "Forbidden: insufficient document permissions"})
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+}
+
+func (g *rbacGuards) ChunkACL(param string, byChunkID bool, required types.ACLPermission, fallback gin.HandlerFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if g.aclEngine == nil {
+			if fallback != nil {
+				fallback(c)
+			} else {
+				c.Next()
+			}
+			return
+		}
+		ctx := c.Request.Context()
+		if _, isAPIKey := types.TenantAPIKeyScopeFromContext(ctx); isAPIKey {
+			c.Next()
+			return
+		}
+		val := strings.TrimSpace(c.Param(param))
+		if val == "" || g.knowledgeService == nil || g.kbService == nil {
+			c.Next()
+			return
+		}
+		knowledgeID := val
+		if byChunkID {
+			if g.chunkService == nil {
+				c.Next()
+				return
+			}
+			ch, err := g.chunkService.GetChunkByIDOnly(ctx, val)
+			if err != nil || ch == nil {
+				c.Next()
+				return
+			}
+			knowledgeID = ch.KnowledgeID
+		}
+		k, err := g.knowledgeService.GetKnowledgeByIDOnly(ctx, knowledgeID)
+		if err != nil || k == nil {
+			c.Next()
+			return
+		}
+		caller := types.CallerFromContext(ctx)
+		if caller.TenantID != 0 && k.TenantID != caller.TenantID {
+			if fallback != nil {
+				fallback(c)
+			} else {
+				c.Next()
+			}
+			return
+		}
+		kb, err := g.kbService.GetKnowledgeBaseByID(ctx, k.KnowledgeBaseID)
+		if err != nil || kb == nil {
+			c.Next()
+			return
+		}
+		perm, err := g.aclEngine.EvaluateDocument(ctx, kb, k.FolderPath, k.ID)
+		if err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "cannot verify chunk permissions"})
+			c.Abort()
+			return
+		}
+		if !perm.Satisfies(required) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "Forbidden: insufficient document permissions"})
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
 }

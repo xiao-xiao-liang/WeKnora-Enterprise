@@ -661,6 +661,20 @@ func (s *sessionService) buildAgentConfig(
 	if !req.SharedAgentReadOnly {
 		roleEnforced := s.cfg != nil && s.cfg.Tenant.IsRBACEnforced()
 		agentConfig.WritableKBIDs = kbWritableIDs(ctx, s.kbShareService, searchTargets, roleEnforced)
+		if s.aclEngine != nil && len(searchTargets) > 0 {
+			var writeCandidateKBs []*types.KnowledgeBase
+			kbs, _ := s.knowledgeBaseService.GetKnowledgeBasesByIDsOnly(ctx, searchTargets.GetAllKnowledgeBaseIDs())
+			writeCandidateKBs = kbs
+			if accMap, accErr := s.aclEngine.EvaluateKBBatch(ctx, writeCandidateKBs); accErr == nil {
+				filtered := make([]string, 0, len(writeCandidateKBs))
+				for _, kb := range writeCandidateKBs {
+					if kb != nil && accMap[kb.ID].WholeKBPerm.Satisfies(types.ACLPermEdit) {
+						filtered = append(filtered, kb.ID)
+					}
+				}
+				agentConfig.WritableKBIDs = filtered
+			}
+		}
 		if types.GrantsOperationCatalog(req.CustomAgent) {
 			agentConfig.OperationsAgentID = req.CustomAgent.ID
 			agentConfig.AssistantAccess = tenantInfo.AssistantConfig.EffectiveAccessLevel(req.AssistantAccess)

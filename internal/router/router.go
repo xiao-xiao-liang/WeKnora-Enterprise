@@ -99,6 +99,8 @@ type RouterParams struct {
 	AutomationHandler            *handler.AutomationHandler
 	HostSandbox                  service.HostSandboxManager
 	OperationDispatcher          *operations.HandlerDispatcher
+	EnterpriseACLHandler         *handler.EnterpriseACLHandler
+	EnterpriseACLEngine          interfaces.EnterprisePermissionEngine
 }
 
 // NewRouter 创建新的路由
@@ -261,6 +263,8 @@ func NewRouter(params RouterParams) *gin.Engine {
 		// so that sub-groups inherit it.
 		v1.Use(rbacGuards.apiKeyAuthorizer.Middleware())
 
+		rbacGuards.aclEngine = params.EnterpriseACLEngine
+		RegisterEnterpriseACLRoutes(v1, params.EnterpriseACLHandler, rbacGuards)
 		RegisterAuthRoutes(v1, params.AuthHandler, rbacGuards)
 		RegisterTenantRoutes(v1, params.TenantHandler, params.TenantMemberHandler, params.TenantInvitationHandler, params.AuditLogHandler, rbacGuards)
 		RegisterMyInvitationRoutes(v1, params.TenantInvitationHandler)

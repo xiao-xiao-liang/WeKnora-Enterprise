@@ -67,6 +67,12 @@ type knowledgeBaseService struct {
 	audit           interfaces.AuditLogService
 	resourceCatalog interfaces.ResourceCatalog
 	wikiRepo        interfaces.WikiPageRepository
+	aclEngine       interfaces.EnterprisePermissionEngine
+}
+
+// SetEnterpriseACLEngine injects the enterprise permission engine without altering existing constructors.
+func (s *knowledgeBaseService) SetEnterpriseACLEngine(aclEngine interfaces.EnterprisePermissionEngine) {
+	s.aclEngine = aclEngine
 }
 
 // NewKnowledgeBaseService creates a new knowledge base service
@@ -154,6 +160,7 @@ func (s *knowledgeBaseService) CreateKnowledgeBase(ctx context.Context,
 	if uid, ok := types.UserIDFromContext(ctx); ok && !types.IsSyntheticUserID(uid) {
 		kb.CreatorID = uid
 	}
+	kb.ACLEnabled = true
 	kb.EnsureDefaults()
 	applyTenantDefaultStorageProvider(ctx, kb)
 	if err := s.applyAndValidateStorageBackend(ctx, kb); err != nil {

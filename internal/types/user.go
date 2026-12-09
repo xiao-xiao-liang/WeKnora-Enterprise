@@ -125,6 +125,8 @@ type User struct {
 	CanAccessAllTenants bool `json:"can_access_all_tenants" gorm:"default:false"`
 	// Whether the user is a system administrator (independent of workspace roles)
 	IsSystemAdmin bool `json:"is_system_admin" gorm:"default:false;index"`
+	// Optional tenant-scoped rank reference
+	RankID *string `json:"rank_id,omitempty" gorm:"type:varchar(36)"`
 	// Per-user UI/feature preferences.
 	// Stored as JSON (jsonb on Postgres, TEXT on SQLite) via the
 	// driver.Valuer / sql.Scanner methods on UserPreferences.
@@ -292,6 +294,7 @@ type UserInfo struct {
 	IsActive            bool            `json:"is_active" extensions:"x-agent"`
 	CanAccessAllTenants bool            `json:"can_access_all_tenants"`
 	IsSystemAdmin       bool            `json:"is_system_admin" extensions:"x-agent"`
+	RankID              *string         `json:"rank_id,omitempty"`
 	Preferences         UserPreferences `json:"preferences"`
 	CreatedAt           time.Time       `json:"created_at" extensions:"x-agent"`
 	UpdatedAt           time.Time       `json:"updated_at"`
@@ -308,6 +311,7 @@ func (u *User) ToUserInfo() *UserInfo {
 		IsActive:            u.IsActive,
 		CanAccessAllTenants: u.CanAccessAllTenants,
 		IsSystemAdmin:       u.IsSystemAdmin,
+		RankID:              u.RankID,
 		Preferences:         u.Preferences,
 		CreatedAt:           u.CreatedAt,
 		UpdatedAt:           u.UpdatedAt,

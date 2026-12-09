@@ -338,7 +338,11 @@ func (t *QueryKnowledgeGraphTool) Execute(ctx context.Context, args json.RawMess
 			}
 
 			var errs []string
-			lookup, err := t.queryGraph(ctx, id, terms)
+			graphCtx := ctx
+			if t.scopeEnforced {
+				graphCtx = graphContextForSearchTargets(ctx, t.searchTargets, id)
+			}
+			lookup, err := t.queryGraph(graphCtx, id, terms)
 			if err != nil {
 				errs = append(errs, fmt.Sprintf("graph query failed: %v", err))
 			}
@@ -1002,4 +1006,39 @@ func buildGraphVisualizationData(
 		"total_nodes": len(nodes),
 		"total_edges": len(edges),
 	}
+}
+
+func graphContextForSearchTargets(ctx context.Context, searchTargets types.SearchTargets, kbID string) context.Context {
+	var allowed, excluded []string
+	whole := false
+	matched := false
+	for _, target := range searchTargets {
+		if target == nil || target.KnowledgeBaseID != kbID {
+			continue
+		}
+		matched = true
+		if searchTargetIsWholeKB(target) {
+			whole = true
+			break
+		}
+		if len(target.ExcludeKnowledgeIDs) > 0 {
+			excluded = append(excluded, target.ExcludeKnowledgeIDs...)
+		} else {
+			ids, _ := searchTargetScope(target)
+			allowed = append(allowed, ids...)
+		}
+	}
+	if !matched {
+		return types.WithGraphAccessFilter(ctx, types.GraphAccessFilter{Mode: types.GraphAccessNone})
+	}
+	if whole {
+		return types.WithGraphAccessFilter(ctx, types.GraphAccessFilter{Mode: types.GraphAccessAll})
+	}
+	if len(allowed) > 0 {
+		return types.WithGraphAccessFilter(ctx, types.GraphAccessFilter{Mode: types.GraphAccessAllow, KnowledgeIDs: allowed})
+	}
+	if len(excluded) > 0 {
+		return types.WithGraphAccessFilter(ctx, types.GraphAccessFilter{Mode: types.GraphAccessDeny, KnowledgeIDs: excluded})
+	}
+	return types.WithGraphAccessFilter(ctx, types.GraphAccessFilter{Mode: types.GraphAccessNone})
 }

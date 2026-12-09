@@ -336,7 +336,7 @@ func serveKBScopedFiles(
 	g.apiKeyRoute(r, http.MethodGet, "/knowledge-bases/:id/files",
 		apiKeyRetrieve(apiKeyFullAccess()),
 		middleware.AllowFileServeAPIKey(),
-		g.Viewer(),
+		g.KBACL("id", types.ACLPermView, true, g.Viewer()),
 		g.KBAccessRead("id"),
 		newKBScopedFileServeHandlerWithResources(
 			tenantService,

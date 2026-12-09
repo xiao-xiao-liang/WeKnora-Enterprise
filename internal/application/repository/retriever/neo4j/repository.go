@@ -217,11 +217,15 @@ func (n *Neo4jRepository) SearchNode(
 		logger.Warnf(ctx, "NOT SUPPORT RETRIEVE GRAPH")
 		return nil, nil
 	}
+	filter, hasFilter := types.GraphAccessFilterFromContext(ctx)
+	if hasFilter && (filter.Mode == types.GraphAccessNone || (filter.Mode == types.GraphAccessAllow && len(filter.KnowledgeIDs) == 0)) {
+		return &types.GraphData{}, nil
+	}
 	session := n.driver.NewSession(ctx, neo4j.SessionConfig{AccessMode: neo4j.AccessModeRead})
 	defer session.Close(ctx)
 
 	result, err := session.ExecuteRead(ctx, func(tx neo4j.ManagedTransaction) (interface{}, error) {
-		query, params := graphSearchCypher(n.Label(namespace), nodes)
+		query, params := graphSearchCypherWithFilter(n.Label(namespace), nodes, filter, hasFilter)
 		result, err := tx.Run(ctx, query, params)
 		if err != nil {
 			return nil, fmt.Errorf("failed to run query: %v", err)
@@ -355,11 +359,34 @@ func decodeGraphNode(node neo4j.Node) (*types.GraphNode, error) {
 // Each edge is expanded only from its earliest seed, so duplicate endpoint
 // matches cannot consume the row cap. Only the bounded seed list is collected;
 // grouping every candidate relationship would require unbounded working memory.
+func graphACLClause(alias string, filter types.GraphAccessFilter, hasFilter bool) (string, map[string]any) {
+	if !hasFilter {
+		return "", nil
+	}
+	switch filter.Mode {
+	case types.GraphAccessAllow:
+		return " AND " + alias + ".kg IN $acl_kds", map[string]any{"acl_kds": filter.KnowledgeIDs}
+	case types.GraphAccessDeny:
+		if len(filter.KnowledgeIDs) == 0 {
+			return "", nil
+		}
+		return " AND NOT " + alias + ".kg IN $acl_kds", map[string]any{"acl_kds": filter.KnowledgeIDs}
+	default:
+		return "", nil
+	}
+}
+
 func graphSearchCypher(labelExpr string, nodes []string) (string, map[string]interface{}) {
+	return graphSearchCypherWithFilter(labelExpr, nodes, types.GraphAccessFilter{}, false)
+}
+
+func graphSearchCypherWithFilter(labelExpr string, nodes []string, filter types.GraphAccessFilter, hasFilter bool) (string, map[string]interface{}) {
+	seedPred, aclParams := graphACLClause("n", filter, hasFilter)
+	mPred, _ := graphACLClause("m", filter, hasFilter)
 	query := `
 		MATCH (n:` + labelExpr + `)
 		WHERE ANY(nodeText IN $nodes WHERE n.name CONTAINS nodeText)
-		  AND EXISTS { (n)--() }
+		  AND EXISTS { (n)--() }` + seedPred + `
 		WITH n,
 		     CASE WHEN n.name IN $nodes THEN 0 ELSE 1 END AS seed_rank,
 		     size(n.name) AS name_len,
@@ -370,7 +397,7 @@ func graphSearchCypher(labelExpr string, nodes []string) (string, map[string]int
 		UNWIND range(0, size(seeds) - 1) AS seed_index
 		WITH seeds[seed_index] AS n, seeds[0..seed_index] AS earlier_seeds, seed_index
 		MATCH (n)-[r]-(m:` + labelExpr + `)
-		WHERE NOT m IN earlier_seeds
+		WHERE NOT m IN earlier_seeds` + mPred + `
 		WITH n, r, m, seed_index
 		ORDER BY seed_index, elementId(r)
 		LIMIT $maxRows
@@ -380,6 +407,9 @@ func graphSearchCypher(labelExpr string, nodes []string) (string, map[string]int
 		"nodes":        nodes,
 		"maxSeedNodes": graphSearchMaxSeedNodes,
 		"maxRows":      graphSearchMaxRows,
+	}
+	for k, v := range aclParams {
+		params[k] = v
 	}
 	return query, params
 }

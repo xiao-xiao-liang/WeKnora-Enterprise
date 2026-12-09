@@ -55,6 +55,56 @@ export default {
     closeConfirmKeep: 'アップロードを続ける'
   },
   knowledgeBase: {
+    acl: {
+      menuAction: '権限設定',
+      drawerTitle: 'アクセス権限',
+      wikiWarning: 'LLM Wiki のバックグラウンド生成はフォルダやドキュメント単位の ACL で制限されず、Wiki の閲覧にはナレッジベース全体の閲覧権限が必要です。機密情報には別のナレッジベースを作成してください。',
+      ownerDepartmentLabel: '管轄部門',
+      ownerDepartmentHint: '管轄部門の責任者はこのナレッジベースの権限管理権限を自動的に持ちます。',
+      ownerDepartmentPlaceholder: '管轄部門を選択（任意）',
+      rulesTitle: 'アクセス制御ルール',
+      rulesHint: '明示的な拒否は許可より優先されます。拒否がない場合は最も高い許可権限が適用されます。',
+      addRule: 'ルールを追加',
+      noRules: 'ルールがありません。他の許可がない場合、一般メンバーはアクセスできません。',
+      selectSubjects: '対象を選択',
+      includeSubDepts: '配下部門を含む',
+      rankOpGte: '職階 >=',
+      rankOpEq: '職階 =',
+      selectRank: '職階を選択',
+      allTenantMembersHint: 'ワークスペース内の全メンバーに一致',
+      notePlaceholder: 'メモ（任意）',
+      previewTitle: '有効メンバーのリアルタイムプレビュー',
+      allowedMembers: 'アクセス可能 ({count})',
+      deniedMembers: '拒否 / 権限なし ({count})',
+      loadFailed: '権限の読み込みに失敗しました',
+      saveSuccess: '権限を保存しました',
+      saveFailed: '権限の保存に失敗しました',
+      subject: {
+        allMembers: '全メンバー',
+        department: '部門',
+        rank: '職階',
+        identityTag: '属性タグ',
+        group: 'ユーザーグループ',
+        user: 'ユーザー'
+      },
+      effect: {
+        allow: '許可',
+        deny: '拒否'
+      },
+      perm: {
+        view: '閲覧・Q&A',
+        download: '閲覧・Q&A・ダウンロード',
+        edit: '編集・アップロード',
+        manage: '管理（権限設定含む）'
+      },
+      permShort: {
+        none: 'なし',
+        view: '閲覧',
+        download: 'ダウンロード',
+        edit: '編集',
+        manage: '管理'
+      }
+    },
     tagAddAction: 'タグを追加',
     documentCount: '{count} 件のドキュメント',
     filters: '絞り込み',
@@ -711,6 +761,8 @@ export default {
     }
   },
   knowledgeList: {
+    partialAccess: '一部ドキュメントのみ',
+    partialAccessHint: 'このナレッジベース内の一部のフォルダまたはドキュメントのみアクセス可能です',
     create: 'ナレッジベースを作成',
     subtitle: 'ナレッジベースを管理・整理します。ドキュメント型とFAQ型のナレッジベースに対応しています',
     sharedToOrgs: '{count}件の共有スペースに共有中',

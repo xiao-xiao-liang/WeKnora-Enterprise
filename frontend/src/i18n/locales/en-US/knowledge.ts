@@ -55,6 +55,56 @@ export default {
     closeConfirmKeep: 'Keep uploading'
   },
   knowledgeBase: {
+    acl: {
+      menuAction: 'Permissions',
+      drawerTitle: 'Access Permissions',
+      wikiWarning: 'LLM Wiki background compilation does not filter by folder or document ACL, and reading Wiki requires whole-KB View permission. Create a separate KB for isolated confidential content.',
+      ownerDepartmentLabel: 'Owner Department',
+      ownerDepartmentHint: 'Leaders of the owner department automatically receive manage permission for this knowledge base.',
+      ownerDepartmentPlaceholder: 'Select owner department (optional)',
+      rulesTitle: 'Access Control Rules',
+      rulesHint: 'Explicit Deny overrides Allow along the path. Otherwise the highest allowed permission applies.',
+      addRule: 'Add Rule',
+      noRules: 'No rules configured. Regular members have no access unless inherited or granted.',
+      selectSubjects: 'Select targets',
+      includeSubDepts: 'Include sub-departments',
+      rankOpGte: 'Rank >=',
+      rankOpEq: 'Rank =',
+      selectRank: 'Select rank level',
+      allTenantMembersHint: 'Matches all members in this workspace',
+      notePlaceholder: 'Note (optional)',
+      previewTitle: 'Effective Members Preview',
+      allowedMembers: 'Allowed ({count})',
+      deniedMembers: 'Denied / No Access ({count})',
+      loadFailed: 'Failed to load permissions',
+      saveSuccess: 'Permissions saved',
+      saveFailed: 'Failed to save permissions',
+      subject: {
+        allMembers: 'All Members',
+        department: 'Department',
+        rank: 'Rank',
+        identityTag: 'Identity Tag',
+        group: 'User Group',
+        user: 'User'
+      },
+      effect: {
+        allow: 'Allow',
+        deny: 'Deny'
+      },
+      perm: {
+        view: 'View & Q&A',
+        download: 'View, Q&A & Download',
+        edit: 'Edit & Upload',
+        manage: 'Manage (incl. ACL)'
+      },
+      permShort: {
+        none: 'None',
+        view: 'View',
+        download: 'Download',
+        edit: 'Edit',
+        manage: 'Manage'
+      }
+    },
     tagAddAction: 'Add tags',
     documentCount: '{count} document | {count} documents',
     filters: 'Filters',
@@ -711,6 +761,8 @@ export default {
     }
   },
   knowledgeList: {
+    partialAccess: 'Partial Access',
+    partialAccessHint: 'You only have access to specific folders or documents in this knowledge base',
     create: 'Create Knowledge Base',
     subtitle: 'Manage and organize your knowledge bases, supporting document-based and FAQ-based knowledge bases',
     sharedToOrgs: 'Shared to {count} space(s)',

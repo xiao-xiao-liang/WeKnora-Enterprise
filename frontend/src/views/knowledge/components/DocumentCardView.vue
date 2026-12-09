@@ -9,6 +9,7 @@ import DocumentActionMenu from './DocumentActionMenu.vue';
 import FolderPickerMenu, { type FolderOption } from './FolderPickerMenu.vue';
 import KnowledgeProcessingTimeline from '@/components/knowledge-processing-timeline.vue';
 import { shownStall } from '@/utils/knowledgeProcessingStall';
+import { permissionCanDownloadKB, permissionCanEditKB, permissionCanManageKB } from '@/utils/kbPermission';
 import type { FolderEntry } from '../folderTree';
 
 interface KnowledgeCard {
@@ -35,6 +36,7 @@ interface KnowledgeCard {
   created_at?: string;
   file_size?: number | string;
   channel?: string;
+  my_permission?: string;
 }
 
 const props = defineProps<{
@@ -45,6 +47,7 @@ const props = defineProps<{
   canEdit: boolean;
   canDownload: boolean;
   canMutateKnowledge: boolean;
+  canManage?: boolean;
   traceAvailableById: Record<string, boolean>;
   /** Every folder of the knowledge base, for the "move to folder" picker. */
   folderOptions?: FolderOption[];
@@ -72,7 +75,7 @@ const emit = defineEmits<{
   (e: 'open', item: KnowledgeCard): void;
   (e: 'toggle-checkbox', id: string, checked: boolean, ctx?: { e?: Event }): void;
   (e: 'menu-visible-change', visible: boolean, item: KnowledgeCard): void;
-  (e: 'action', action: 'download' | 'edit' | 'view-trace' | 'reparse' | 'cancel-parse' | 'move' | 'move-folder' | 'batch-manage' | 'delete', item: KnowledgeCard): void;
+  (e: 'action', action: 'download' | 'edit' | 'view-trace' | 'reparse' | 'cancel-parse' | 'move' | 'move-folder' | 'batch-manage' | 'permissions' | 'delete', item: KnowledgeCard): void;
   (e: 'tags-changed', payload?: { deletedTagId?: string }): void;
   (e: 'open-folder', path: string): void;
   (e: 'move-to-folder', item: KnowledgeCard, folderPath: string): void;
@@ -92,6 +95,11 @@ const cardSummaries = computed(() => new Map(props.items.map(item => [item.id, f
 // picking a folder stays inside the menu the user already opened, exactly like
 // the "move to knowledge base" sub-menu next to it.
 const folderPickerItemId = ref<string | null>(null);
+
+const docCanEdit = (item: KnowledgeCard) => (item.my_permission ? permissionCanEditKB(item.my_permission) : props.canEdit);
+const docCanDownload = (item: KnowledgeCard) => (item.my_permission ? permissionCanDownloadKB(item.my_permission) : props.canDownload);
+const docCanManage = (item: KnowledgeCard) => (item.my_permission ? permissionCanManageKB(item.my_permission) : Boolean(props.canManage));
+const docHasMenu = (item: KnowledgeCard) => docCanEdit(item) || docCanDownload(item) || docCanManage(item);
 
 // --- Menu index tracking ---
 const activeMenuIndex = ref(-1);
@@ -318,7 +326,7 @@ const editTags = (item: KnowledgeCard) => {
 };
 
 // --- Action handlers ---
-const handleAction = (action: 'download' | 'edit' | 'view-trace' | 'reparse' | 'cancel-parse' | 'move' | 'move-folder' | 'batch-manage' | 'delete', item: KnowledgeCard) => {
+const handleAction = (action: 'download' | 'edit' | 'view-trace' | 'reparse' | 'cancel-parse' | 'move' | 'move-folder' | 'batch-manage' | 'permissions' | 'delete', item: KnowledgeCard) => {
   // The folder picker opens inside this same popup, so keep the menu open.
   if (action === 'move-folder') {
     folderPickerItemId.value = item.id;
@@ -393,7 +401,7 @@ const handleAction = (action: 'download' | 'edit' | 'view-trace' | 'reparse' | '
             />
           </div>
           <t-popup
-            v-else-if="canEdit"
+            v-else-if="docHasMenu(item)"
             :visible="activeMenuIndex === index"
             overlayClassName="card-more"
             :on-visible-change="(v: boolean) => onMenuVisibleChange(v, item, index)"
@@ -425,14 +433,16 @@ const handleAction = (action: 'download' | 'edit' | 'view-trace' | 'reparse' | '
 
               <!-- Normal menu -->
               <div v-else-if="moveMenuMode === 'normal'" class="card-menu">
-                <button type="button" class="card-menu-item card-tag-menu-action" @click.stop="editTags(item)">
+                <button v-if="docCanEdit(item)" type="button" class="card-menu-item card-tag-menu-action" @click.stop="editTags(item)">
                   <t-icon class="icon" name="tag" />
                   <span>{{ t('knowledgeBase.tagEditDialogHeading') }}</span>
                 </button>
                 <DocumentActionMenu
                   :item="item"
-                  :can-download="canDownload"
-                  :can-mutate-knowledge="canMutateKnowledge"
+                  :can-edit="docCanEdit(item)"
+                  :can-download="docCanDownload(item)"
+                  :can-mutate-knowledge="canMutateKnowledge && docCanEdit(item)"
+                  :can-manage="docCanManage(item)"
                   :trace-visible="isTraceMenuVisible(item)"
                   :folders-available="Boolean(folderOptions?.length)"
                   @download="handleAction('download', item)"
@@ -443,6 +453,7 @@ const handleAction = (action: 'download' | 'edit' | 'view-trace' | 'reparse' | '
                   @move="handleAction('move', item)"
                   @move-folder="handleAction('move-folder', item)"
                   @batch-manage="handleAction('batch-manage', item)"
+                  @permissions="handleAction('permissions', item)"
                   @delete="handleAction('delete', item)"
                 />
               </div>

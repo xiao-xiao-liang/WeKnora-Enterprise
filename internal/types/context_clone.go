@@ -142,6 +142,9 @@ var contextCloneAcrossDetach = map[ContextKey]bool{
 	// The authenticated MCP endpoint. Read only by the MCP tool handlers on
 	// the request context that authenticated it.
 	MCPEndpointContextKey: false,
+	// Per-request Neo4j document ACL filter is a restriction; detached
+	// background work must never lose it and widen graph visibility.
+	GraphAccessFilterContextKey: true,
 }
 
 // ContextKeysClonedAcrossDetach returns the keys logger.CloneContext carries

@@ -90,8 +90,9 @@ func (p *PluginSearchEntity) OnEvent(ctx context.Context,
 		if namespace.Knowledge != "" && namespaces[types.NameSpace{KnowledgeBase: namespace.KnowledgeBase}] {
 			continue
 		}
+		searchCtx := graphContextForTarget(ctx, chatManage.SearchTargets, namespace.KnowledgeBase)
 		group.Go(func() error {
-			graph, err := p.graphRepo.SearchNode(ctx, namespace, entity)
+			graph, err := p.graphRepo.SearchNode(searchCtx, namespace, entity)
 			if err != nil {
 				logger.Errorf(
 					ctx,
@@ -182,6 +183,34 @@ func (p *PluginSearchEntity) OnEvent(ctx context.Context,
 	return next()
 }
 
+func graphContextForTarget(ctx context.Context, targets []*types.SearchTarget, kbID string) context.Context {
+	var knowledgeIDs []string
+	for _, t := range targets {
+		if t == nil || t.KnowledgeBaseID != kbID {
+			continue
+		}
+		switch t.Type {
+		case types.SearchTargetTypeKnowledgeBase:
+			if len(t.ExcludeKnowledgeIDs) > 0 {
+				return types.WithGraphAccessFilter(ctx, types.GraphAccessFilter{
+					Mode:         types.GraphAccessDeny,
+					KnowledgeIDs: append([]string(nil), t.ExcludeKnowledgeIDs...),
+				})
+			}
+			return types.WithGraphAccessFilter(ctx, types.GraphAccessFilter{Mode: types.GraphAccessAll})
+		case types.SearchTargetTypeKnowledge:
+			knowledgeIDs = append(knowledgeIDs, t.KnowledgeIDs...)
+		}
+	}
+	if len(knowledgeIDs) == 0 {
+		return types.WithGraphAccessFilter(ctx, types.GraphAccessFilter{Mode: types.GraphAccessNone})
+	}
+	return types.WithGraphAccessFilter(ctx, types.GraphAccessFilter{
+		Mode:         types.GraphAccessAllow,
+		KnowledgeIDs: knowledgeIDs,
+	})
+}
+
 func entityChunkInScope(chunk *types.Chunk, targets types.SearchTargets) bool {
 	for _, target := range targets {
 		if target == nil || target.KnowledgeBaseID != chunk.KnowledgeBaseID {
@@ -189,6 +218,9 @@ func entityChunkInScope(chunk *types.Chunk, targets types.SearchTargets) bool {
 		}
 		switch target.Type {
 		case types.SearchTargetTypeKnowledgeBase:
+			if slices.Contains(target.ExcludeKnowledgeIDs, chunk.KnowledgeID) {
+				continue
+			}
 		case types.SearchTargetTypeKnowledge:
 			if !slices.Contains(target.KnowledgeIDs, chunk.KnowledgeID) {
 				continue

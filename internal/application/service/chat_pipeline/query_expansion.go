@@ -77,6 +77,7 @@ func (p *PluginSearch) runQueryExpansion(ctx context.Context, chatManage *types.
 					VectorThreshold:       vectorThreshold,
 					KeywordThreshold:      keywordThreshold,
 					MatchCount:            expTopK,
+					ExcludeKnowledgeIDs:   t.ExcludeKnowledgeIDs,
 					TagIDs:                t.TagIDs,
 					ScopeTagIDs:           t.ScopeTagIDs,
 					DisableVectorMatch:    true,

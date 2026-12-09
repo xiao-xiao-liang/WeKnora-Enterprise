@@ -581,6 +581,82 @@ export default {
     }
   },
   settings: {
+    orgManagement: {
+      title: '조직 및 권한 관리',
+      description: '세분화된 접근 제어를 위해 부서 계층, 직급, 식별 태그 및 사용자 그룹을 관리합니다.',
+      tabs: {
+        departments: '부서 및 구성원',
+        ranks: '직급',
+        identityTags: '식별 태그',
+        groups: '사용자 그룹'
+      },
+      common: {
+        sortOrder: '정렬 순서',
+        description: '설명',
+        actions: '작업',
+        loadFailed: '조직 데이터를 불러오지 못했습니다',
+        saveSuccess: '저장되었습니다',
+        saveFailed: '저장에 실패했습니다',
+        deleteSuccess: '삭제되었습니다',
+        deleteFailed: '삭제에 실패했습니다'
+      },
+      departments: {
+        treeTitle: '부서 구조',
+        add: '부서 추가',
+        allMembers: '전체 구성원',
+        unassigned: '미배정',
+        deleteConfirm: '부서 "{name}"을(를) 삭제하시겠습니까?',
+        editTitle: '부서 편집',
+        addTitle: '부서 추가',
+        parentLabel: '상위 부서',
+        rootOption: '최상위 부서',
+        nameLabel: '부서명',
+        nameRequired: '부서명을 입력하세요'
+      },
+      members: {
+        searchPlaceholder: '이름 또는 이메일 검색',
+        colUser: '구성원',
+        colDepartments: '소속 부서',
+        colRank: '직급',
+        colIdentityTags: '식별 태그',
+        leaderBadge: '책임자',
+        editTitle: '구성원 조직 정보 편집 - {name}',
+        rankLabel: '직급',
+        noRank: '미지정',
+        departmentsLabel: '부서 및 책임자 설정',
+        selectDepartment: '부서 선택',
+        primary: '주 부서',
+        leader: '부서장',
+        addDepartment: '부서 추가'
+      },
+      ranks: {
+        hint: '숫자가 클수록 높은 직급을 의미하며 ACL 규칙에서 사용됩니다.',
+        add: '직급 추가',
+        deleteConfirm: '직급 "{name}"을(를) 삭제하시겠습니까?',
+        editTitle: '직급 편집',
+        addTitle: '직급 추가',
+        nameLabel: '직급명',
+        levelLabel: '직급 레벨(숫자)'
+      },
+      identityTags: {
+        hint: '법무·감사 등 부서 횡단 역할을 표시합니다.',
+        add: '태그 추가',
+        deleteConfirm: '태그 "{name}"을(를) 삭제하시겠습니까?',
+        editTitle: '식별 태그 편집',
+        addTitle: '식별 태그 추가',
+        nameLabel: '태그명'
+      },
+      groups: {
+        hint: '특정 구성원을 재사용 가능한 권한 그룹으로 묶습니다.',
+        add: '그룹 추가',
+        deleteConfirm: '그룹 "{name}"을(를) 삭제하시겠습니까?',
+        editTitle: '그룹 편집',
+        addTitle: '그룹 추가',
+        nameLabel: '그룹명',
+        memberCount: '구성원 수',
+        membersLabel: '그룹 구성원'
+      }
+    },
     modelManagement: '모델 관리',
     webSearchConfig: '웹 검색',
     autoCheckUpdate: '업데이트 자동 다운로드',

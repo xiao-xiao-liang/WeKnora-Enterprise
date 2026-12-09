@@ -65,8 +65,12 @@ func (h *KnowledgeHandler) BatchDownloadKnowledge(c *gin.Context) {
 	}
 
 	kbID := c.Param("id")
+	reqPerm := types.OrgRoleEditor
+	if h.aclEngine != nil {
+		reqPerm = types.OrgRoleViewer
+	}
 	grant, err := resolveHandlerKBAccessFor(
-		c, kbID, h.kbService, h.kbShareService, h.agentShareService, types.OrgRoleEditor,
+		c, kbID, h.kbService, h.kbShareService, h.agentShareService, reqPerm,
 	)
 	if err != nil {
 		_ = c.Error(err)
@@ -89,6 +93,17 @@ func (h *KnowledgeHandler) BatchDownloadKnowledge(c *gin.Context) {
 	for _, item := range items {
 		if item != nil && item.KnowledgeBaseID == kbID && item.TenantID == tenantID {
 			byID[item.ID] = item
+		}
+	}
+	if h.aclEngine != nil {
+		for _, id := range ids {
+			item := byID[id]
+			if item != nil {
+				if _, permErr := h.checkDocumentACL(c.Request.Context(), item, types.ACLPermDownload); permErr != nil {
+					_ = c.Error(permErr)
+					return
+				}
+			}
 		}
 	}
 	entries := make([]knowledgeDownloadEntry, 0, len(ids))

@@ -581,6 +581,82 @@ export default {
     }
   },
   settings: {
+    orgManagement: {
+      title: '組織與權限',
+      description: '管理企業部門架構、職級、身份標籤與自訂使用者群組，用於知識庫與文件細粒度存取控制。',
+      tabs: {
+        departments: '部門與成員',
+        ranks: '職級體系',
+        identityTags: '身份標籤',
+        groups: '使用者群組'
+      },
+      common: {
+        sortOrder: '排序權重',
+        description: '描述',
+        actions: '操作',
+        loadFailed: '載入組織資料失敗',
+        saveSuccess: '儲存成功',
+        saveFailed: '儲存失敗',
+        deleteSuccess: '刪除成功',
+        deleteFailed: '刪除失敗'
+      },
+      departments: {
+        treeTitle: '部門結構',
+        add: '新增部門',
+        allMembers: '全部成員',
+        unassigned: '未分配部門',
+        deleteConfirm: '確認刪除部門「{name}」嗎？',
+        editTitle: '編輯部門',
+        addTitle: '新增部門',
+        parentLabel: '上級部門',
+        rootOption: '頂級部門',
+        nameLabel: '部門名稱',
+        nameRequired: '請輸入部門名稱'
+      },
+      members: {
+        searchPlaceholder: '搜尋姓名或信箱',
+        colUser: '成員',
+        colDepartments: '所屬部門',
+        colRank: '職級',
+        colIdentityTags: '身份標籤',
+        leaderBadge: '負責人',
+        editTitle: '編輯成員組織屬性 - {name}',
+        rankLabel: '職級',
+        noRank: '未設定職級',
+        departmentsLabel: '所屬部門與負責人設定',
+        selectDepartment: '選擇部門',
+        primary: '主部門',
+        leader: '部門負責人',
+        addDepartment: '新增部門'
+      },
+      ranks: {
+        hint: '數值越大的職級代表更高權限層級，可用於規則中的職級等於或大於等於判斷。',
+        add: '新增職級',
+        deleteConfirm: '確認刪除職級「{name}」嗎？',
+        editTitle: '編輯職級',
+        addTitle: '新增職级',
+        nameLabel: '職級名稱',
+        levelLabel: '職級等級（數字）'
+      },
+      identityTags: {
+        hint: '用於標記員工跨部門身份（如專案委員會、法務稽核等）。',
+        add: '新增標籤',
+        deleteConfirm: '確認刪除身份標籤「{name}」嗎？',
+        editTitle: '編輯身份標籤',
+        addTitle: '新增身份標籤',
+        nameLabel: '標籤名稱'
+      },
+      groups: {
+        hint: '將特定成員組合為可重複使用的使用者群組以批次授權。',
+        add: '新增使用者群組',
+        deleteConfirm: '確認刪除使用者群組「{name}」嗎？',
+        editTitle: '編輯使用者群組',
+        addTitle: '新增使用者群組',
+        nameLabel: '群組名稱',
+        memberCount: '成員數',
+        membersLabel: '組內成員'
+      }
+    },
     modelManagement: '模型管理',
     webSearchConfig: '網路搜尋',
     autoCheckUpdate: '自動下載更新',

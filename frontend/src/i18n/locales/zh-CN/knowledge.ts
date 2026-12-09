@@ -1004,6 +1004,8 @@ export default {
     }
   },
   knowledgeList: {
+    partialAccess: '部分文档可见',
+    partialAccessHint: '你仅被授权访问该知识库内的部分文件夹或文档',
     create: '新建知识库',
     subtitle: '管理和组织您的知识库，支持文档型和问答型知识库',
     sharedToOrgs: '已共享给 {count} 个空间',
@@ -1366,6 +1368,56 @@ export default {
     }
   },
   knowledgeBase: {
+    acl: {
+      menuAction: '权限设置',
+      drawerTitle: '资源访问权限',
+      wikiWarning: '已开启 LLM Wiki 的知识库不会按文件夹或单文档拦截后台编译，Wiki 阅读需拥有整库查看权限；如需严格隔离机密内容，建议单独建立知识库。',
+      ownerDepartmentLabel: '所属负责部门',
+      ownerDepartmentHint: '该部门的部门负责人将拥有当前知识库的权限管理权限。',
+      ownerDepartmentPlaceholder: '选择负责部门（可选）',
+      rulesTitle: '访问控制规则',
+      rulesHint: '同路径下显式拒绝规则优先于允许规则；整库与子目录/文档的授权会合并计算最高允许权限，除非被拒绝。',
+      addRule: '添加规则',
+      noRules: '暂无规则。如无其他允许授权，普通成员默认无权限访问。',
+      selectSubjects: '选择一个或多个对象',
+      includeSubDepts: '含子部门',
+      rankOpGte: '职级 >=',
+      rankOpEq: '职级 =',
+      selectRank: '选择目标职级',
+      allTenantMembersHint: '匹配当前租户下全部成员',
+      notePlaceholder: '备注说明（可选）',
+      previewTitle: '实时生效成员预览',
+      allowedMembers: '有权限访问 ({count})',
+      deniedMembers: '无权限或被拒绝 ({count})',
+      loadFailed: '加载权限配置失败',
+      saveSuccess: '权限配置已保存',
+      saveFailed: '保存权限配置失败',
+      subject: {
+        allMembers: '全员',
+        department: '部门',
+        rank: '职级',
+        identityTag: '身份标签',
+        group: '用户组',
+        user: '指定用户'
+      },
+      effect: {
+        allow: '允许',
+        deny: '拒绝'
+      },
+      perm: {
+        view: '查看与问答',
+        download: '查看、问答与下载原文件',
+        edit: '编辑与上传文档',
+        manage: '完全管理（含配置权限）'
+      },
+      permShort: {
+        none: '无权限',
+        view: '仅查看问答',
+        download: '可下载',
+        edit: '可编辑',
+        manage: '管理'
+      }
+    },
     tagAddAction: '添加标签',
     documentCount: '{count} 个文档',
     filters: '筛选',

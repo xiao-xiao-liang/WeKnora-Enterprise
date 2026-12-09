@@ -616,6 +616,14 @@ func (s *sessionService) buildSearchTargets(
 		targets = append(targets, target)
 	}
 
+	if s.aclEngine != nil && len(targets) > 0 {
+		filteredTargets, err := s.applyACLToSearchTargets(ctx, targets, kbByID)
+		if err != nil {
+			return nil, err
+		}
+		targets = filteredTargets
+	}
+
 	logger.Infof(ctx, "Built %d search targets: %d full KB, %d partial/tag KB, kbTenantMap=%v",
 		len(targets), len(knowledgeBaseIDs), len(targets)-len(knowledgeBaseIDs), kbTenantMap)
 
@@ -1453,4 +1461,112 @@ func (s *sessionService) resolveWebSearchMaxResults(ctx context.Context, req *ty
 		return types.EffectiveWebSearchConfig(tenantInfo.WebSearchConfig).MaxResults
 	}
 	return types.DefaultWebSearchMaxResults
+}
+
+func (s *sessionService) applyACLToSearchTargets(
+	ctx context.Context,
+	targets []*types.SearchTarget,
+	kbByID map[string]*types.KnowledgeBase,
+) ([]*types.SearchTarget, error) {
+	if s.aclEngine == nil || len(targets) == 0 {
+		return targets, nil
+	}
+	if _, isAPIKey := types.TenantAPIKeyScopeFromContext(ctx); isAPIKey {
+		return targets, nil
+	}
+	caller := types.CallerFromContext(ctx)
+	sameTenantKBs := make([]*types.KnowledgeBase, 0, len(targets))
+	seenKB := make(map[string]struct{}, len(targets))
+	for _, t := range targets {
+		if t == nil || t.KnowledgeBaseID == "" {
+			continue
+		}
+		if _, done := seenKB[t.KnowledgeBaseID]; done {
+			continue
+		}
+		kb := kbByID[t.KnowledgeBaseID]
+		if kb == nil {
+			continue
+		}
+		if caller.TenantID == 0 || kb.TenantID == caller.TenantID {
+			sameTenantKBs = append(sameTenantKBs, kb)
+			seenKB[t.KnowledgeBaseID] = struct{}{}
+		}
+	}
+	if len(sameTenantKBs) == 0 {
+		return targets, nil
+	}
+	scopes, err := s.aclEngine.ResolveSearchScope(ctx, sameTenantKBs, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]*types.SearchTarget, 0, len(targets))
+	for _, t := range targets {
+		if t == nil {
+			continue
+		}
+		kb := kbByID[t.KnowledgeBaseID]
+		if kb != nil && caller.TenantID != 0 && kb.TenantID != caller.TenantID {
+			out = append(out, t)
+			continue
+		}
+		sc, ok := scopes[t.KnowledgeBaseID]
+		if !ok || sc.Mode == types.SearchScopeNone {
+			continue
+		}
+		switch sc.Mode {
+		case types.SearchScopeAll:
+			out = append(out, t)
+		case types.SearchScopeExclude:
+			if t.Type == types.SearchTargetTypeKnowledge {
+				exSet := make(map[string]struct{}, len(sc.ExcludedKnowledgeIDs))
+				for _, eid := range sc.ExcludedKnowledgeIDs {
+					exSet[eid] = struct{}{}
+				}
+				keptIDs := make([]string, 0, len(t.KnowledgeIDs))
+				for _, kid := range t.KnowledgeIDs {
+					if _, blocked := exSet[kid]; !blocked {
+						keptIDs = append(keptIDs, kid)
+					}
+				}
+				if len(keptIDs) == 0 {
+					continue
+				}
+				copied := *t
+				copied.KnowledgeIDs = keptIDs
+				out = append(out, &copied)
+			} else {
+				copied := *t
+				copied.ExcludeKnowledgeIDs = append([]string(nil), sc.ExcludedKnowledgeIDs...)
+				out = append(out, &copied)
+			}
+		case types.SearchScopeInclude:
+			if len(sc.AllowedKnowledgeIDs) == 0 {
+				continue
+			}
+			allowSet := make(map[string]struct{}, len(sc.AllowedKnowledgeIDs))
+			for _, aid := range sc.AllowedKnowledgeIDs {
+				allowSet[aid] = struct{}{}
+			}
+			copied := *t
+			if t.Type == types.SearchTargetTypeKnowledge {
+				keptIDs := make([]string, 0, len(t.KnowledgeIDs))
+				for _, kid := range t.KnowledgeIDs {
+					if _, ok := allowSet[kid]; ok {
+						keptIDs = append(keptIDs, kid)
+					}
+				}
+				if len(keptIDs) == 0 {
+					continue
+				}
+				copied.KnowledgeIDs = keptIDs
+			} else {
+				copied.Type = types.SearchTargetTypeKnowledge
+				copied.KnowledgeIDs = append([]string(nil), sc.AllowedKnowledgeIDs...)
+			}
+			out = append(out, &copied)
+		}
+	}
+	return out, nil
 }

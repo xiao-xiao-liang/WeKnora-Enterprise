@@ -581,6 +581,82 @@ export default {
     }
   },
   settings: {
+    orgManagement: {
+      title: 'Организация и права',
+      description: 'Управление отделами, рангами, тегами ролей и группами пользователей для гибкого контроля доступа.',
+      tabs: {
+        departments: 'Отделы и сотрудники',
+        ranks: 'Ранги',
+        identityTags: 'Теги ролей',
+        groups: 'Группы пользователей'
+      },
+      common: {
+        sortOrder: 'Порядок',
+        description: 'Описание',
+        actions: 'Действия',
+        loadFailed: 'Не удалось загрузить данные организации',
+        saveSuccess: 'Сохранено',
+        saveFailed: 'Ошибка сохранения',
+        deleteSuccess: 'Удалено',
+        deleteFailed: 'Ошибка удаления'
+      },
+      departments: {
+        treeTitle: 'Структура отделов',
+        add: 'Добавить отдел',
+        allMembers: 'Все сотрудники',
+        unassigned: 'Без отдела',
+        deleteConfirm: 'Удалить отдел "{name}"?',
+        editTitle: 'Редактировать отдел',
+        addTitle: 'Создать отдел',
+        parentLabel: 'Вышестоящий отдел',
+        rootOption: 'Корневой отдел',
+        nameLabel: 'Название отдела',
+        nameRequired: 'Введите название отдела'
+      },
+      members: {
+        searchPlaceholder: 'Поиск по имени или email',
+        colUser: 'Сотрудник',
+        colDepartments: 'Отделы',
+        colRank: 'Ранг',
+        colIdentityTags: 'Теги',
+        leaderBadge: 'Рук.',
+        editTitle: 'Профиль организации - {name}',
+        rankLabel: 'Ранг',
+        noRank: 'Не назначен',
+        departmentsLabel: 'Отделы и руководители',
+        selectDepartment: 'Выберите отдел',
+        primary: 'Основной',
+        leader: 'Руководитель',
+        addDepartment: 'Добавить отдел'
+      },
+      ranks: {
+        hint: 'Большее число означает более высокий уровень доступа в правилах ACL.',
+        add: 'Добавить ранг',
+        deleteConfirm: 'Удалить ранг "{name}"?',
+        editTitle: 'Редактировать ранг',
+        addTitle: 'Добавить ранг',
+        nameLabel: 'Название ранга',
+        levelLabel: 'Уровень (число)'
+      },
+      identityTags: {
+        hint: 'Помечайте межотдельные роли сотрудников (аудит, юристы и т.д.).',
+        add: 'Добавить тег',
+        deleteConfirm: 'Удалить тег "{name}"?',
+        editTitle: 'Редактировать тег',
+        addTitle: 'Добавить тег',
+        nameLabel: 'Название тега'
+      },
+      groups: {
+        hint: 'Объединяйте сотрудников в группы для назначения прав.',
+        add: 'Добавить группу',
+        deleteConfirm: 'Удалить группу "{name}"?',
+        editTitle: 'Редактировать группу',
+        addTitle: 'Добавить группу',
+        nameLabel: 'Название группы',
+        memberCount: 'Участников',
+        membersLabel: 'Участники группы'
+      }
+    },
     modelManagement: 'Управление моделями',
     webSearchConfig: 'Сетевой поиск',
     autoCheckUpdate: 'Автоматическая загрузка обновлений',

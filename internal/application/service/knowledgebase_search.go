@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"sort"
 
 	"github.com/Tencent/WeKnora/internal/application/service/retriever"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
@@ -245,6 +246,24 @@ func (s *knowledgeBaseService) hybridSearchCandidates(ctx context.Context,
 	// engine resolution downstream.
 	if err := s.authorizeKBAccess(ctx, kbs); err != nil {
 		return nil, err
+	}
+	if s.aclEngine != nil {
+		var skip, heterogeneous bool
+		kbs, params, skip, heterogeneous, err = s.applyACLScopeToHybridSearch(ctx, kbs, params)
+		if err != nil {
+			return nil, err
+		}
+		if skip || len(kbs) == 0 {
+			return nil, nil
+		}
+		if heterogeneous {
+			return s.hybridSearchHeterogeneousACL(ctx, id, kbs, params)
+		}
+		id = kbs[0].ID
+		searchKBIDs = make([]string, 0, len(kbs))
+		for _, item := range kbs {
+			searchKBIDs = append(searchKBIDs, item.ID)
+		}
 	}
 
 	// Explicit embedding-model consistency check. Multi-KB searches that
@@ -540,6 +559,7 @@ func (s *knowledgeBaseService) buildRetrievalParams(
 				Threshold:                     params.VectorThreshold,
 				RetrieverType:                 types.VectorRetrieverType,
 				KnowledgeIDs:                  params.KnowledgeIDs,
+				ExcludeKnowledgeIDs:           params.ExcludeKnowledgeIDs,
 				TagIDs:                        params.TagIDs,
 				KnowledgeType:                 knowledgeType,
 				ExcludeGeneratedQuestionKBIDs: generatedQuestionKBIDs(kbIDs, questionOffKBIDs),
@@ -570,6 +590,7 @@ func (s *knowledgeBaseService) buildRetrievalParams(
 			Threshold:                     params.KeywordThreshold,
 			RetrieverType:                 types.KeywordsRetrieverType,
 			KnowledgeIDs:                  params.KnowledgeIDs,
+			ExcludeKnowledgeIDs:           params.ExcludeKnowledgeIDs,
 			TagIDs:                        params.TagIDs,
 			ExcludeGeneratedQuestionKBIDs: generatedQuestionKBIDs(docKeywordKBIDs, questionOffKBIDs),
 		})
@@ -643,4 +664,115 @@ func (s *knowledgeBaseService) resolveQueryEmbedding(
 	}
 	logger.Infof(ctx, "Query embedding generated successfully, embedding vector length: %d", len(queryEmbedding))
 	return queryEmbedding, nil
+}
+
+func (s *knowledgeBaseService) applyACLScopeToHybridSearch(
+	ctx context.Context,
+	kbs []*types.KnowledgeBase,
+	params types.SearchParams,
+) ([]*types.KnowledgeBase, types.SearchParams, bool, bool, error) {
+	if s.aclEngine == nil || len(kbs) == 0 {
+		return kbs, params, false, false, nil
+	}
+	if _, isAPIKey := types.TenantAPIKeyScopeFromContext(ctx); isAPIKey {
+		return kbs, params, false, false, nil
+	}
+	caller := types.CallerFromContext(ctx)
+	sameTenantKBs := make([]*types.KnowledgeBase, 0, len(kbs))
+	for _, kb := range kbs {
+		if kb == nil {
+			continue
+		}
+		if caller.TenantID == 0 || kb.TenantID == caller.TenantID {
+			sameTenantKBs = append(sameTenantKBs, kb)
+		}
+	}
+	if len(sameTenantKBs) == 0 {
+		return kbs, params, false, false, nil
+	}
+	scopes, err := s.aclEngine.ResolveSearchScope(ctx, sameTenantKBs, params.KnowledgeIDs)
+	if err != nil {
+		return nil, params, false, false, err
+	}
+
+	kept := make([]*types.KnowledgeBase, 0, len(kbs))
+	allFull := true
+	for _, kb := range kbs {
+		if kb == nil {
+			continue
+		}
+		if caller.TenantID != 0 && kb.TenantID != caller.TenantID {
+			kept = append(kept, kb)
+			continue
+		}
+		sc, ok := scopes[kb.ID]
+		if !ok || sc.Mode == types.SearchScopeNone {
+			continue
+		}
+		if sc.Mode != types.SearchScopeAll {
+			allFull = false
+		}
+		kept = append(kept, kb)
+	}
+	if len(kept) == 0 {
+		return nil, params, true, false, nil
+	}
+	if allFull {
+		return kept, params, false, false, nil
+	}
+	if len(kept) == 1 {
+		sc, ok := scopes[kept[0].ID]
+		if ok {
+			switch sc.Mode {
+			case types.SearchScopeInclude:
+				if len(sc.AllowedKnowledgeIDs) == 0 {
+					return nil, params, true, false, nil
+				}
+				params.KnowledgeIDs = append([]string(nil), sc.AllowedKnowledgeIDs...)
+				params.ExcludeKnowledgeIDs = nil
+			case types.SearchScopeExclude:
+				params.ExcludeKnowledgeIDs = append([]string(nil), sc.ExcludedKnowledgeIDs...)
+			}
+		}
+		params.KnowledgeBaseIDs = []string{kept[0].ID}
+		return kept, params, false, false, nil
+	}
+	return kept, params, false, true, nil
+}
+
+func (s *knowledgeBaseService) hybridSearchHeterogeneousACL(
+	ctx context.Context,
+	id string,
+	kbs []*types.KnowledgeBase,
+	params types.SearchParams,
+) ([]*types.IndexWithScore, error) {
+	all := make([]*types.IndexWithScore, 0)
+	for _, kb := range kbs {
+		if kb == nil {
+			continue
+		}
+		subParams := params
+		subParams.KnowledgeBaseIDs = []string{kb.ID}
+		subParams.KnowledgeIDs = append([]string(nil), params.KnowledgeIDs...)
+		subParams.ExcludeKnowledgeIDs = nil
+		subResults, err := s.hybridSearchCandidates(ctx, kb.ID, subParams)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, subResults...)
+	}
+	if len(all) == 0 {
+		return nil, nil
+	}
+	sort.Slice(all, func(i, j int) bool {
+		return all[i].Score > all[j].Score
+	})
+	limit := max(params.MatchCount*5, types.DefaultRetrievalTopK) * len(kbs)
+	if limit > maxRetrievalPoolSize {
+		limit = maxRetrievalPoolSize
+	}
+	if len(all) > limit {
+		all = all[:limit]
+	}
+	return all, nil
 }

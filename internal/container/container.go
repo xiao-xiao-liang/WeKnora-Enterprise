@@ -53,6 +53,7 @@ import (
 	tencentVectorDBRepo "github.com/Tencent/WeKnora/internal/application/repository/retriever/tencentvectordb"
 	weaviateRepo "github.com/Tencent/WeKnora/internal/application/repository/retriever/weaviate"
 	"github.com/Tencent/WeKnora/internal/application/service"
+	"github.com/Tencent/WeKnora/internal/application/service/acl"
 	chatpipeline "github.com/Tencent/WeKnora/internal/application/service/chat_pipeline"
 	"github.com/Tencent/WeKnora/internal/application/service/credential"
 	"github.com/Tencent/WeKnora/internal/application/service/file"
@@ -169,6 +170,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(repository.NewTenantMemberRepository))
 	must(container.Provide(repository.NewTenantInvitationRepository))
 	must(container.Provide(repository.NewAuditLogRepository))
+	must(container.Provide(repository.NewEnterpriseACLRepository))
 	must(container.Provide(repository.NewKnowledgeBaseRepository))
 	must(container.Provide(repository.NewKnowledgeRepository))
 	must(container.Provide(repository.NewKnowledgeSpanRepository))
@@ -264,6 +266,8 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(service.NewTenantMemberService))
 	must(container.Provide(service.NewTenantInvitationService))
 	must(container.Provide(service.NewAuditLogService))
+	must(container.Provide(acl.NewOrgService))
+	must(container.Provide(acl.NewPermissionEngine))
 	must(container.Provide(service.NewAuditLogRetentionRunner))
 	must(container.Provide(service.NewKnowledgeBaseService))
 	must(container.Provide(service.NewGraphSearchService))
@@ -689,6 +693,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(handler.NewTenantMemberHandler))
 	must(container.Provide(handler.NewTenantInvitationHandler))
 	must(container.Provide(handler.NewAuditLogHandler))
+	must(container.Provide(handler.NewEnterpriseACLHandler))
 	must(container.Provide(handler.NewKnowledgeBaseHandler))
 	must(container.Provide(handler.NewGraphSearchHandler))
 	must(container.Provide(handler.NewKnowledgeHandler))
@@ -813,6 +818,36 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	// local:// images that live under a tenant's configured storage PathPrefix
 	// (which is not encoded in the local:// URL).
 	must(container.Invoke(registerChatLocalImageResolver))
+
+	must(container.Invoke(func(
+		engine interfaces.EnterprisePermissionEngine,
+		aclRepo interfaces.EnterpriseACLRepository,
+		kbSvc interfaces.KnowledgeBaseService,
+		sessSvc interfaces.SessionService,
+		graphSvc interfaces.GraphSearchService,
+		kbH *handler.KnowledgeBaseHandler,
+		kgH *handler.KnowledgeHandler,
+		wikiH *handler.WikiPageHandler,
+	) {
+		if s, ok := kbSvc.(interface{ SetEnterpriseACLEngine(interfaces.EnterprisePermissionEngine) }); ok {
+			s.SetEnterpriseACLEngine(engine)
+		}
+		if s, ok := sessSvc.(interface{ SetEnterpriseACLEngine(interfaces.EnterprisePermissionEngine) }); ok {
+			s.SetEnterpriseACLEngine(engine)
+		}
+		if s, ok := graphSvc.(interface{ SetEnterpriseACLEngine(interfaces.EnterprisePermissionEngine) }); ok {
+			s.SetEnterpriseACLEngine(engine)
+		}
+		if kbH != nil {
+			kbH.SetEnterpriseACLEngine(engine)
+		}
+		if kgH != nil {
+			kgH.SetEnterpriseACL(engine, aclRepo)
+		}
+		if wikiH != nil {
+			wikiH.SetEnterpriseACLEngine(engine)
+		}
+	}))
 
 	// Router configuration
 	logger.Debugf(ctx, "[Container] Registering router and starting task server...")

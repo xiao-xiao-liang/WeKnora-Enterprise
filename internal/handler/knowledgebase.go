@@ -48,6 +48,12 @@ type KnowledgeBaseHandler struct {
 	// default handle mode is available.
 	fileService     interfaces.FileService
 	storageResolver interfaces.StorageBackendResolver
+	aclEngine       interfaces.EnterprisePermissionEngine
+}
+
+// SetEnterpriseACLEngine injects the enterprise permission engine into KnowledgeBaseHandler.
+func (h *KnowledgeBaseHandler) SetEnterpriseACLEngine(aclEngine interfaces.EnterprisePermissionEngine) {
+	h.aclEngine = aclEngine
 }
 
 // NewKnowledgeBaseHandler creates a new knowledge base handler instance
@@ -521,6 +527,11 @@ func (h *KnowledgeBaseHandler) CreateKnowledgeBase(c *gin.Context) {
 
 	logger.Infof(ctx, "Creating knowledge base, name: %s", secutils.SanitizeForLog(req.Name))
 	// Create knowledge base using the service
+	var createMeta struct {
+		InitialACLRules []*types.ResourceACLRule `json:"initial_acl_rules"`
+	}
+	_ = json.Unmarshal(body, &createMeta)
+
 	kb, err := h.service.CreateKnowledgeBase(ctx, &req)
 	if err != nil {
 		// Surface typed AppErrors (notably the 400-class codes
@@ -538,6 +549,15 @@ func (h *KnowledgeBaseHandler) CreateKnowledgeBase(c *gin.Context) {
 		return
 	}
 
+	if h.aclEngine != nil {
+		if len(createMeta.InitialACLRules) > 0 {
+			_ = h.aclEngine.ReplaceRules(ctx, kb, types.ACLTarget{
+				ResourceType:    types.ACLResourceKB,
+				KnowledgeBaseID: kb.ID,
+			}, kb.OwnerDepartmentID, false, createMeta.InitialACLRules)
+		}
+		kb.MyPermission = types.ACLPermManage
+	}
 	logger.Infof(ctx, "Knowledge base created successfully, ID: %s, name: %s",
 		secutils.SanitizeForLog(kb.ID), secutils.SanitizeForLog(kb.Name))
 	callerTenantID := c.GetUint64(types.TenantIDContextKey.String())
@@ -592,6 +612,18 @@ func (h *KnowledgeBaseHandler) GetKnowledgeBase(c *gin.Context) {
 		logger.Warnf(c.Request.Context(), "Failed to fill KB counts for %s: %v", kb.ID, fillErr)
 	}
 	tenantID := c.GetUint64(types.TenantIDContextKey.String())
+	if h.aclEngine != nil && kb.TenantID == tenantID {
+		visible, aclErr := h.aclEngine.FilterVisibleKBs(c.Request.Context(), []*types.KnowledgeBase{kb})
+		if aclErr != nil {
+			c.Error(apperrors.NewServiceUnavailableError("cannot verify KB access"))
+			return
+		}
+		if len(visible) == 0 {
+			c.Error(apperrors.NewForbiddenError("Permission denied to access this knowledge base"))
+			return
+		}
+		kb = visible[0]
+	}
 	storeView := h.resolveKBStoreView(c.Request.Context(), kb, tenantID)
 	var extras map[string]interface{}
 	if kb.TenantID != tenantID && permission != "" {
@@ -655,6 +687,15 @@ func (h *KnowledgeBaseHandler) ListKnowledgeBases(c *gin.Context) {
 		logger.ErrorWithFields(ctx, err, nil)
 		c.Error(apperrors.NewInternalServerError(err.Error()))
 		return
+	}
+	if h.aclEngine != nil {
+		var aclErr error
+		kbs, aclErr = h.aclEngine.FilterVisibleKBs(ctx, kbs)
+		if aclErr != nil {
+			logger.ErrorWithFields(ctx, aclErr, nil)
+			c.Error(apperrors.NewServiceUnavailableError("cannot verify KB permissions"))
+			return
+		}
 	}
 
 	// Optional creator filter — drives the [All | Mine | Others] segmented

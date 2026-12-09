@@ -41,6 +41,14 @@ type KnowledgeHandler struct {
 	asynqClient       interfaces.TaskEnqueuer
 	spanRepo          repository.KnowledgeSpanRepository
 	backlog           backlogProbe
+	aclEngine         interfaces.EnterprisePermissionEngine
+	aclRepo           interfaces.EnterpriseACLRepository
+}
+
+// SetEnterpriseACL injects the enterprise permission engine and ACL repository into KnowledgeHandler.
+func (h *KnowledgeHandler) SetEnterpriseACL(engine interfaces.EnterprisePermissionEngine, repo interfaces.EnterpriseACLRepository) {
+	h.aclEngine = engine
+	h.aclRepo = repo
 }
 
 // backlogProbe tells a backlogged document (work still queued) from a stuck
@@ -120,6 +128,23 @@ func NewKnowledgeHandler(
 // requireKBOwnershipOrAdmin enforces the same "KB creator OR Admin+" matrix
 // used by OwnedKBOrAdmin for routes whose KB id comes from the request body.
 func (h *KnowledgeHandler) requireKBOwnershipOrAdmin(c *gin.Context, kbID string) error {
+	if h.aclEngine != nil && kbID != "" {
+		ctx := c.Request.Context()
+		if _, isAPIKey := types.TenantAPIKeyScopeFromContext(ctx); !isAPIKey {
+			kb, err := h.kbService.GetKnowledgeBaseByID(ctx, kbID)
+			if err != nil || kb == nil {
+				return errors.NewNotFoundError("knowledge base not found")
+			}
+			acc, err := h.aclEngine.EvaluateKB(ctx, kb)
+			if err != nil {
+				return errors.NewServiceUnavailableError("cannot verify knowledge base permissions")
+			}
+			if acc.WholeKBPerm.Satisfies(types.ACLPermEdit) || acc.HasPartialAccess {
+				return nil
+			}
+			return errors.NewForbiddenError("No permission to operate on this knowledge base")
+		}
+	}
 	evalErr := middleware.EvaluateOwnershipOrRole(
 		c.Request.Context(),
 		h.cfg,
@@ -361,6 +386,17 @@ func (h *KnowledgeHandler) CreateKnowledgeFromFile(c *gin.Context) {
 	// Get custom filename if provided (for folder uploads with path)
 	customFileName := c.PostForm("fileName")
 	customFileName = secutils.SanitizeForLog(customFileName)
+	if h.aclEngine != nil {
+		relPath, _ := types.SplitKnowledgeRelativePath(customFileName)
+		folder := types.NormalizeKnowledgeFolderPath(c.PostForm("folder_path"))
+		if folder == "" {
+			folder = relPath
+		}
+		if _, permErr := h.checkFolderACLEdit(c.Request.Context(), kbID, folder); permErr != nil {
+			c.Error(permErr)
+			return
+		}
+	}
 	displayFileName := file.Filename
 	displayFileName = secutils.SanitizeForLog(displayFileName)
 	if customFileName != "" {
@@ -507,6 +543,10 @@ func (h *KnowledgeHandler) CreateKnowledgeFromURL(c *gin.Context) {
 		c.Error(errors.NewForbiddenError("No permission to create knowledge"))
 		return
 	}
+	if _, permErr := h.checkFolderACLEdit(c.Request.Context(), kbID, ""); permErr != nil {
+		c.Error(permErr)
+		return
+	}
 
 	// Parse URL from request body
 	var req CreateKnowledgeFromURLRequest
@@ -597,6 +637,10 @@ func (h *KnowledgeHandler) CreateManualKnowledge(c *gin.Context) {
 		c.Error(errors.NewForbiddenError("No permission to create knowledge"))
 		return
 	}
+	if _, permErr := h.checkFolderACLEdit(c.Request.Context(), kbID, ""); permErr != nil {
+		c.Error(permErr)
+		return
+	}
 
 	var req types.ManualKnowledgePayload
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -654,17 +698,26 @@ func (h *KnowledgeHandler) GetKnowledge(c *gin.Context) {
 	}
 
 	// Resolve knowledge and validate KB access (at least viewer)
-	knowledge, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleViewer)
+	knowledgeRow, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleViewer)
 	if err != nil {
 		c.Error(err)
 		return
 	}
+	docPerm, permErr := h.checkDocumentACL(c.Request.Context(), knowledgeRow, types.ACLPermView)
+	if permErr != nil {
+		c.Error(permErr)
+		return
+	}
 
 	// Re-fetch with tenant-scoped service so tags and other joined fields are populated.
-	if knowledge, err = h.kgService.GetKnowledgeByID(effCtx, id); err != nil {
+	knowledge, err := h.kgService.GetKnowledgeByID(effCtx, id)
+	if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
 		c.Error(errors.NewNotFoundError("Knowledge not found"))
 		return
+	}
+	if docPerm != "" {
+		knowledge.MyPermission = docPerm
 	}
 
 	logger.Infof(ctx, "Knowledge retrieved successfully, ID: %s, title: %s",
@@ -1168,12 +1221,76 @@ func (h *KnowledgeHandler) ListKnowledge(c *gin.Context) {
 		effectiveTenantID,
 	)
 
-	// Retrieve paginated knowledge entries
-	result, err := h.kgService.ListPagedKnowledgeByKnowledgeBaseID(ctx, kbID, &pagination, filter)
-	if err != nil {
-		logger.ErrorWithFields(ctx, err, nil)
-		c.Error(errors.NewInternalServerError(err.Error()))
-		return
+	var result *types.PageResult
+	if h.aclEngine != nil {
+		kbObj, kbErr := h.kbService.GetKnowledgeBaseByID(ctx, kbID)
+		if kbErr == nil && kbObj != nil {
+			acc, accErr := h.aclEngine.EvaluateKB(ctx, kbObj)
+			if accErr != nil {
+				c.Error(errors.NewServiceUnavailableError("cannot verify permissions"))
+				return
+			}
+			if !acc.WholeKBPerm.Satisfies(types.ACLPermView) && !acc.HasPartialAccess {
+				c.Error(errors.NewForbiddenError("Permission denied to access this knowledge base"))
+				return
+			}
+			if !acc.CanManage {
+				allRes, listErr := h.kgService.ListPagedKnowledgeByKnowledgeBaseID(ctx, kbID, &types.Pagination{Page: 1, PageSize: 1000}, filter)
+				if listErr != nil {
+					logger.ErrorWithFields(ctx, listErr, nil)
+					c.Error(errors.NewInternalServerError(listErr.Error()))
+					return
+				}
+				raws, _ := allRes.Data.([]*types.Knowledge)
+				permMap, pErr := h.aclEngine.EvaluateDocumentsBatch(c.Request.Context(), kbObj, raws)
+				if pErr != nil {
+					c.Error(errors.NewServiceUnavailableError("cannot verify document permissions"))
+					return
+				}
+				visible := make([]*types.Knowledge, 0, len(raws))
+				for _, item := range raws {
+					if item == nil {
+						continue
+					}
+					p := permMap[item.ID]
+					if p.Satisfies(types.ACLPermView) {
+						item.MyPermission = p
+						visible = append(visible, item)
+					}
+				}
+				p := pagination.GetPage()
+				ps := pagination.GetPageSize()
+				start := (p - 1) * ps
+				var pageRows []*types.Knowledge
+				if start < len(visible) {
+					end := start + ps
+					if end > len(visible) {
+						end = len(visible)
+					}
+					pageRows = visible[start:end]
+				} else {
+					pageRows = []*types.Knowledge{}
+				}
+				result = types.NewPageResult(int64(len(visible)), &pagination, pageRows)
+			}
+		}
+	}
+	if result == nil {
+		result, err = h.kgService.ListPagedKnowledgeByKnowledgeBaseID(ctx, kbID, &pagination, filter)
+		if err != nil {
+			logger.ErrorWithFields(ctx, err, nil)
+			c.Error(errors.NewInternalServerError(err.Error()))
+			return
+		}
+		if h.aclEngine != nil {
+			if rows, ok := result.Data.([]*types.Knowledge); ok && len(rows) > 0 {
+				for _, item := range rows {
+					if item != nil {
+						item.MyPermission = types.ACLPermManage
+					}
+				}
+			}
+		}
 	}
 
 	logger.Infof(
@@ -1284,6 +1401,16 @@ func (h *KnowledgeHandler) ListImages(c *gin.Context) {
 	}
 
 	h.constrainGalleryFilter(ctx, kbID, filter)
+	if emptyImages := h.constrainImageFilterByACL(c.Request.Context(), kbID, filter); emptyImages {
+		c.JSON(http.StatusOK, gin.H{
+			"success":   true,
+			"data":      []interface{}{},
+			"total":     0,
+			"page":      pagination.GetPage(),
+			"page_size": pagination.GetPageSize(),
+		})
+		return
+	}
 
 	result, err := h.chunkService.ListImagesByKnowledgeBaseID(ctx, kbID, &pagination, filter)
 	if err != nil {
@@ -1433,6 +1560,16 @@ func (h *KnowledgeHandler) ListImagesPost(c *gin.Context) {
 	}
 
 	h.constrainGalleryFilter(ctx, kbID, filter)
+	if emptyImages := h.constrainImageFilterByACL(c.Request.Context(), kbID, filter); emptyImages {
+		c.JSON(http.StatusOK, gin.H{
+			"success":   true,
+			"data":      []interface{}{},
+			"total":     0,
+			"page":      body.Pagination.GetPage(),
+			"page_size": body.Pagination.GetPageSize(),
+		})
+		return
+	}
 
 	result, err := h.chunkService.ListImagesByKnowledgeBaseID(ctx, kbID, &body.Pagination, filter)
 	if err != nil {
@@ -1566,7 +1703,35 @@ func (h *KnowledgeHandler) ListKnowledgeFolders(c *gin.Context) {
 	}
 	ctx = types.WithExecutionTenant(c.Request.Context(), effectiveTenantID)
 
-	tree, err := h.kgService.ListKnowledgeFolderTree(ctx, kbID)
+	var tree *types.KnowledgeFolderTree
+	if h.aclEngine != nil {
+		if kbObj, kbErr := h.kbService.GetKnowledgeBaseByID(ctx, kbID); kbErr == nil && kbObj != nil {
+			acc, accErr := h.aclEngine.EvaluateKB(ctx, kbObj)
+			if accErr == nil && !acc.CanManage {
+				allRes, listErr := h.kgService.ListPagedKnowledgeByKnowledgeBaseID(ctx, kbID, &types.Pagination{Page: 1, PageSize: 1000}, types.KnowledgeListFilter{})
+				if listErr == nil && allRes != nil {
+					raws, _ := allRes.Data.([]*types.Knowledge)
+					permMap, pErr := h.aclEngine.EvaluateDocumentsBatch(c.Request.Context(), kbObj, raws)
+					if pErr == nil {
+						countByPath := make(map[string]int64)
+						for _, item := range raws {
+							if item != nil && permMap[item.ID].Satisfies(types.ACLPermView) {
+								countByPath[types.NormalizeKnowledgeFolderPath(item.FolderPath)]++
+							}
+						}
+						counts := make([]*types.KnowledgeFolderCount, 0, len(countByPath))
+						for fp, cnt := range countByPath {
+							counts = append(counts, &types.KnowledgeFolderCount{FolderPath: fp, Count: cnt})
+						}
+						tree = types.BuildKnowledgeFolderTree(counts)
+					}
+				}
+			}
+		}
+	}
+	if tree == nil {
+		tree, err = h.kgService.ListKnowledgeFolderTree(ctx, kbID)
+	}
 	if err != nil {
 		logger.ErrorWithFields(ctx, err, nil)
 		c.Error(errors.NewInternalServerError(err.Error()))
@@ -1639,6 +1804,14 @@ func (h *KnowledgeHandler) MoveKnowledgeToFolder(c *gin.Context) {
 		c.Error(err)
 		return
 	}
+	if err := h.checkKnowledgeIDsACLEdit(c.Request.Context(), effectiveTenantID, kbID, ids); err != nil {
+		c.Error(err)
+		return
+	}
+	if _, permErr := h.checkFolderACLEdit(c.Request.Context(), kbID, req.FolderPath); permErr != nil {
+		c.Error(permErr)
+		return
+	}
 
 	affected, err := h.kgService.MoveKnowledgeToFolder(ctx, kbID, ids, req.FolderPath)
 	if err != nil {
@@ -1709,7 +1882,19 @@ func (h *KnowledgeHandler) RenameKnowledgeFolder(c *gin.Context) {
 	}
 	ctx = types.WithExecutionTenant(c.Request.Context(), effectiveTenantID)
 
+	if _, permErr := h.checkFolderACLEdit(c.Request.Context(), kbID, req.From); permErr != nil {
+		c.Error(permErr)
+		return
+	}
+	if _, permErr := h.checkFolderACLEdit(c.Request.Context(), kbID, req.To); permErr != nil {
+		c.Error(permErr)
+		return
+	}
+
 	affected, err := h.kgService.RenameKnowledgeFolder(ctx, kbID, req.From, req.To)
+	if err == nil && h.aclRepo != nil {
+		_ = h.aclRepo.RenameFolderACLPaths(ctx, effectiveTenantID, kbID, req.From, req.To)
+	}
 	if err != nil {
 		if appErr, ok := errors.IsAppError(err); ok {
 			c.Error(appErr)
@@ -1825,6 +2010,10 @@ func (h *KnowledgeHandler) DeleteKnowledge(c *gin.Context) {
 	knowledge, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleEditor)
 	if err != nil {
 		c.Error(err)
+		return
+	}
+	if _, permErr := h.checkDocumentACL(c.Request.Context(), knowledge, types.ACLPermEdit); permErr != nil {
+		c.Error(permErr)
 		return
 	}
 
@@ -1944,6 +2133,10 @@ func (h *KnowledgeHandler) BatchDeleteKnowledge(c *gin.Context) {
 			return
 		}
 	}
+	if err := h.checkKnowledgeIDsACLEdit(c.Request.Context(), effectiveTenantID, kbID, ids); err != nil {
+		c.Error(err)
+		return
+	}
 
 	taskID, err := h.enqueueKnowledgeListDelete(ctx, effectiveTenantID, kbID, ids)
 	if err != nil {
@@ -1992,6 +2185,10 @@ func (h *KnowledgeHandler) ClearKnowledgeBaseContents(c *gin.Context) {
 	tenantID := c.GetUint64(types.TenantIDContextKey.String())
 	if kb.TenantID != tenantID || permission != types.OrgRoleAdmin {
 		c.Error(errors.NewForbiddenError("Only knowledge base owner can clear contents"))
+		return
+	}
+	if err := h.checkWholeKBACL(c.Request.Context(), kb, types.ACLPermManage); err != nil {
+		c.Error(err)
 		return
 	}
 
@@ -2064,12 +2261,17 @@ func (h *KnowledgeHandler) DownloadKnowledgeFile(c *gin.Context) {
 		return
 	}
 
-	// Keep a handler-level Editor check in addition to the route guard. The
-	// original file is more sensitive than parsed-content reads and must not
-	// be downloadable through a read-only organization share.
-	_, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleEditor)
+	reqOrgRole := types.OrgRoleEditor
+	if h.aclEngine != nil {
+		reqOrgRole = types.OrgRoleViewer
+	}
+	kObj, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, reqOrgRole)
 	if err != nil {
 		c.Error(err)
+		return
+	}
+	if _, permErr := h.checkDocumentACL(c.Request.Context(), kObj, types.ACLPermDownload); permErr != nil {
+		c.Error(permErr)
 		return
 	}
 	logger.Infof(ctx, "Retrieving knowledge file, ID: %s", secutils.SanitizeForLog(id))
@@ -2111,9 +2313,13 @@ func (h *KnowledgeHandler) PreviewKnowledgeFile(c *gin.Context) {
 		return
 	}
 
-	_, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleViewer)
+	kObj, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleViewer)
 	if err != nil {
 		c.Error(err)
+		return
+	}
+	if _, permErr := h.checkDocumentACL(c.Request.Context(), kObj, types.ACLPermView); permErr != nil {
+		c.Error(permErr)
 		return
 	}
 
@@ -2245,6 +2451,7 @@ func (h *KnowledgeHandler) GetKnowledgeBatch(c *gin.Context) {
 	if allowedKBSet != nil {
 		knowledges = filterKnowledgesByKBAllowSet(knowledges, allowedKBSet)
 	}
+	knowledges = h.filterKnowledgesByACL(c.Request.Context(), knowledges)
 
 	h.attachLastActivity(ctx, knowledges)
 
@@ -2385,9 +2592,13 @@ func (h *KnowledgeHandler) UpdateKnowledge(c *gin.Context) {
 		return
 	}
 
-	_, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleEditor)
+	kObj, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleEditor)
 	if err != nil {
 		c.Error(err)
+		return
+	}
+	if _, permErr := h.checkDocumentACL(c.Request.Context(), kObj, types.ACLPermEdit); permErr != nil {
+		c.Error(permErr)
 		return
 	}
 
@@ -2437,9 +2648,13 @@ func (h *KnowledgeHandler) RegenerateKnowledgeSummary(c *gin.Context) {
 		c.Error(errors.NewBadRequestError("Knowledge ID cannot be empty"))
 		return
 	}
-	_, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleEditor)
+	kObj, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleEditor)
 	if err != nil {
 		c.Error(err)
+		return
+	}
+	if _, permErr := h.checkDocumentACL(c.Request.Context(), kObj, types.ACLPermEdit); permErr != nil {
+		c.Error(permErr)
 		return
 	}
 	knowledge, err := h.kgService.GetKnowledgeByID(effCtx, id)
@@ -2500,9 +2715,13 @@ func (h *KnowledgeHandler) UpdateManualKnowledge(c *gin.Context) {
 		return
 	}
 
-	_, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleEditor)
+	kObj, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleEditor)
 	if err != nil {
 		c.Error(err)
+		return
+	}
+	if _, permErr := h.checkDocumentACL(c.Request.Context(), kObj, types.ACLPermEdit); permErr != nil {
+		c.Error(permErr)
 		return
 	}
 
@@ -2568,7 +2787,13 @@ func (h *KnowledgeHandler) ReparseKnowledge(c *gin.Context) {
 	}
 
 	// Validate KB access with editor permission (reparse requires write access)
-	_, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleEditor)
+	kObj, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleEditor)
+	if err == nil {
+		if _, permErr := h.checkDocumentACL(c.Request.Context(), kObj, types.ACLPermEdit); permErr != nil {
+			c.Error(permErr)
+			return
+		}
+	}
 	if err != nil {
 		c.Error(err)
 		return
@@ -2636,9 +2861,13 @@ func (h *KnowledgeHandler) CancelKnowledgeParse(c *gin.Context) {
 	}
 
 	// Editor permission — same gate as ReparseKnowledge / DeleteKnowledge.
-	_, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleEditor)
+	kObj, effCtx, err := h.resolveKnowledgeAndValidateKBAccess(c, id, types.OrgRoleEditor)
 	if err != nil {
 		c.Error(err)
+		return
+	}
+	if _, permErr := h.checkDocumentACL(c.Request.Context(), kObj, types.ACLPermEdit); permErr != nil {
+		c.Error(permErr)
 		return
 	}
 
@@ -2789,6 +3018,16 @@ func (h *KnowledgeHandler) UpdateKnowledgeTagBatch(c *gin.Context) {
 	if err := h.requireKBOwnershipOrAdmin(c, authorizedKBID); err != nil {
 		_ = c.Error(err)
 		return
+	}
+	if h.aclEngine != nil && len(req.Updates) > 0 {
+		upIDs := make([]string, 0, len(req.Updates))
+		for id := range req.Updates {
+			upIDs = append(upIDs, id)
+		}
+		if err := h.checkKnowledgeIDsACLEdit(c.Request.Context(), tenantID, authorizedKBID, upIDs); err != nil {
+			_ = c.Error(err)
+			return
+		}
 	}
 
 	if err := h.kgService.UpdateKnowledgeTagBatch(ctx, authorizedKBID, req.Updates); err != nil {
@@ -3016,6 +3255,13 @@ func (h *KnowledgeHandler) SearchKnowledge(c *gin.Context) {
 		c.Error(errors.NewInternalServerError("Failed to search knowledge").WithDetails(err.Error()))
 		return
 	}
+	if h.aclEngine != nil {
+		beforeLen := len(knowledges)
+		knowledges = h.filterKnowledgesByACL(c.Request.Context(), knowledges)
+		if len(knowledges) != beforeLen && total > int64(len(knowledges)) {
+			total = int64(len(knowledges))
+		}
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"success":  true,
@@ -3122,6 +3368,14 @@ func (h *KnowledgeHandler) MoveKnowledge(c *gin.Context) {
 		return
 	}
 	if err := h.requireKBOwnershipOrAdmin(c, req.TargetKBID); err != nil {
+		c.Error(err)
+		return
+	}
+	if _, permErr := h.checkFolderACLEdit(c.Request.Context(), req.TargetKBID, ""); permErr != nil {
+		c.Error(permErr)
+		return
+	}
+	if err := h.checkKnowledgeIDsACLEdit(c.Request.Context(), tenantID.(uint64), req.SourceKBID, req.KnowledgeIDs); err != nil {
 		c.Error(err)
 		return
 	}
@@ -3419,6 +3673,10 @@ func (h *KnowledgeHandler) BatchReparseKnowledge(c *gin.Context) {
 			return
 		}
 	}
+	if err := h.checkKnowledgeIDsACLEdit(c.Request.Context(), effectiveTenantID, kbID, ids); err != nil {
+		c.Error(err)
+		return
+	}
 
 	taskID, err := h.enqueueKnowledgeListReparse(ctx, effectiveTenantID, kbID, ids, req.ProcessConfig)
 	if err != nil {
@@ -3473,6 +3731,10 @@ func (h *KnowledgeHandler) RebuildKnowledgeBaseIndex(c *gin.Context) {
 	}
 	if err := h.requireKBOwnershipOrAdmin(c, kbID); err != nil {
 		_ = c.Error(err)
+		return
+	}
+	if _, permErr := h.checkFolderACLEdit(c.Request.Context(), kbID, ""); permErr != nil {
+		_ = c.Error(permErr)
 		return
 	}
 	ctx := types.WithExecutionTenant(c.Request.Context(), effectiveTenantID)
@@ -3610,4 +3872,231 @@ func tenantAPIKeySearchScopes(ctx context.Context) ([]types.KnowledgeSearchScope
 		scopes = append(scopes, types.KnowledgeSearchScope{TenantID: tenantID, KBID: kbID})
 	}
 	return scopes, true
+}
+
+func (h *KnowledgeHandler) checkWholeKBACL(
+	ctx context.Context, kb *types.KnowledgeBase, required types.ACLPermission,
+) error {
+	if h.aclEngine == nil || kb == nil {
+		return nil
+	}
+	if _, isAPIKey := types.TenantAPIKeyScopeFromContext(ctx); isAPIKey {
+		return nil
+	}
+	acc, err := h.aclEngine.EvaluateKB(ctx, kb)
+	if err != nil {
+		return errors.NewServiceUnavailableError("cannot verify permissions")
+	}
+	if !acc.WholeKBPerm.Satisfies(required) {
+		return errors.NewForbiddenError("Permission denied to operate on this knowledge base")
+	}
+	return nil
+}
+
+func (h *KnowledgeHandler) checkDocumentACL(
+	ctx context.Context, k *types.Knowledge, required types.ACLPermission,
+) (types.ACLPermission, error) {
+	if h.aclEngine == nil || k == nil {
+		return "", nil
+	}
+	if _, isAPIKey := types.TenantAPIKeyScopeFromContext(ctx); isAPIKey {
+		return types.ACLPermManage, nil
+	}
+	kb, err := h.kbService.GetKnowledgeBaseByIDOnly(ctx, k.KnowledgeBaseID)
+	if err != nil || kb == nil {
+		return "", errors.NewNotFoundError("knowledge base not found")
+	}
+	caller := types.CallerFromContext(ctx)
+	if caller.TenantID != 0 && kb.TenantID != caller.TenantID {
+		return "", nil
+	}
+	perm, err := h.aclEngine.EvaluateDocument(ctx, kb, k.FolderPath, k.ID)
+	if err != nil {
+		return "", errors.NewServiceUnavailableError("cannot verify document permissions")
+	}
+	if !perm.Satisfies(required) {
+		return "", errors.NewForbiddenError("Permission denied")
+	}
+	return perm, nil
+}
+
+func (h *KnowledgeHandler) checkFolderACLEdit(ctx context.Context, kbID, folderPath string) (types.ACLPermission, error) {
+	if h.aclEngine == nil {
+		return types.ACLPermManage, nil
+	}
+	if _, isAPIKey := types.TenantAPIKeyScopeFromContext(ctx); isAPIKey {
+		return types.ACLPermManage, nil
+	}
+	kb, err := h.kbService.GetKnowledgeBaseByIDOnly(ctx, kbID)
+	if err != nil || kb == nil {
+		return "", errors.NewNotFoundError("knowledge base not found")
+	}
+	caller := types.CallerFromContext(ctx)
+	if caller.TenantID != 0 && kb.TenantID != caller.TenantID {
+		return types.ACLPermEdit, nil
+	}
+	perm, err := h.aclEngine.EvaluateDocument(ctx, kb, types.NormalizeKnowledgeFolderPath(folderPath), "")
+	if err != nil {
+		return "", errors.NewServiceUnavailableError("cannot verify permissions")
+	}
+	if !perm.Satisfies(types.ACLPermEdit) {
+		return "", errors.NewForbiddenError("Permission denied to edit knowledge in this folder")
+	}
+	return perm, nil
+}
+
+func (h *KnowledgeHandler) checkKnowledgeIDsACLEdit(
+	ctx context.Context, tenantID uint64, kbID string, ids []string,
+) error {
+	if h.aclEngine == nil || len(ids) == 0 {
+		return nil
+	}
+	if _, isAPIKey := types.TenantAPIKeyScopeFromContext(ctx); isAPIKey {
+		return nil
+	}
+	kb, err := h.kbService.GetKnowledgeBaseByIDOnly(ctx, kbID)
+	if err != nil || kb == nil {
+		return errors.NewNotFoundError("knowledge base not found")
+	}
+	caller := types.CallerFromContext(ctx)
+	if caller.TenantID != 0 && kb.TenantID != caller.TenantID {
+		return nil
+	}
+	rows, err := h.kgService.GetKnowledgeBatch(types.WithExecutionTenant(ctx, tenantID), tenantID, ids)
+	if err != nil {
+		return errors.NewInternalServerError("failed to check documents")
+	}
+	perms, err := h.aclEngine.EvaluateDocumentsBatch(ctx, kb, rows)
+	if err != nil {
+		return errors.NewServiceUnavailableError("cannot verify document permissions")
+	}
+	for _, row := range rows {
+		if row != nil && !perms[row.ID].Satisfies(types.ACLPermEdit) {
+			return errors.NewForbiddenError("Permission denied for one or more documents")
+		}
+	}
+	return nil
+}
+
+func (h *KnowledgeHandler) filterKnowledgesByACL(ctx context.Context, rows []*types.Knowledge) []*types.Knowledge {
+	if h.aclEngine == nil || len(rows) == 0 {
+		return rows
+	}
+	if _, isAPIKey := types.TenantAPIKeyScopeFromContext(ctx); isAPIKey {
+		return rows
+	}
+	byKB := make(map[string][]*types.Knowledge)
+	kbIDs := make([]string, 0)
+	for _, r := range rows {
+		if r == nil {
+			continue
+		}
+		if _, ok := byKB[r.KnowledgeBaseID]; !ok {
+			kbIDs = append(kbIDs, r.KnowledgeBaseID)
+		}
+		byKB[r.KnowledgeBaseID] = append(byKB[r.KnowledgeBaseID], r)
+	}
+	kbs, err := h.kbService.GetKnowledgeBasesByIDsOnly(ctx, kbIDs)
+	if err != nil {
+		return nil
+	}
+	kbMap := make(map[string]*types.KnowledgeBase, len(kbs))
+	for _, kb := range kbs {
+		if kb != nil {
+			kbMap[kb.ID] = kb
+		}
+	}
+	caller := types.CallerFromContext(ctx)
+	allowed := make(map[string]types.ACLPermission, len(rows))
+	for kbID, group := range byKB {
+		kb := kbMap[kbID]
+		if kb == nil {
+			continue
+		}
+		if caller.TenantID != 0 && kb.TenantID != caller.TenantID {
+			for _, item := range group {
+				allowed[item.ID] = types.ACLPermView
+			}
+			continue
+		}
+		perms, err := h.aclEngine.EvaluateDocumentsBatch(ctx, kb, group)
+		if err != nil {
+			continue
+		}
+		for _, item := range group {
+			if p := perms[item.ID]; p.Satisfies(types.ACLPermView) {
+				allowed[item.ID] = p
+			}
+		}
+	}
+	out := make([]*types.Knowledge, 0, len(rows))
+	for _, r := range rows {
+		if r == nil {
+			continue
+		}
+		if p, ok := allowed[r.ID]; ok {
+			r.MyPermission = p
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (h *KnowledgeHandler) constrainImageFilterByACL(ctx context.Context, kbID string, filter *types.ImageListFilter) bool {
+	if h.aclEngine == nil || filter == nil {
+		return false
+	}
+	if _, isAPIKey := types.TenantAPIKeyScopeFromContext(ctx); isAPIKey {
+		return false
+	}
+	kb, err := h.kbService.GetKnowledgeBaseByIDOnly(ctx, kbID)
+	if err != nil || kb == nil {
+		return true
+	}
+	caller := types.CallerFromContext(ctx)
+	if caller.TenantID != 0 && kb.TenantID != caller.TenantID {
+		return false
+	}
+	scopes, err := h.aclEngine.ResolveSearchScope(ctx, []*types.KnowledgeBase{kb}, filter.KnowledgeIDs)
+	if err != nil {
+		return true
+	}
+	sc, ok := scopes[kbID]
+	if !ok || sc.Mode == types.SearchScopeNone {
+		return true
+	}
+	switch sc.Mode {
+	case types.SearchScopeAll:
+		return false
+	case types.SearchScopeInclude:
+		if len(sc.AllowedKnowledgeIDs) == 0 {
+			return true
+		}
+		filter.KnowledgeIDs = sc.AllowedKnowledgeIDs
+		return false
+	case types.SearchScopeExclude:
+		if h.aclRepo != nil {
+			entries, err := h.aclRepo.ListDocumentScopeEntriesByKB(ctx, kb.TenantID, kb.ID, filter.KnowledgeIDs)
+			if err != nil {
+				return true
+			}
+			ex := make(map[string]struct{}, len(sc.ExcludedKnowledgeIDs))
+			for _, eid := range sc.ExcludedKnowledgeIDs {
+				ex[eid] = struct{}{}
+			}
+			allowed := make([]string, 0, len(entries))
+			for _, e := range entries {
+				if _, blocked := ex[e.ID]; !blocked {
+					allowed = append(allowed, e.ID)
+				}
+			}
+			if len(allowed) == 0 {
+				return true
+			}
+			filter.KnowledgeIDs = allowed
+		}
+		return false
+	default:
+		return true
+	}
 }

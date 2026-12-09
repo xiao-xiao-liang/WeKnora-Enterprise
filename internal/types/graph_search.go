@@ -1,6 +1,7 @@
 package types
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -111,4 +112,41 @@ type GraphSearchResult struct {
 	Relationships   []GraphSearchRelation    `json:"relationships"`
 	SourceChunks    []GraphSearchSourceChunk `json:"source_chunks"`
 	Meta            GraphSearchMeta          `json:"meta"`
+}
+
+// GraphAccessMode constrains Neo4j Cypher queries to authorized documents.
+type GraphAccessMode string
+
+const (
+	GraphAccessAll   GraphAccessMode = "all"
+	GraphAccessAllow GraphAccessMode = "allow"
+	GraphAccessDeny  GraphAccessMode = "deny"
+	GraphAccessNone  GraphAccessMode = "none"
+)
+
+// GraphAccessFilter carries document-level allow/deny lists for Neo4j graph queries.
+type GraphAccessFilter struct {
+	Mode         GraphAccessMode
+	KnowledgeIDs []string
+}
+
+// WithGraphAccessFilter attaches a document-level Neo4j access constraint to ctx.
+func WithGraphAccessFilter(ctx context.Context, filter GraphAccessFilter) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	copied := GraphAccessFilter{
+		Mode:         filter.Mode,
+		KnowledgeIDs: append([]string(nil), filter.KnowledgeIDs...),
+	}
+	return context.WithValue(ctx, GraphAccessFilterContextKey, copied)
+}
+
+// GraphAccessFilterFromContext returns any attached Neo4j access constraint.
+func GraphAccessFilterFromContext(ctx context.Context) (GraphAccessFilter, bool) {
+	if ctx == nil {
+		return GraphAccessFilter{}, false
+	}
+	f, ok := ctx.Value(GraphAccessFilterContextKey).(GraphAccessFilter)
+	return f, ok
 }

@@ -1004,6 +1004,8 @@ export default {
     }
   },
   knowledgeList: {
+    partialAccess: 'Частичный доступ',
+    partialAccessHint: 'Вам разрешён доступ только к отдельным папкам или документам этой базы знаний',
     create: 'Создать базу знаний',
     subtitle: 'Управляйте и организуйте свои базы знаний, поддерживаются документные и FAQ-базы знаний',
     sharedToOrgs: 'Shared to {count} space(s)',
@@ -1366,6 +1368,56 @@ export default {
     }
   },
   knowledgeBase: {
+    acl: {
+      menuAction: 'Права доступа',
+      drawerTitle: 'Права доступа',
+      wikiWarning: 'Фоновая компиляция LLM Wiki не фильтруется по ACL папок и документов, а чтение Wiki требует права просмотра всей базы знаний. Для конфиденциальных данных создайте отдельную базу.',
+      ownerDepartmentLabel: 'Ответственный отдел',
+      ownerDepartmentHint: 'Руководитель этого отдела автоматически получает права управления базой знаний.',
+      ownerDepartmentPlaceholder: 'Выберите отдел (необязательно)',
+      rulesTitle: 'Правила доступа',
+      rulesHint: 'Явный запрет имеет приоритет над разрешением. При отсутствии запрета действует максимальное разрешение.',
+      addRule: 'Добавить правило',
+      noRules: 'Правила не заданы. Обычные участники по умолчанию не имеют доступа.',
+      selectSubjects: 'Выберите объекты',
+      includeSubDepts: 'Включая подотделы',
+      rankOpGte: 'Ранг >=',
+      rankOpEq: 'Ранг =',
+      selectRank: 'Выберите ранг',
+      allTenantMembersHint: 'Применяется ко всем участникам пространства',
+      notePlaceholder: 'Примечание (необязательно)',
+      previewTitle: 'Предпросмотр доступа участников',
+      allowedMembers: 'Доступ разрешён ({count})',
+      deniedMembers: 'Нет доступа / запрещено ({count})',
+      loadFailed: 'Не удалось загрузить права',
+      saveSuccess: 'Права сохранены',
+      saveFailed: 'Ошибка сохранения прав',
+      subject: {
+        allMembers: 'Все участники',
+        department: 'Отдел',
+        rank: 'Ранг',
+        identityTag: 'Тег роли',
+        group: 'Группа',
+        user: 'Пользователь'
+      },
+      effect: {
+        allow: 'Разрешить',
+        deny: 'Запретить'
+      },
+      perm: {
+        view: 'Просмотр и Q&A',
+        download: 'Просмотр, Q&A и скачивание',
+        edit: 'Редактирование и загрузка',
+        manage: 'Управление (включая ACL)'
+      },
+      permShort: {
+        none: 'Нет',
+        view: 'Просмотр',
+        download: 'Скачивание',
+        edit: 'Редакт.',
+        manage: 'Управл.'
+      }
+    },
     tagAddAction: 'Добавить теги',
     documentCount: 'Документов: {count}',
     filters: 'Фильтры',

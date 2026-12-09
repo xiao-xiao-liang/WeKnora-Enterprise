@@ -1004,6 +1004,8 @@ export default {
     }
   },
   knowledgeList: {
+    partialAccess: '일부 문서만',
+    partialAccessHint: '이 지식 베이스 내의 일부 폴더 또는 문서에만 접근할 수 있습니다',
     create: '지식베이스 생성',
     subtitle: '지식베이스를 관리하고 구성합니다. 문서형과 Q&A형 지식베이스를 지원합니다',
     sharedToOrgs: '{count} 스페이스에 공유됨',
@@ -1366,6 +1368,56 @@ export default {
     }
   },
   knowledgeBase: {
+    acl: {
+      menuAction: '권한 설정',
+      drawerTitle: '리소스 접근 권한',
+      wikiWarning: 'LLM Wiki 백그라운드 컴파일은 폴더/문서 ACL로 필터링되지 않으며 Wiki 조회에는 전체 지식 베이스 보기 권한이 필요합니다. 기밀 내용은 별도 지식 베이스를 권장합니다.',
+      ownerDepartmentLabel: '담당 부서',
+      ownerDepartmentHint: '담당 부서의 부서장은 이 지식 베이스의 권한을 관리할 수 있습니다.',
+      ownerDepartmentPlaceholder: '담당 부서 선택(선택)',
+      rulesTitle: '접근 제어 규칙',
+      rulesHint: '명시적 거부가 허용보다 우선하며, 거부가 없으면 가장 높은 허용 권한이 적용됩니다.',
+      addRule: '규칙 추가',
+      noRules: '규칙이 없습니다. 다른 허용 규칙이 없으면 일반 구성원은 접근할 수 없습니다.',
+      selectSubjects: '대상 선택',
+      includeSubDepts: '하위 부서 포함',
+      rankOpGte: '직급 >=',
+      rankOpEq: '직급 =',
+      selectRank: '직급 선택',
+      allTenantMembersHint: '현재 워크스페이스의 모든 구성원 일치',
+      notePlaceholder: '메모(선택)',
+      previewTitle: '실효 구성원 미리보기',
+      allowedMembers: '접근 가능 ({count})',
+      deniedMembers: '거부 / 권한 없음 ({count})',
+      loadFailed: '권한을 불러오지 못했습니다',
+      saveSuccess: '권한이 저장되었습니다',
+      saveFailed: '권한 저장에 실패했습니다',
+      subject: {
+        allMembers: '전체 구성원',
+        department: '부서',
+        rank: '직급',
+        identityTag: '식별 태그',
+        group: '사용자 그룹',
+        user: '사용자'
+      },
+      effect: {
+        allow: '허용',
+        deny: '거부'
+      },
+      perm: {
+        view: '조회 및 Q&A',
+        download: '조회, Q&A 및 다운로드',
+        edit: '편집 및 업로드',
+        manage: '관리(권한 포함)'
+      },
+      permShort: {
+        none: '없음',
+        view: '조회',
+        download: '다운로드',
+        edit: '편집',
+        manage: '관리'
+      }
+    },
     tagAddAction: '태그 추가',
     documentCount: '문서 {count}개',
     filters: '필터',

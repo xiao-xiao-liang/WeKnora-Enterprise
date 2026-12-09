@@ -741,7 +741,7 @@ func (t *SearchKnowledgeTool) concurrentSearchByTargets(
 			fullKBIDsByMode := make(map[string][]string)
 			var knowledgeTargets []*types.SearchTarget
 			for _, st := range targets {
-				if st.Type == types.SearchTargetTypeKnowledgeBase && len(st.TagIDs) == 0 {
+				if st.Type == types.SearchTargetTypeKnowledgeBase && len(st.TagIDs) == 0 && len(st.ExcludeKnowledgeIDs) == 0 {
 					m, _ := groupModeFor(st.KnowledgeBaseID)
 					fullKBIDsByMode[m] = append(fullKBIDsByMode[m], st.KnowledgeBaseID)
 				} else {
@@ -801,6 +801,7 @@ func (t *SearchKnowledgeTool) concurrentSearchByTargets(
 						VectorThreshold:      stVectorThreshold,
 						KeywordThreshold:     stKeywordThreshold,
 						KnowledgeIDs:         st.KnowledgeIDs,
+						ExcludeKnowledgeIDs:  st.ExcludeKnowledgeIDs,
 						TagIDs:               st.TagIDs,
 						ScopeTagIDs:          st.ScopeTagIDs,
 						DisableVectorMatch:   usedMode == SearchModeKeyword,

@@ -26,6 +26,12 @@ type WikiPageHandler struct {
 	lintService   *service.WikiLintService
 	auditService  interfaces.AuditLogService
 	memoryService interfaces.MemoryService
+	aclEngine     interfaces.EnterprisePermissionEngine
+}
+
+// SetEnterpriseACLEngine injects the enterprise permission engine into WikiPageHandler.
+func (h *WikiPageHandler) SetEnterpriseACLEngine(aclEngine interfaces.EnterprisePermissionEngine) {
+	h.aclEngine = aclEngine
 }
 
 // NewWikiPageHandler creates a new wiki page handler
@@ -63,6 +69,15 @@ func (h *WikiPageHandler) validateWikiKB(c *gin.Context) (string, uint64, error)
 
 	if !kb.IsWikiEnabled() {
 		return "", 0, errors.NewBadRequestError("Wiki feature is not enabled for this knowledge base")
+	}
+	if h.aclEngine != nil && kb.TenantID == types.CallerFromContext(ctx).TenantID {
+		acc, accErr := h.aclEngine.EvaluateKB(ctx, kb)
+		if accErr != nil {
+			return "", 0, errors.NewServiceUnavailableError("cannot verify wiki permissions")
+		}
+		if !acc.WholeKBPerm.Satisfies(types.ACLPermView) {
+			return "", 0, errors.NewForbiddenError("Permission denied to access this wiki")
+		}
 	}
 
 	return kbID, tenantID, nil
@@ -1175,6 +1190,25 @@ func (h *WikiPageHandler) SearchPagesAcross(c *gin.Context) {
 		return
 	}
 
+	if h.aclEngine != nil {
+		kbs, kbErr := h.kbService.GetKnowledgeBasesByIDsOnly(ctx, kbIDs)
+		if kbErr == nil {
+			accMap, accErr := h.aclEngine.EvaluateKBBatch(ctx, kbs)
+			if accErr == nil {
+				allowedKBIDs := make([]string, 0, len(kbIDs))
+				for _, kb := range kbs {
+					if kb != nil && accMap[kb.ID].WholeKBPerm.Satisfies(types.ACLPermView) {
+						allowedKBIDs = append(allowedKBIDs, kb.ID)
+					}
+				}
+				kbIDs = allowedKBIDs
+			}
+		}
+		if len(kbIDs) == 0 {
+			c.JSON(http.StatusOK, gin.H{"success": true, "data": []WikiSearchHit{}})
+			return
+		}
+	}
 	logger.Infof(ctx, "Wiki search request, knowledge base IDs: %v, query: %s",
 		secutils.SanitizeForLogArray(kbIDs), secutils.SanitizeForLog(request.Query))
 

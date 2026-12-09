@@ -59,6 +59,82 @@ export default {
     }
   },
   settings: {
+    orgManagement: {
+      title: '組織と権限管理',
+      description: 'きめ細かなアクセス制御のために部門階層、職階、属性タグ、ユーザーグループを管理します。',
+      tabs: {
+        departments: '部門とメンバー',
+        ranks: '職階',
+        identityTags: '属性タグ',
+        groups: 'ユーザーグループ'
+      },
+      common: {
+        sortOrder: '並び順',
+        description: '説明',
+        actions: '操作',
+        loadFailed: '組織データの読み込みに失敗しました',
+        saveSuccess: '保存しました',
+        saveFailed: '保存に失敗しました',
+        deleteSuccess: '削除しました',
+        deleteFailed: '削除に失敗しました'
+      },
+      departments: {
+        treeTitle: '部門ツリー',
+        add: '部門を追加',
+        allMembers: '全メンバー',
+        unassigned: '未所属',
+        deleteConfirm: '部門「{name}」を削除しますか？',
+        editTitle: '部門を編集',
+        addTitle: '部門を追加',
+        parentLabel: '親部門',
+        rootOption: 'トップレベル部門',
+        nameLabel: '部門名',
+        nameRequired: '部門名を入力してください'
+      },
+      members: {
+        searchPlaceholder: '名前またはメールで検索',
+        colUser: 'メンバー',
+        colDepartments: '所属部門',
+        colRank: '職階',
+        colIdentityTags: '属性タグ',
+        leaderBadge: '責任者',
+        editTitle: '組織プロファイル編集 - {name}',
+        rankLabel: '職階',
+        noRank: '未設定',
+        departmentsLabel: '部門・責任者設定',
+        selectDepartment: '部門を選択',
+        primary: '主所属',
+        leader: '部門責任者',
+        addDepartment: '部門を追加'
+      },
+      ranks: {
+        hint: '数値が大きいほど上位の職階を表し、権限ルールで使用されます。',
+        add: '職階を追加',
+        deleteConfirm: '職階「{name}」を削除しますか？',
+        editTitle: '職階を編集',
+        addTitle: '職階を追加',
+        nameLabel: '職階名',
+        levelLabel: '職階レベル（数値）'
+      },
+      identityTags: {
+        hint: '法務・監査などの横断的な属性をメンバーに付与します。',
+        add: 'タグを追加',
+        deleteConfirm: 'タグ「{name}」を削除しますか？',
+        editTitle: '属性タグを編集',
+        addTitle: '属性タグを追加',
+        nameLabel: 'タグ名'
+      },
+      groups: {
+        hint: '特定のメンバーを権限付与用のグループにまとめます。',
+        add: 'グループを追加',
+        deleteConfirm: 'グループ「{name}」を削除しますか？',
+        editTitle: 'グループを編集',
+        addTitle: 'グループを追加',
+        nameLabel: 'グループ名',
+        memberCount: 'メンバー数',
+        membersLabel: 'グループメンバー'
+      }
+    },
     modelManagement: 'モデル管理',
     webSearchConfig: 'Web検索',
     autoCheckUpdate: '更新の自動ダウンロード',

@@ -98,7 +98,7 @@
                 {{ row.totalCount }}
               </span>
               <t-popup
-                v-if="canEdit && row.kind === 'folder'"
+                v-if="(canEdit || canManage) && row.kind === 'folder'"
                 :visible="menuOpenPath === row.path"
                 trigger="click"
                 placement="bottom-right"
@@ -117,9 +117,13 @@
                 </button>
                 <template #content>
                   <div class="popup-menu kb-folder-row__menu" @click.stop>
-                    <div class="popup-menu-item" @click="onFolderMenuRename(row)">
+                    <div v-if="canEdit" class="popup-menu-item" @click="onFolderMenuRename(row)">
                       <t-icon name="edit" class="menu-icon" />
                       <span>{{ t('knowledgeBase.folderTree.rename') }}</span>
+                    </div>
+                    <div v-if="canManage" class="popup-menu-item" @click="onFolderMenuPermissions(row)">
+                      <t-icon name="lock-on" class="menu-icon" />
+                      <span>{{ t('knowledgeBase.acl.menuAction') }}</span>
                     </div>
                   </div>
                 </template>
@@ -152,16 +156,19 @@ const props = withDefaults(defineProps<{
   loading?: boolean
   collapsed?: boolean
   canEdit?: boolean
+  canManage?: boolean
 }>(), {
   loading: false,
   collapsed: false,
   canEdit: false,
+  canManage: false,
 })
 
 const emit = defineEmits<{
   select: [path: string]
   'update:collapsed': [collapsed: boolean]
   rename: [payload: { from: string; to: string }]
+  permissions: [path: string]
 }>()
 
 const { t } = useI18n()
@@ -206,6 +213,11 @@ const onFolderMenuVisible = (path: string, visible: boolean) => {
 const onFolderMenuRename = async (row: FolderRow) => {
   menuOpenPath.value = null
   await startRename(row)
+}
+
+const onFolderMenuPermissions = (row: FolderRow) => {
+  menuOpenPath.value = null
+  emit('permissions', row.path)
 }
 
 const cancelRename = () => {

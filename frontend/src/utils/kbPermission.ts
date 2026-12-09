@@ -13,11 +13,36 @@
  */
 
 /** Editor-level grant: knowledge/chunk mutations (upload, edit, delete chunks). */
-export function permissionCanEditKB(permission: string | null | undefined): boolean {
-  return permission === 'owner' || permission === 'admin' || permission === 'editor'
+const ENTERPRISE_ACL_PERMISSIONS = new Set(['none', 'view', 'download', 'edit', 'manage'])
+
+export function isEnterpriseACLPermission(permission: string | null | undefined): boolean {
+  return Boolean(permission && ENTERPRISE_ACL_PERMISSIONS.has(permission))
 }
 
-/** Admin-level grant: KB settings and destructive KB operations (delete). */
+/** Download-level grant: allows original source file download and batch-download. */
+export function permissionCanDownloadKB(permission: string | null | undefined): boolean {
+  return (
+    permission === 'owner'
+    || permission === 'admin'
+    || permission === 'editor'
+    || permission === 'download'
+    || permission === 'edit'
+    || permission === 'manage'
+  )
+}
+
+/** Editor-level grant: knowledge/chunk mutations (upload, edit, delete chunks). */
+export function permissionCanEditKB(permission: string | null | undefined): boolean {
+  return (
+    permission === 'owner'
+    || permission === 'admin'
+    || permission === 'editor'
+    || permission === 'edit'
+    || permission === 'manage'
+  )
+}
+
+/** Admin-level grant: KB settings, ACL rules, and destructive KB operations (delete). */
 export function permissionCanManageKB(permission: string | null | undefined): boolean {
-  return permission === 'owner' || permission === 'admin'
+  return permission === 'owner' || permission === 'admin' || permission === 'manage'
 }

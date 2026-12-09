@@ -248,6 +248,8 @@ type Knowledge struct {
 	// still queued, i.e. backlogged) or StallStateStalled (nothing left to
 	// run it). Empty while it is progressing or the probe failed. Not stored.
 	StallState string `json:"stall_state,omitempty" gorm:"-" extensions:"x-agent"`
+	// MyPermission reports the caller effective ACL permission on this document (not persisted).
+	MyPermission ACLPermission `json:"my_permission,omitempty" gorm:"-"`
 }
 
 // Stall verdicts for Knowledge.StallState.

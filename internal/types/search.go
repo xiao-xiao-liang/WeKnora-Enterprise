@@ -34,6 +34,8 @@ type SearchTarget struct {
 	// KnowledgeIDs is the list of specific knowledge IDs to search within the knowledge base
 	// Only used when Type is SearchTargetTypeKnowledge
 	KnowledgeIDs []string `json:"knowledge_ids,omitempty"`
+	// ExcludeKnowledgeIDs drops specific denied documents before retrieval.
+	ExcludeKnowledgeIDs []string `json:"exclude_knowledge_ids,omitempty"`
 	// TagIDs limits retrieval to chunks/documents carrying any of these KB-local tags.
 	TagIDs []string `json:"tag_ids,omitempty"`
 	// ScopeTagIDs records the logical tag scope selected by the user. For
@@ -277,7 +279,8 @@ type SearchParams struct {
 	// Turns vector matching off, leaving keyword matching only.
 	DisableVectorMatch bool `json:"disable_vector_match" extensions:"x-agent"`
 	// Limits the search to these documents of the knowledge base.
-	KnowledgeIDs    []string `json:"knowledge_ids" extensions:"x-agent,x-agent-maximum=20"`
+	KnowledgeIDs        []string `json:"knowledge_ids" extensions:"x-agent,x-agent-maximum=20"`
+	ExcludeKnowledgeIDs []string `json:"exclude_knowledge_ids,omitempty"`
 	TagIDs          []string `json:"tag_ids"` // Tag IDs for filtering (used for FAQ priority filtering)
 	ScopeTagIDs     []string `json:"scope_tag_ids,omitempty"`
 	OnlyRecommended bool     `json:"only_recommended"`

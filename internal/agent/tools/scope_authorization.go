@@ -49,7 +49,7 @@ func searchTargetIsWholeKB(target *types.SearchTarget) bool {
 	}
 	knowledgeIDs, tagIDs := searchTargetScope(target)
 	return target.Type == types.SearchTargetTypeKnowledgeBase &&
-		len(knowledgeIDs) == 0 && len(tagIDs) == 0
+		len(knowledgeIDs) == 0 && len(tagIDs) == 0 && len(target.ExcludeKnowledgeIDs) == 0
 }
 
 // authorizeKnowledgeInSearchTargets is the shared authorization boundary for
@@ -182,6 +182,12 @@ func searchTargetsAllowKnowledgeID(
 		if searchTargetIsWholeKB(target) {
 			return true, nil
 		}
+		if target.Type == types.SearchTargetTypeKnowledgeBase && len(target.ExcludeKnowledgeIDs) > 0 && len(target.TagIDs) == 0 {
+			if !containsString(target.ExcludeKnowledgeIDs, knowledgeID) {
+				return true, nil
+			}
+			continue
+		}
 		targetKnowledgeIDs, targetTagIDs := searchTargetScope(target)
 		for _, allowedID := range targetKnowledgeIDs {
 			if allowedID == knowledgeID {
@@ -222,6 +228,15 @@ func filterSearchResultsInSearchTargets(
 		matchedKB = true
 		if searchTargetIsWholeKB(target) {
 			return results, nil
+		}
+		if target.Type == types.SearchTargetTypeKnowledgeBase && len(target.ExcludeKnowledgeIDs) > 0 && len(target.TagIDs) == 0 {
+			out := make([]*types.SearchResult, 0, len(results))
+			for _, r := range results {
+				if r != nil && !containsString(target.ExcludeKnowledgeIDs, r.KnowledgeID) {
+					out = append(out, r)
+				}
+			}
+			return out, nil
 		}
 		targetKnowledgeIDs, targetTagIDs := searchTargetScope(target)
 		explicitIDs = append(explicitIDs, targetKnowledgeIDs...)
@@ -312,4 +327,13 @@ func knowledgeIDsMatchingAnyTag(
 		}
 	}
 	return result, nil
+}
+
+func containsString(list []string, target string) bool {
+	for _, s := range list {
+		if s == target {
+			return true
+		}
+	}
+	return false
 }

@@ -123,6 +123,8 @@ const (
 	// ChatParserEngineContextKey carries the resolved parser engine
 	// from the agent's ChatParserEngineRules for chat attachment processing.
 	ChatParserEngineContextKey ContextKey = "ChatParserEngine"
+	// GraphAccessFilterContextKey carries per-request Neo4j document scope constraints.
+	GraphAccessFilterContextKey ContextKey = "GraphAccessFilter"
 )
 
 // String returns the string representation of the context key

@@ -12,7 +12,8 @@ import KBSwitcherDropdown from '@/components/KBSwitcherDropdown.vue';
 import { useUIStore } from '@/stores/ui';
 import { useOrganizationStore } from '@/stores/organization';
 import { useAuthStore } from '@/stores/auth';
-import { permissionCanEditKB, permissionCanManageKB } from '@/utils/kbPermission';
+import { isEnterpriseACLPermission, permissionCanDownloadKB, permissionCanEditKB, permissionCanManageKB } from '@/utils/kbPermission';
+import ResourcePermissionDrawer from './components/ResourcePermissionDrawer.vue';
 import { useChatResourcesStore } from '@/stores/chatResources';
 import { useEditorResourcesStore } from '@/stores/editorResources';
 import KnowledgeBaseEditorModal from './KnowledgeBaseEditorModal.vue';
@@ -372,9 +373,12 @@ const canMutateKnowledge = computed(() => {
 // Viewer can never download; for cross-tenant KBs the effective share
 // permission must additionally be Editor or Admin.
 const canDownloadKnowledge = computed(() => {
-  if (!authStore.hasRole('contributor')) return false;
   const permission = effectiveKBPermission.value;
-  return !permission || permission === 'owner' || permission === 'admin' || permission === 'editor';
+  if (isEnterpriseACLPermission(permission)) {
+    return permissionCanDownloadKB(permission);
+  }
+  if (!authStore.hasRole('contributor')) return false;
+  return !permission || permissionCanDownloadKB(permission);
 });
 
 const knowledgeList = ref<Array<{ id: string; name: string; type?: string }>>([]);
@@ -2393,8 +2397,42 @@ const downloadKnowledge = async (item: KnowledgeCard) => {
 };
 
 // Bridge card-view actions back to existing per-card handlers.
+const permDrawerVisible = ref(false);
+const permDrawerResourceType = ref<'kb' | 'folder' | 'knowledge'>('kb');
+const permDrawerFolderPath = ref('');
+const permDrawerKnowledgeId = ref('');
+const permDrawerTitle = ref('');
+
+const openKBPermissionsDrawer = () => {
+  permDrawerResourceType.value = 'kb';
+  permDrawerFolderPath.value = '';
+  permDrawerKnowledgeId.value = '';
+  permDrawerTitle.value = kbInfo.value?.name || '';
+  permDrawerVisible.value = true;
+};
+
+const openFolderPermissionsDrawer = (folderPath: string) => {
+  permDrawerResourceType.value = 'folder';
+  permDrawerFolderPath.value = folderPath;
+  permDrawerKnowledgeId.value = '';
+  permDrawerTitle.value = folderPath;
+  permDrawerVisible.value = true;
+};
+
+const openDocumentPermissionsDrawer = (item: KnowledgeCard) => {
+  permDrawerResourceType.value = 'knowledge';
+  permDrawerFolderPath.value = (item as any).folder_path || '';
+  permDrawerKnowledgeId.value = item.id;
+  permDrawerTitle.value = item.title || item.file_name || item.id;
+  permDrawerVisible.value = true;
+};
+
+const onPermissionsSaved = () => {
+  loadKnowledgeFiles(kbId.value);
+};
+
 const handleCardAction = (
-  action: 'download' | 'edit' | 'reparse' | 'cancel-parse' | 'move' | 'move-folder' | 'delete' | 'view-trace' | 'batch-manage',
+  action: 'download' | 'edit' | 'reparse' | 'cancel-parse' | 'move' | 'move-folder' | 'delete' | 'view-trace' | 'batch-manage' | 'permissions',
   item: KnowledgeCard,
 ) => {
   const idx = (cardList.value || []).findIndex((i: KnowledgeCard) => i.id === item.id);
@@ -2409,13 +2447,15 @@ const handleCardAction = (
   if (action === 'delete') return confirmDeleteKnowledge(idx, item);
   if (action === 'view-trace') return handleViewTrace(idx, item);
   if (action === 'batch-manage') return handleEnterBatchFromCard(item);
+  if (action === 'permissions') return openDocumentPermissionsDrawer(item);
 };
 
 // Bridge list-view actions back to existing per-card handlers.
 const handleListAction = (
-  action: 'download' | 'edit' | 'reparse' | 'cancel-parse' | 'move' | 'move-folder' | 'delete' | 'view-trace' | 'batch-manage',
+  action: 'download' | 'edit' | 'reparse' | 'cancel-parse' | 'move' | 'move-folder' | 'delete' | 'view-trace' | 'batch-manage' | 'permissions',
   item: KnowledgeCard,
 ) => {
+  if (action === 'permissions') return openDocumentPermissionsDrawer(item);
   const idx = (cardList.value || []).findIndex((i: KnowledgeCard) => i.id === item.id);
   if (action === 'download') return downloadKnowledge(item);
   if (action === 'edit') return handleManualEdit(idx, item);
@@ -2511,6 +2551,11 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
             <div class="kb-title-actions">
               <KBInfoPopover v-if="kbInfo && !authStore.isLiteMode" :kb-info="kbInfo"
                 :supported-file-types="[...supportedFileTypes]" />
+              <t-tooltip v-if="canManage" :content="$t('knowledgeBase.acl.menuAction')" placement="top">
+                <button type="button" class="kb-settings-button" :aria-label="$t('knowledgeBase.acl.menuAction')" :disabled="!kbId" @click="openKBPermissionsDrawer">
+                  <t-icon name="lock-on" size="16px" />
+                </button>
+              </t-tooltip>
               <t-tooltip v-if="canManage" :content="$t('knowledgeBase.settings')" placement="top">
                 <button type="button" class="kb-settings-button" :aria-label="$t('knowledgeBase.settings')" :disabled="!kbId" @click="handleOpenKBSettings">
                   <t-icon name="setting" size="16px" />
@@ -2550,9 +2595,9 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
       <template v-if="activeKbTab === 'documents' || (!isWiki && activeKbTab !== 'gallery')">
         <div class="knowledge-main">
           <KbFolderTree v-if="showFolderTree && !folderTreeCollapsed" :tree="folderTree" :selected-path="selectedFolderPath"
-            :loading="folderTreeLoading" :can-edit="canEdit" :root-label="kbInfo?.name"
+            :loading="folderTreeLoading" :can-edit="canEdit" :can-manage="canManage" :root-label="kbInfo?.name"
             @select="handleFolderSelect" @update:collapsed="handleFolderTreeCollapsedChange"
-            @rename="handleFolderRename" />
+            @rename="handleFolderRename" @permissions="openFolderPermissionsDrawer" />
           <div class="tag-content">
             <div class="doc-card-area">
               <div class="doc-filter-bar">
@@ -2747,6 +2792,7 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
                     :can-edit="canEdit"
                     :can-download="canDownloadKnowledge"
                     :can-mutate-knowledge="canMutateKnowledge"
+                    :can-manage="canManage"
                     :trace-available-by-id="traceAvailableById"
                     :move-menu-mode="moveMenuMode"
                     :move-target-kbs="moveTargetKbs"
@@ -2772,7 +2818,7 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
                   <DocumentListView :kb-id="kbId" :items="cardList" :folder-options="folderOptions"
                     :sub-folders="visibleSubFolders"
                     :selected-ids="selectedIds"
-                    :can-edit="canEdit" :can-download="canDownloadKnowledge" :can-mutate-knowledge="canMutateKnowledge"
+                    :can-edit="canEdit" :can-download="canDownloadKnowledge" :can-mutate-knowledge="canMutateKnowledge" :can-manage="canManage"
                     :trace-visible-ids="traceAvailableById"
                     :move-menu-mode="moveMenuMode"
                     :move-target-kbs="moveTargetKbs"
@@ -2830,8 +2876,9 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
       </template>
 
       <!-- DocContent drawer (shared by documents tab and wiki source refs) -->
-      <DocContent ref="docContentRef" :visible="isCardDetails" :details="details" :canEditKB="canEdit"
-        :canDownloadKB="canDownloadKnowledge" :kbId="kbId"
+      <DocContent ref="docContentRef" :visible="isCardDetails" :details="details"
+        :canEditKB="(details as any)?.my_permission ? permissionCanEditKB((details as any).my_permission) : canEdit"
+        :canDownloadKB="(details as any)?.my_permission ? permissionCanDownloadKB((details as any).my_permission) : canDownloadKnowledge" :kbId="kbId"
         @closeDoc="closeDoc" @getDoc="getDoc" @summaryStateChange="syncDocumentSummaryState">
       </DocContent>
     </div>
@@ -2855,6 +2902,18 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
     :pre-selected-tag-ids="batchTagPreSelectedIds"
     :confirm-loading="batchTagging"
     @update:visible="batchTagDialogVisible = $event" @confirm="onBatchTagConfirm" />
+
+  <ResourcePermissionDrawer
+    :visible="permDrawerVisible"
+    :resource-type="permDrawerResourceType"
+    :knowledge-base-id="kbId"
+    :resource-title="permDrawerTitle"
+    :folder-path="permDrawerFolderPath"
+    :knowledge-id="permDrawerKnowledgeId"
+    :wiki-enabled="isWiki"
+    @close="permDrawerVisible = false"
+    @saved="onPermissionsSaved"
+  />
 
 </template>
 <style>
