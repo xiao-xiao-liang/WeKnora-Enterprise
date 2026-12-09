@@ -21,8 +21,10 @@
                     :embedded-mode="embeddedMode" defer-tool-approvals
                     :can-fork="canFork"
                     :can-rewind="canRewind"
+                    :can-regenerate="canRegenerate"
                     @fork="emit('fork', $event)"
                     @rewind="emit('rewind', $event)"
+                    @regenerate="emit('regenerate')"
                     @render-complete-change="emit('render-complete-change', $event)" />
             </div>
             <template v-else>
@@ -38,8 +40,10 @@
                     :embedded-mode="embeddedMode" defer-tool-approvals
                     :can-fork="canFork"
                     :can-rewind="canRewind"
+                    :can-regenerate="canRegenerate"
                     @fork="emit('fork', $event)"
                     @rewind="emit('rewind', $event)"
+                    @regenerate="emit('regenerate')"
                     @render-complete-change="emit('render-complete-change', $event)" />
             </template>
             <deepThink :deepSession="session" v-if="session.showThink && !session.isAgentMode"></deepThink>
@@ -48,13 +52,29 @@
         <div ref="parentMd" v-if="!session.hideContent && !session.isAgentMode">
             <!-- 直接渲染完整内容，避免切分导致的问题，样式与 thinking 一致 -->
             <!-- 只有当有实际内容时才显示包围框 -->
-            <div class="content-wrapper" v-if="hasActualContent">
+            <div class="content-wrapper" v-if="hasActualContent && (!session.stream_error || session.content !== session.stream_error)">
                 <div class="ai-markdown-template markdown-content" v-stable-html="renderedHTML">
                 </div>
             </div>
+            <div v-if="session.stream_error" class="stream-error-banner">
+                <div class="stream-error-banner__content">
+                    <ChatActionIcon name="info-circle" class="stream-error-banner__icon" />
+                    <span class="stream-error-banner__text">{{ session.stream_error }}</span>
+                </div>
+                <t-button v-if="canRegenerate" size="small" theme="primary" variant="outline" @click.stop="emit('regenerate')">
+                    <template #icon><ChatActionIcon name="refresh" /></template>
+                    {{ t('chat.regenerate') }}
+                </t-button>
+            </div>
             <!-- 复制和添加到知识库按钮 - 非 Agent 模式下显示 -->
+            <template v-if="!session.stream_error || session.content !== session.stream_error">
             <div v-if="answerFullyRendered && (content || session.content)" class="answer-toolbar"
                 :class="{ 'answer-toolbar--persistent': hasArtifacts || artifactsCollecting }">
+                <t-tooltip v-if="canRegenerate" :content="regenerateTooltip">
+                    <t-button size="small" variant="outline" shape="round" @click.stop="emit('regenerate')">
+                        <ChatActionIcon name="refresh" />
+                    </t-button>
+                </t-tooltip>
                 <t-tooltip v-if="canFork" :content="forkTooltip">
                     <t-button size="small" variant="outline" shape="round" @click.stop="emitFork">
                         <ChatActionIcon name="git-branch" />
@@ -127,6 +147,7 @@
                     </span>
                 </transition>
             </div>
+            </template>
             <div v-if="isImgLoading" class="img_loading"><t-loading size="small"></t-loading><span>{{
                 $t('common.loading') }}</span></div>
         </div>
@@ -211,7 +232,7 @@ const mentionTagIcon = (item) => {
     return 'file';
 };
 
-const emit = defineEmits(['scroll-bottom', 'render-complete-change', 'fork', 'rewind', 'ask-assistant'])
+const emit = defineEmits(['scroll-bottom', 'render-complete-change', 'fork', 'rewind', 'regenerate', 'ask-assistant'])
 const { t } = useI18n()
 const uiStore = useUIStore();
 let parentMd = ref()
@@ -257,6 +278,10 @@ const props = defineProps({
         type: Boolean,
         default: false
     },
+    canRegenerate: {
+        type: Boolean,
+        default: false
+    },
     canAskAssistant: {
         type: Boolean,
         default: false
@@ -270,8 +295,10 @@ const { float: citationFloat, rebind: rebindCitations, cancelClose: cancelCitati
 
 const canFork = computed(() => props.canFork === true && !props.embeddedMode)
 const canRewind = computed(() => props.canRewind === true && !props.embeddedMode)
+const canRegenerate = computed(() => props.canRegenerate === true && !props.embeddedMode)
 const forkTooltip = '从这条回答继续分叉'
 const rewindTooltip = computed(() => t('chat.rewind.tooltip'))
+const regenerateTooltip = computed(() => t('chat.regenerateTooltip'))
 const emitFork = () => {
     const messageId = persistedAssistantId(props.session) || props.session?.id
     if (messageId) emit('fork', messageId)
@@ -603,6 +630,39 @@ onBeforeUnmount(() => {
 
 .mentioned_tag {
     .chat-mentioned-tag();
+}
+
+.stream-error-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-top: 6px;
+    padding: 10px 14px;
+    border-radius: var(--app-radius-md);
+    background: var(--td-error-color-1, #fff0ed);
+    border: 1px solid var(--td-error-color-3, #ffd8d2);
+    color: var(--td-error-color-7, #c9353f);
+    font-size: var(--app-text-base);
+    line-height: 1.5;
+
+    &__content {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        min-width: 0;
+        flex: 1;
+    }
+
+    &__icon {
+        flex-shrink: 0;
+        margin-top: 2px;
+    }
+
+    &__text {
+        word-break: break-word;
+    }
 }
 
 .fallback-icon-btn {

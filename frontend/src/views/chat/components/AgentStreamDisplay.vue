@@ -518,6 +518,11 @@
               </div>
               <div v-if="answerFullyRendered && event.done && event.content && event.content.trim()"
                 class="answer-toolbar" :class="{ 'answer-toolbar--persistent': hasArtifacts || artifactsCollecting }">
+                <t-tooltip v-if="canRegenerate" :content="regenerateTooltip">
+                  <t-button size="small" variant="outline" shape="round" @click.stop="emit('regenerate')">
+                    <ChatActionIcon name="refresh" />
+                  </t-button>
+                </t-tooltip>
                 <t-tooltip v-if="canFork" :content="forkTooltip">
                   <t-button size="small" variant="outline" shape="round" @click.stop="emitFork">
                     <ChatActionIcon name="git-branch" />
@@ -714,6 +719,16 @@
           </div>
         </div>
       </template>
+      <div v-if="session?.stream_error" class="stream-error-banner">
+        <div class="stream-error-banner__content">
+          <ChatActionIcon name="info-circle" class="stream-error-banner__icon" />
+          <span class="stream-error-banner__text">{{ session.stream_error }}</span>
+        </div>
+        <t-button v-if="canRegenerate" size="small" theme="primary" variant="outline" @click.stop="emit('regenerate')">
+          <template #icon><ChatActionIcon name="refresh" /></template>
+          {{ t('chat.regenerate') }}
+        </t-button>
+      </div>
       <div v-if="showRequestInfo && isConversationDone && !hasDoneAnswerContent" class="answer-toolbar">
         <ChatRequestInfoButton :session="session" :session-id="sessionId" />
       </div>
@@ -1238,6 +1253,7 @@ const props = defineProps<{
   followUpLoading?: boolean;
   canFork?: boolean;
   canRewind?: boolean;
+  canRegenerate?: boolean;
   // The main chat draws the approval above the composer. Embed and skill
   // install have no composer slot, so they render the MCP card inline.
   deferToolApprovals?: boolean;
@@ -1247,12 +1263,15 @@ const emit = defineEmits<{
   (event: 'render-complete-change', ready: boolean): void;
   (event: 'fork', messageId: string): void;
   (event: 'rewind', messageId: string): void;
+  (event: 'regenerate'): void;
 }>();
 
 const canFork = computed(() => props.canFork === true && !props.embeddedMode)
 const canRewind = computed(() => props.canRewind === true && !props.embeddedMode)
+const canRegenerate = computed(() => props.canRegenerate === true && !props.embeddedMode)
 const forkTooltip = '从这条回答继续分叉'
 const rewindTooltip = computed(() => t('chat.rewind.tooltip'))
+const regenerateTooltip = computed(() => t('chat.regenerateTooltip'))
 const emitFork = () => {
   const messageId = persistedAssistantId(props.session) || String(props.session?.id || '')
   if (messageId) emit('fork', messageId)
@@ -4389,6 +4408,39 @@ const handleAddToKnowledge = (answerEvent: any) => {
   .action-summary {
     font-size: var(--agent-step-summary-size);
     color: var(--agent-step-color);
+  }
+
+  .stream-error-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+    padding: 10px 14px;
+    border-radius: var(--app-radius-md);
+    background: var(--td-error-color-1, #fff0ed);
+    border: 1px solid var(--td-error-color-3, #ffd8d2);
+    color: var(--td-error-color-7, #c9353f);
+    font-size: var(--app-text-base);
+    line-height: 1.5;
+
+    &__content {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    &__icon {
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+
+    &__text {
+      word-break: break-word;
+    }
   }
 
   .plan-task-change-card {

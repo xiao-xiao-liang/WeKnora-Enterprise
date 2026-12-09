@@ -1363,6 +1363,8 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
           if (responseType === 'error' && !toolName) {
             const errorMsg = String(data.content || t('chat.processError'))
             message.content = errorMsg
+            message.stream_error = errorMsg
+            message.thinking = false
             message.is_completed = true
             isReplying.value = false
             loading.value = false
@@ -1374,6 +1376,8 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
         } else if (responseType === 'error') {
           const errorMsg = String(data.content || t('chat.processError'))
           message.content = errorMsg
+          message.stream_error = errorMsg
+          message.thinking = false
           message.is_completed = true
           isReplying.value = false
           loading.value = false
@@ -1788,6 +1792,32 @@ export function useChatStreamHandler(options: UseChatStreamHandlerOptions) {
       if (item.request_id === data.id) return true
       return item.id === data.id
     })
+    if (data.response_type === 'error') {
+      const errorMsg = String(data.content || t('chat.processError'))
+      if (existingMessage) {
+        existingMessage.stream_error = errorMsg
+        existingMessage.thinking = false
+        existingMessage.is_completed = true
+        if (!existingMessage.content) existingMessage.content = errorMsg
+      } else {
+        updateAssistantSession({
+          ...data,
+          role: 'assistant',
+          content: errorMsg,
+          stream_error: errorMsg,
+          showThink: false,
+          thinking: false,
+          is_completed: true,
+        })
+      }
+      loading.value = false
+      isReplying.value = false
+      fullContent.value = ''
+      currentAssistantMessageId.value = ''
+      reportError(errorMsg)
+      scrollToBottom()
+      return
+    }
     if (data.response_type === 'complete' && existingMessage) {
       if (existingMessage.is_completed) return
       const metadata = data.data as ChatMessage | undefined

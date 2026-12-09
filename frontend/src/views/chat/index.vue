@@ -134,9 +134,11 @@
                                     :follow-up-loading="Boolean(session.suggestionLoading && !session.suggestionSet?.questions?.length)"
                                     :can-fork="!embeddedMode && forkAffordanceOf(session.id).canFork"
                                     :can-rewind="canRewindMessage(session.id)"
+                                    :can-regenerate="canRegenerateMessage(index)"
                                     :can-ask-assistant="!embeddedMode"
                                     @fork="handleFork"
                                     @rewind="handleRewind"
+                                    @regenerate="handleRegenerate(index)"
                                     @ask-assistant="handleAskAssistant"
                                     @render-complete-change="(ready) => handleAnswerRenderComplete(session, ready)">
                                 </botmsg>
@@ -515,6 +517,89 @@ const rewindableIds = computed(() => rewindableMessageIds(messagesList, {
 
 function canRewindMessage(messageId) {
     return !isAutomationSession.value && Boolean(messageId) && rewindableIds.value.has(String(messageId))
+}
+
+const findPairedUserMessageIndex = (assistantIndex) => {
+    for (let i = assistantIndex - 1; i >= 0; i--) {
+        const msg = messagesList[i]
+        if (msg?.role === 'user') {
+            return String(msg.content || '').trim() ? i : -1
+        }
+        if (msg?.role === 'assistant') {
+            break
+        }
+    }
+    return -1
+}
+
+const canRegenerateMessage = (assistantIndex) => {
+    if (props.embeddedMode || isAutomationSession.value) return false
+    if (isReplying.value || isStreaming.value || isImRecovering.value || rewindInFlight.value || composerLocked.value) {
+        return false
+    }
+    const msg = messagesList[assistantIndex]
+    if (!msg || msg.role !== 'assistant') return false
+    if (!msg.is_completed && !msg.stream_error) return false
+    return findPairedUserMessageIndex(assistantIndex) >= 0
+}
+
+async function handleRegenerate(assistantIndex) {
+    if (!canRegenerateMessage(assistantIndex)) return
+    const userIndex = findPairedUserMessageIndex(assistantIndex)
+    if (userIndex < 0) return
+
+    const userMsg = messagesList[userIndex]
+    const query = String(userMsg?.content || '')
+    if (!query.trim()) return
+
+    const mentionedItems = Array.isArray(userMsg.mentioned_items) ? [...userMsg.mentioned_items] : []
+    const targetSessionId = String(session_id.value || '')
+    if (!targetSessionId) return
+
+    let serverUserMessageId = String(userMsg.id || '')
+    rewindInFlight.value = true
+    rewindLockSessionId.value = targetSessionId
+    try {
+        if (!serverUserMessageId) {
+            try {
+                const historyRes = await fetchMessageList({
+                    session_id: targetSessionId,
+                    created_at: '',
+                    limit: Math.min(Number(limit.value) || 20, 20),
+                })
+                const batch = Array.isArray(historyRes?.data) ? historyRes.data : []
+                for (let i = batch.length - 1; i >= 0; i--) {
+                    const row = batch[i]
+                    if (row?.role === 'user' && String(row.content || '') === query && row.id) {
+                        serverUserMessageId = String(row.id)
+                        break
+                    }
+                }
+            } catch (lookupErr) {
+                MessagePlugin.error(t('chat.regenerateFailed'))
+                return
+            }
+        }
+        if (serverUserMessageId) {
+            try {
+                await rewindSession(targetSessionId, { message_id: serverUserMessageId })
+            } catch (err) {
+                const status = err?.status || err?.$httpStatus || err?.response?.status
+                if (status !== 404) {
+                    MessagePlugin.error(t('chat.regenerateFailed'))
+                    return
+                }
+            }
+        }
+        if (String(session_id.value || '') !== targetSessionId) return
+        messagesList.splice(userIndex)
+        steerQueue.value = []
+    } finally {
+        rewindInFlight.value = false
+        rewindLockSessionId.value = ''
+    }
+
+    await sendMsg(query, inputFieldRef.value?.getComposerModelId?.() || props.modelId, mentionedItems)
 }
 
 const FORK_PREFILL_KEY = 'weknora:fork-prefill'
@@ -1893,6 +1978,30 @@ watch(error, (newError) => {
     loading.value = false;
     // 清空当前 assistant message ID
     currentAssistantMessageId.value = '';
+    const incompleteAssistant = findLastMessage((m) => m.role === 'assistant' && !m.is_completed);
+    if (incompleteAssistant) {
+        incompleteAssistant.thinking = false;
+        incompleteAssistant.is_completed = true;
+        incompleteAssistant.stream_error = newError;
+        if (Array.isArray(incompleteAssistant.agentEventStream)) {
+            for (const ev of incompleteAssistant.agentEventStream) {
+                if (ev?.type === 'answer' && !ev.done) {
+                    ev.done = true;
+                }
+            }
+        }
+    } else if (messagesList.length && messagesList[messagesList.length - 1]?.role === 'user') {
+        messagesList.push({
+            id: '',
+            role: 'assistant',
+            content: '',
+            is_completed: true,
+            stream_error: newError,
+            is_local_error: true,
+            knowledge_references: [],
+        });
+    }
+    scrollToBottom();
 });
 
 onChunk((data) => {
