@@ -62,7 +62,7 @@
 | 阶段 | 任务 ID | 任务名称 | 状态 | 核心交付产物 |
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase 1** | `P1.1` | Postgres 数据库迁移与领域类型定义 | [x] | `migrations/versioned/000139_ontology_core.*`, `internal/types/ontology.go`, `internal/types/ontology_test.go`（2026-12-10 已完成：字符串数组列采用 `JSONB NOT NULL DEFAULT '[]'::jsonb` 配合 `OntologyStringList`） |
-| **Phase 1** | `P1.2` | PostgreSQL 连接器（SSRF/只读/画像） | [ ] | `internal/ontology/connector/types.go`, `postgres.go`, `postgres_test.go` |
+| **Phase 1** | `P1.2` | PostgreSQL 连接器（SSRF/只读/画像） | [x] | `internal/ontology/connector/types.go`, `dialer.go`, `postgres.go`, `postgres_test.go`（2026-12-10 已完成：专用数据库 SSRF Dialer `SafeDBDialContext`，支持 `WEKNORA_ONTOLOGY_DB_ALLOWLIST` 与 `SSRF_WHITELIST`） |
 | **Phase 1** | `P1.3` | MySQL 连接器与统一连接器工厂 | [ ] | `internal/ontology/connector/mysql.go`, `factory.go`, `mysql_test.go` |
 | **Phase 1** | `P1.4` | 持久化仓储与数据源管理服务 | [ ] | `internal/types/interfaces/ontology.go`, `repository/ontology_*.go`, `service/ontology_database.go` |
 | **Phase 1** | `P1.5` | HTTP Handler、路由鉴权与 DI 装配 | [ ] | `internal/handler/ontology.go`, `internal/router/ontology.go`, `router.go`, `container.go` |
@@ -133,7 +133,7 @@
   - 新增 `internal/ontology/connector/postgres.go` 与 `internal/ontology/connector/postgres_test.go`。
   - 参考：`E:\Code\Projects\Github\auto-ontology\auto_ontology\connectors\postgres.py`、`base.py`。
 - **关键约束与坑点**：
-  - 使用 `github.com/jackc/pgx/v5/pgxpool` 或 `pgx/v5`；配置 `ConnConfig.DialFunc` 默认走 `utils.SSRFSafeDialContext`；支持配置开关/白名单允许合法私网库（需有显式配置项，默认安全收紧）。
+  - 使用 `github.com/jackc/pgx/v5/pgxpool`；因通用 `utils.SSRFSafeDialContext` 禁用 `5432`/`3306` 端口，故在 `dialer.go` 实现专用数据库拨号器 `SafeDBDialContext`（放行 `5432`/`3306` 等数据库端口、禁止非 DB 高危端口与内网/元数据地址、支持 DNS IP 固定防重绑定），并支持 `WEKNORA_ONTOLOGY_DB_ALLOWLIST`（精确主机、`*.domain`、IP、CIDR）与 `SSRF_WHITELIST` 显式放行合法内网库。
   - 实现 `Connector` 全方法：`Dialect`、`Ping`、`ListSchemas`（排除 `pg_catalog`/`information_schema`/`pg_toast`）、`ExtractCatalog`（含主键数组、声明外键、`pg_class.reltuples` 估算行数、布尔化 `is_nullable`）、`SampleTable`、`ProbeDistinctValues`、`CountNonNullBatch`、`VerifyJoin`（含文本强转兜底）、`ExecuteReadOnly`。
   - `ExecuteReadOnly` 必须在 `BEGIN READ ONLY` 事务中设置 `SET LOCAL statement_timeout = '...'`，严格截断超过 `maxRows` 的结果（标记 `Truncated = true`），并对重复列名自动加 `_1` / `_2` 后缀避免 JSON Map 覆盖，单单元格超长截断保护。
   - 所有表名/列名拼装必须使用严格标识符转义（`pgx.Identifier.Sanitize()`）。
