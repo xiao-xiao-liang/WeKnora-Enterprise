@@ -2625,6 +2625,16 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
                   <t-tooltip v-if="showFolderTree && isFiltering" :content="$t('knowledgeBase.folderTree.searchingSubtree')">
                     <t-icon name="info-circle" class="doc-folder-path__sep" />
                   </t-tooltip>
+                  <t-tooltip v-if="canManage && selectedFolderPath" :content="$t('knowledgeBase.acl.folderPermissionAction')" placement="top">
+                    <button
+                      type="button"
+                      class="doc-folder-path__perm-btn"
+                      :aria-label="$t('knowledgeBase.acl.folderPermissionAction')"
+                      @click="openFolderPermissionsDrawer(selectedFolderPath)"
+                    >
+                      <t-icon name="lock-on" size="14px" />
+                    </button>
+                  </t-tooltip>
                 </nav>
                 <div class="doc-filter-bar__trailing">
                   <t-input v-model.trim="docSearchKeyword" :placeholder="$t('knowledgeBase.docSearchPlaceholder')"
@@ -3111,6 +3121,25 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
     color: var(--td-text-color-secondary);
     cursor: pointer;
     &:hover { background: var(--td-bg-color-container-hover); color: var(--td-text-color-primary); }
+  }
+  &__perm-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid var(--td-component-stroke);
+    border-radius: var(--app-radius-sm);
+    background: var(--td-bg-color-container);
+    color: var(--td-text-color-secondary);
+    cursor: pointer;
+    transition: background-color var(--app-motion-fast) ease, color var(--app-motion-fast) ease, border-color var(--app-motion-fast) ease;
+    &:hover {
+      background: var(--td-bg-color-container-hover);
+      border-color: var(--td-brand-color);
+      color: var(--td-brand-color);
+    }
   }
   &__crumb {
     max-width: 160px;

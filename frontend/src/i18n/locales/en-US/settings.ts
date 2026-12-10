@@ -76,7 +76,10 @@ export default {
         saveSuccess: 'Saved successfully',
         saveFailed: 'Failed to save',
         deleteSuccess: 'Deleted successfully',
-        deleteFailed: 'Failed to delete'
+        deleteFailed: 'Failed to delete',
+        expandAll: 'Expand All',
+        collapseAll: 'Collapse All',
+        memberUnit: '{count} members'
       },
       departments: {
         treeTitle: 'Departments',
@@ -89,7 +92,21 @@ export default {
         parentLabel: 'Parent Department',
         rootOption: 'Top-level Department',
         nameLabel: 'Department Name',
-        nameRequired: 'Department name is required'
+        nameRequired: 'Department name is required',
+        searchPlaceholder: 'Search departments',
+        noMatch: 'No matching departments',
+        addSub: 'Add Sub-department',
+        deleteDisabledHasChildren: 'Delete or move sub-departments first',
+        directAndTotalHint: 'Direct {direct} · Incl. sub-departments {total}',
+        includeSubMembers: 'Include sub-department members',
+        leadersLabel: 'Department Leaders',
+        noLeaders: 'No leader assigned',
+        addMembers: 'Add Members',
+        addMembersTitle: 'Add Members to "{name}"',
+        selectMembersPlaceholder: 'Search and select members to add',
+        setAsLeader: 'Also set as department leader',
+        noAvailableMembers: 'All workspace members are already in this department',
+        batchPartialSuccess: 'Updated {ok} members, {fail} failed'
       },
       members: {
         searchPlaceholder: 'Search by name or email',
@@ -105,7 +122,31 @@ export default {
         selectDepartment: 'Select department',
         primary: 'Primary',
         leader: 'Dept Leader',
-        addDepartment: 'Add Department'
+        addDepartment: 'Add Department',
+        identityTagsLabel: 'Identity Tags',
+        identityTagsPlaceholder: 'Select identity tags (optional)',
+        groupsLabel: 'User Groups',
+        groupsPlaceholder: 'Select user groups (optional)',
+        filterRankPlaceholder: 'All Ranks',
+        filterTagPlaceholder: 'All Tags',
+        noDepartmentsHint: 'No department assigned yet. Click below to add.',
+        emptyTitle: 'No members match the current filters',
+        selectedCount: '{count} selected',
+        clearSelection: 'Clear Selection',
+        batchSetDept: 'Set Department',
+        batchSetRank: 'Set Rank',
+        batchAddTags: 'Assign Tags',
+        batchDeptTitle: 'Batch Update Department ({count} selected)',
+        batchDeptModeLabel: 'Update Mode',
+        batchDeptModeAppend: 'Append to existing departments',
+        batchDeptModeReplace: 'Replace with selected department (as primary)',
+        batchRankTitle: 'Batch Set Rank ({count} selected)',
+        batchTagTitle: 'Batch Assign Identity Tags ({count} selected)',
+        batchTagModeLabel: 'Tag Operation',
+        batchTagModeAppend: 'Append to existing tags',
+        batchTagModeReplace: 'Replace existing tags',
+        batchSelectDeptRequired: 'Please select a target department',
+        batchSelectTagRequired: 'Please select at least one identity tag'
       },
       ranks: {
         hint: 'Higher numeric levels represent higher seniority for equal or greater-than-or-equal ACL rules.',
@@ -114,7 +155,9 @@ export default {
         editTitle: 'Edit Rank',
         addTitle: 'Add Rank',
         nameLabel: 'Rank Name',
-        levelLabel: 'Rank Level (Number)'
+        levelLabel: 'Rank Level (Number)',
+        nameRequired: 'Rank name is required',
+        colMembers: 'Members'
       },
       identityTags: {
         hint: 'Mark cross-department roles such as Audit or Legal reviewers.',
@@ -122,7 +165,10 @@ export default {
         deleteConfirm: 'Delete identity tag "{name}"?',
         editTitle: 'Edit Identity Tag',
         addTitle: 'Add Identity Tag',
-        nameLabel: 'Tag Name'
+        nameLabel: 'Tag Name',
+        nameRequired: 'Tag name is required',
+        colorLabel: 'Tag Color',
+        colMembers: 'Members'
       },
       groups: {
         hint: 'Group specific users into reusable access groups.',
@@ -132,7 +178,12 @@ export default {
         addTitle: 'Add Group',
         nameLabel: 'Group Name',
         memberCount: 'Members',
-        membersLabel: 'Group Members'
+        membersLabel: 'Group Members',
+        nameRequired: 'Group name is required',
+        colMemberPreview: 'Member Preview',
+        addByDeptLabel: 'Quick-add by Department',
+        addByDeptPlaceholder: 'Select a department to add its members (incl. sub-departments)',
+        addedFromDept: 'Added {count} members from department'
       }
     },
     modelManagement: 'Model Management',

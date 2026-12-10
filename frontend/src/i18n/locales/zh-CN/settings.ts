@@ -598,7 +598,10 @@ export default {
         saveSuccess: '保存成功',
         saveFailed: '保存失败',
         deleteSuccess: '删除成功',
-        deleteFailed: '删除失败'
+        deleteFailed: '删除失败',
+        expandAll: '展开全部',
+        collapseAll: '收起全部',
+        memberUnit: '{count} 人'
       },
       departments: {
         treeTitle: '部门结构',
@@ -611,7 +614,21 @@ export default {
         parentLabel: '上级部门',
         rootOption: '顶级部门',
         nameLabel: '部门名称',
-        nameRequired: '请输入部门名称'
+        nameRequired: '请输入部门名称',
+        searchPlaceholder: '搜索部门',
+        noMatch: '未找到匹配部门',
+        addSub: '新建子部门',
+        deleteDisabledHasChildren: '请先删除或移出下级部门',
+        directAndTotalHint: '直属 {direct} 人 · 含子部门 {total} 人',
+        includeSubMembers: '含子部门成员',
+        leadersLabel: '部门负责人',
+        noLeaders: '暂未设置负责人',
+        addMembers: '添加成员',
+        addMembersTitle: '向「{name}」添加成员',
+        selectMembersPlaceholder: '搜索并选择要加入此部门的成员',
+        setAsLeader: '同时设为该部门负责人',
+        noAvailableMembers: '空间内所有成员均已在当前部门中',
+        batchPartialSuccess: '已更新 {ok} 人，失败 {fail} 人'
       },
       members: {
         searchPlaceholder: '搜索姓名或邮箱',
@@ -627,7 +644,31 @@ export default {
         selectDepartment: '选择部门',
         primary: '主部门',
         leader: '部门负责人',
-        addDepartment: '添加部门'
+        addDepartment: '添加部门',
+        identityTagsLabel: '身份标签',
+        identityTagsPlaceholder: '选择身份标签（可选）',
+        groupsLabel: '所属用户组',
+        groupsPlaceholder: '选择要加入的用户组（可选）',
+        filterRankPlaceholder: '全部职级',
+        filterTagPlaceholder: '全部标签',
+        noDepartmentsHint: '暂未分配任何部门，点击下方按钮添加',
+        emptyTitle: '当前条件下暂无成员',
+        selectedCount: '已选 {count} 人',
+        clearSelection: '取消选择',
+        batchSetDept: '调整部门',
+        batchSetRank: '设置职级',
+        batchAddTags: '打身份标签',
+        batchDeptTitle: '批量调整部门（已选 {count} 人）',
+        batchDeptModeLabel: '调整方式',
+        batchDeptModeAppend: '追加到成员现有部门',
+        batchDeptModeReplace: '替换为所选部门（将设为主部门）',
+        batchRankTitle: '批量设置职级（已选 {count} 人）',
+        batchTagTitle: '批量打身份标签（已选 {count} 人）',
+        batchTagModeLabel: '标签操作',
+        batchTagModeAppend: '在原有标签基础上追加',
+        batchTagModeReplace: '覆盖成员原有标签',
+        batchSelectDeptRequired: '请选择目标部门',
+        batchSelectTagRequired: '请至少选择一个身份标签'
       },
       ranks: {
         hint: '数值越大的职级代表更高权限级别，可用于规则中的职级等于或大于等于判断。',
@@ -636,7 +677,9 @@ export default {
         editTitle: '编辑职级',
         addTitle: '新建职级',
         nameLabel: '职级名称',
-        levelLabel: '职级等级（数字）'
+        levelLabel: '职级等级（数字）',
+        nameRequired: '请输入职级名称',
+        colMembers: '关联成员'
       },
       identityTags: {
         hint: '用于标记员工跨部门身份（如项目委员会、法务审计等）。',
@@ -644,7 +687,10 @@ export default {
         deleteConfirm: '确认删除身份标签「{name}」吗？',
         editTitle: '编辑身份标签',
         addTitle: '新建身份标签',
-        nameLabel: '标签名称'
+        nameLabel: '标签名称',
+        nameRequired: '请输入标签名称',
+        colorLabel: '标签颜色',
+        colMembers: '关联成员'
       },
       groups: {
         hint: '将特定成员组合为可复用的用户组以批量授权。',
@@ -654,7 +700,12 @@ export default {
         addTitle: '新建用户组',
         nameLabel: '用户组名称',
         memberCount: '成员数',
-        membersLabel: '组内成员'
+        membersLabel: '组内成员',
+        nameRequired: '请输入用户组名称',
+        colMemberPreview: '成员预览',
+        addByDeptLabel: '按部门一键勾选成员',
+        addByDeptPlaceholder: '选择部门以快速添加其成员（含子部门）',
+        addedFromDept: '已从部门加入 {count} 位成员'
       }
     },
     modelManagement: '模型管理',

@@ -76,7 +76,10 @@ export default {
         saveSuccess: '保存しました',
         saveFailed: '保存に失敗しました',
         deleteSuccess: '削除しました',
-        deleteFailed: '削除に失敗しました'
+        deleteFailed: '削除に失敗しました',
+        expandAll: 'すべて展開',
+        collapseAll: 'すべて折りたたむ',
+        memberUnit: '{count} 名'
       },
       departments: {
         treeTitle: '部門ツリー',
@@ -89,7 +92,21 @@ export default {
         parentLabel: '親部門',
         rootOption: 'トップレベル部門',
         nameLabel: '部門名',
-        nameRequired: '部門名を入力してください'
+        nameRequired: '部門名を入力してください',
+        searchPlaceholder: '部門を検索',
+        noMatch: '一致する部門がありません',
+        addSub: '子部門を追加',
+        deleteDisabledHasChildren: '先に下位部門を削除または移動してください',
+        directAndTotalHint: '直属 {direct} 名・配下含む {total} 名',
+        includeSubMembers: '配下部門のメンバーを含む',
+        leadersLabel: '部門責任者',
+        noLeaders: '責任者未設定',
+        addMembers: 'メンバーを追加',
+        addMembersTitle: '「{name}」にメンバーを追加',
+        selectMembersPlaceholder: '追加するメンバーを検索して選択',
+        setAsLeader: 'この部門の責任者にも設定する',
+        noAvailableMembers: 'すべてのメンバーが既にこの部門に所属しています',
+        batchPartialSuccess: '{ok} 名を更新、{fail} 名が失敗しました'
       },
       members: {
         searchPlaceholder: '名前またはメールで検索',
@@ -105,7 +122,31 @@ export default {
         selectDepartment: '部門を選択',
         primary: '主所属',
         leader: '部門責任者',
-        addDepartment: '部門を追加'
+        addDepartment: '部門を追加',
+        identityTagsLabel: '属性タグ',
+        identityTagsPlaceholder: '属性タグを選択（任意）',
+        groupsLabel: '所属ユーザーグループ',
+        groupsPlaceholder: 'ユーザーグループを選択（任意）',
+        filterRankPlaceholder: 'すべての職階',
+        filterTagPlaceholder: 'すべてのタグ',
+        noDepartmentsHint: '部門が未設定です。下のボタンから追加してください。',
+        emptyTitle: '条件に一致するメンバーがいません',
+        selectedCount: '{count} 名を選択中',
+        clearSelection: '選択解除',
+        batchSetDept: '部門を一括設定',
+        batchSetRank: '職階を一括設定',
+        batchAddTags: 'タグを一括付与',
+        batchDeptTitle: '部門の一括調整（{count} 名選択）',
+        batchDeptModeLabel: '適用方法',
+        batchDeptModeAppend: '既存の所属部門に追加',
+        batchDeptModeReplace: '選択した部門に置換（主所属に設定）',
+        batchRankTitle: '職階の一括設定（{count} 名選択）',
+        batchTagTitle: '属性タグの一括設定（{count} 名選択）',
+        batchTagModeLabel: 'タグ操作',
+        batchTagModeAppend: '既存のタグに追加',
+        batchTagModeReplace: '既存のタグを置換',
+        batchSelectDeptRequired: '対象の部門を選択してください',
+        batchSelectTagRequired: '属性タグを1つ以上選択してください'
       },
       ranks: {
         hint: '数値が大きいほど上位の職階を表し、権限ルールで使用されます。',
@@ -114,7 +155,9 @@ export default {
         editTitle: '職階を編集',
         addTitle: '職階を追加',
         nameLabel: '職階名',
-        levelLabel: '職階レベル（数値）'
+        levelLabel: '職階レベル（数値）',
+        nameRequired: '職階名を入力してください',
+        colMembers: 'メンバー数'
       },
       identityTags: {
         hint: '法務・監査などの横断的な属性をメンバーに付与します。',
@@ -122,7 +165,10 @@ export default {
         deleteConfirm: 'タグ「{name}」を削除しますか？',
         editTitle: '属性タグを編集',
         addTitle: '属性タグを追加',
-        nameLabel: 'タグ名'
+        nameLabel: 'タグ名',
+        nameRequired: 'タグ名を入力してください',
+        colorLabel: 'タグ色',
+        colMembers: 'メンバー数'
       },
       groups: {
         hint: '特定のメンバーを権限付与用のグループにまとめます。',
@@ -132,7 +178,12 @@ export default {
         addTitle: 'グループを追加',
         nameLabel: 'グループ名',
         memberCount: 'メンバー数',
-        membersLabel: 'グループメンバー'
+        membersLabel: 'グループメンバー',
+        nameRequired: 'グループ名を入力してください',
+        colMemberPreview: 'メンバープレビュー',
+        addByDeptLabel: '部門から一括追加',
+        addByDeptPlaceholder: '部門を選択して所属メンバーを追加（配下含む）',
+        addedFromDept: '部門から {count} 名を追加しました'
       }
     },
     modelManagement: 'モデル管理',

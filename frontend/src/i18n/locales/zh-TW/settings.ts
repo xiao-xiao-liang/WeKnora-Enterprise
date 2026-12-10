@@ -598,7 +598,10 @@ export default {
         saveSuccess: '儲存成功',
         saveFailed: '儲存失敗',
         deleteSuccess: '刪除成功',
-        deleteFailed: '刪除失敗'
+        deleteFailed: '刪除失敗',
+        expandAll: '展開全部',
+        collapseAll: '收起全部',
+        memberUnit: '{count} 人'
       },
       departments: {
         treeTitle: '部門結構',
@@ -611,7 +614,21 @@ export default {
         parentLabel: '上級部門',
         rootOption: '頂級部門',
         nameLabel: '部門名稱',
-        nameRequired: '請輸入部門名稱'
+        nameRequired: '請輸入部門名稱',
+        searchPlaceholder: '搜尋部門',
+        noMatch: '未找到符合部門',
+        addSub: '新增子部門',
+        deleteDisabledHasChildren: '請先刪除或移出下級部門',
+        directAndTotalHint: '直屬 {direct} 人 · 含子部門 {total} 人',
+        includeSubMembers: '含子部門成員',
+        leadersLabel: '部門負責人',
+        noLeaders: '暫未設定負責人',
+        addMembers: '新增成員',
+        addMembersTitle: '向「{name}」新增成員',
+        selectMembersPlaceholder: '搜尋並選擇要加入此部門的成員',
+        setAsLeader: '同時設為該部門負責人',
+        noAvailableMembers: '空間內所有成員均已在目前部門中',
+        batchPartialSuccess: '已更新 {ok} 人，失敗 {fail} 人'
       },
       members: {
         searchPlaceholder: '搜尋姓名或信箱',
@@ -627,7 +644,31 @@ export default {
         selectDepartment: '選擇部門',
         primary: '主部門',
         leader: '部門負責人',
-        addDepartment: '新增部門'
+        addDepartment: '新增部門',
+        identityTagsLabel: '身份標籤',
+        identityTagsPlaceholder: '選擇身份標籤（可選）',
+        groupsLabel: '所屬使用者群組',
+        groupsPlaceholder: '選擇要加入的使用者群組（可選）',
+        filterRankPlaceholder: '全部職級',
+        filterTagPlaceholder: '全部標籤',
+        noDepartmentsHint: '暫未分配任何部門，點擊下方按鈕新增',
+        emptyTitle: '目前條件下暫無成員',
+        selectedCount: '已選 {count} 人',
+        clearSelection: '取消選擇',
+        batchSetDept: '調整部門',
+        batchSetRank: '設定職級',
+        batchAddTags: '標記身份標籤',
+        batchDeptTitle: '批次調整部門（已選 {count} 人）',
+        batchDeptModeLabel: '調整方式',
+        batchDeptModeAppend: '追加至成員現有部門',
+        batchDeptModeReplace: '替換為所選部門（將設為主部門）',
+        batchRankTitle: '批次設定職級（已選 {count} 人）',
+        batchTagTitle: '批次標記身份標籤（已選 {count} 人）',
+        batchTagModeLabel: '標籤操作',
+        batchTagModeAppend: '在原有標籤基礎上追加',
+        batchTagModeReplace: '覆寫成員原有標籤',
+        batchSelectDeptRequired: '請選擇目標部門',
+        batchSelectTagRequired: '請至少選擇一個身份標籤'
       },
       ranks: {
         hint: '數值越大的職級代表更高權限層級，可用於規則中的職級等於或大於等於判斷。',
@@ -636,7 +677,9 @@ export default {
         editTitle: '編輯職級',
         addTitle: '新增職级',
         nameLabel: '職級名稱',
-        levelLabel: '職級等級（數字）'
+        levelLabel: '職級等級（數字）',
+        nameRequired: '請輸入職級名稱',
+        colMembers: '關聯成員'
       },
       identityTags: {
         hint: '用於標記員工跨部門身份（如專案委員會、法務稽核等）。',
@@ -644,7 +687,10 @@ export default {
         deleteConfirm: '確認刪除身份標籤「{name}」嗎？',
         editTitle: '編輯身份標籤',
         addTitle: '新增身份標籤',
-        nameLabel: '標籤名稱'
+        nameLabel: '標籤名稱',
+        nameRequired: '請輸入標籤名稱',
+        colorLabel: '標籤顏色',
+        colMembers: '關聯成員'
       },
       groups: {
         hint: '將特定成員組合為可重複使用的使用者群組以批次授權。',
@@ -654,7 +700,12 @@ export default {
         addTitle: '新增使用者群組',
         nameLabel: '群組名稱',
         memberCount: '成員數',
-        membersLabel: '組內成員'
+        membersLabel: '組內成員',
+        nameRequired: '請輸入群組名稱',
+        colMemberPreview: '成員預覽',
+        addByDeptLabel: '依部門一鍵勾選成員',
+        addByDeptPlaceholder: '選擇部門以快速加入其成員（含子部門）',
+        addedFromDept: '已從部門加入 {count} 位成員'
       }
     },
     modelManagement: '模型管理',

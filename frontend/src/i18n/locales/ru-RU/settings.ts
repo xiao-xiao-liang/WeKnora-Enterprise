@@ -598,7 +598,10 @@ export default {
         saveSuccess: 'Сохранено',
         saveFailed: 'Ошибка сохранения',
         deleteSuccess: 'Удалено',
-        deleteFailed: 'Ошибка удаления'
+        deleteFailed: 'Ошибка удаления',
+        expandAll: 'Развернуть все',
+        collapseAll: 'Свернуть все',
+        memberUnit: '{count} чел.'
       },
       departments: {
         treeTitle: 'Структура отделов',
@@ -611,7 +614,21 @@ export default {
         parentLabel: 'Вышестоящий отдел',
         rootOption: 'Корневой отдел',
         nameLabel: 'Название отдела',
-        nameRequired: 'Введите название отдела'
+        nameRequired: 'Введите название отдела',
+        searchPlaceholder: 'Поиск отделов',
+        noMatch: 'Отделы не найдены',
+        addSub: 'Добавить подотдел',
+        deleteDisabledHasChildren: 'Сначала удалите или перенесите подотделы',
+        directAndTotalHint: 'Прямых: {direct} · С подотделами: {total}',
+        includeSubMembers: 'Включая подотделы',
+        leadersLabel: 'Руководители отдела',
+        noLeaders: 'Руководитель не назначен',
+        addMembers: 'Добавить сотрудников',
+        addMembersTitle: 'Добавить сотрудников в "{name}"',
+        selectMembersPlaceholder: 'Найдите и выберите сотрудников',
+        setAsLeader: 'Также назначить руководителем отдела',
+        noAvailableMembers: 'Все участники уже находятся в этом отделе',
+        batchPartialSuccess: 'Обновлено: {ok}, ошибок: {fail}'
       },
       members: {
         searchPlaceholder: 'Поиск по имени или email',
@@ -627,7 +644,31 @@ export default {
         selectDepartment: 'Выберите отдел',
         primary: 'Основной',
         leader: 'Руководитель',
-        addDepartment: 'Добавить отдел'
+        addDepartment: 'Добавить отдел',
+        identityTagsLabel: 'Теги ролей',
+        identityTagsPlaceholder: 'Выберите теги (необязательно)',
+        groupsLabel: 'Группы пользователей',
+        groupsPlaceholder: 'Выберите группы (необязательно)',
+        filterRankPlaceholder: 'Все ранги',
+        filterTagPlaceholder: 'Все теги',
+        noDepartmentsHint: 'Отделы не назначены. Нажмите кнопку ниже, чтобы добавить.',
+        emptyTitle: 'Нет сотрудников по текущим фильтрам',
+        selectedCount: 'Выбрано: {count}',
+        clearSelection: 'Снять выделение',
+        batchSetDept: 'Задать отдел',
+        batchSetRank: 'Задать ранг',
+        batchAddTags: 'Назначить теги',
+        batchDeptTitle: 'Массовое изменение отдела (выбрано {count})',
+        batchDeptModeLabel: 'Режим',
+        batchDeptModeAppend: 'Добавить к текущим отделам',
+        batchDeptModeReplace: 'Заменить на выбранный отдел (сделать основным)',
+        batchRankTitle: 'Массовое изменение ранга (выбрано {count})',
+        batchTagTitle: 'Массовое назначение тегов (выбрано {count})',
+        batchTagModeLabel: 'Действие',
+        batchTagModeAppend: 'Добавить к текущим тегам',
+        batchTagModeReplace: 'Заменить текущие теги',
+        batchSelectDeptRequired: 'Выберите целевой отдел',
+        batchSelectTagRequired: 'Выберите хотя бы один тег'
       },
       ranks: {
         hint: 'Большее число означает более высокий уровень доступа в правилах ACL.',
@@ -636,7 +677,9 @@ export default {
         editTitle: 'Редактировать ранг',
         addTitle: 'Добавить ранг',
         nameLabel: 'Название ранга',
-        levelLabel: 'Уровень (число)'
+        levelLabel: 'Уровень (число)',
+        nameRequired: 'Введите название ранга',
+        colMembers: 'Сотрудников'
       },
       identityTags: {
         hint: 'Помечайте межотдельные роли сотрудников (аудит, юристы и т.д.).',
@@ -644,7 +687,10 @@ export default {
         deleteConfirm: 'Удалить тег "{name}"?',
         editTitle: 'Редактировать тег',
         addTitle: 'Добавить тег',
-        nameLabel: 'Название тега'
+        nameLabel: 'Название тега',
+        nameRequired: 'Введите название тега',
+        colorLabel: 'Цвет тега',
+        colMembers: 'Сотрудников'
       },
       groups: {
         hint: 'Объединяйте сотрудников в группы для назначения прав.',
@@ -654,7 +700,12 @@ export default {
         addTitle: 'Добавить группу',
         nameLabel: 'Название группы',
         memberCount: 'Участников',
-        membersLabel: 'Участники группы'
+        membersLabel: 'Участники группы',
+        nameRequired: 'Введите название группы',
+        colMemberPreview: 'Участники',
+        addByDeptLabel: 'Быстро добавить по отделу',
+        addByDeptPlaceholder: 'Выберите отдел для добавления его участников (с подотделами)',
+        addedFromDept: 'Добавлено из отдела: {count}'
       }
     },
     modelManagement: 'Управление моделями',

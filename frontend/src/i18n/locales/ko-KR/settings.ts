@@ -598,7 +598,10 @@ export default {
         saveSuccess: '저장되었습니다',
         saveFailed: '저장에 실패했습니다',
         deleteSuccess: '삭제되었습니다',
-        deleteFailed: '삭제에 실패했습니다'
+        deleteFailed: '삭제에 실패했습니다',
+        expandAll: '모두 펼치기',
+        collapseAll: '모두 접기',
+        memberUnit: '{count}명'
       },
       departments: {
         treeTitle: '부서 구조',
@@ -611,7 +614,21 @@ export default {
         parentLabel: '상위 부서',
         rootOption: '최상위 부서',
         nameLabel: '부서명',
-        nameRequired: '부서명을 입력하세요'
+        nameRequired: '부서명을 입력하세요',
+        searchPlaceholder: '부서 검색',
+        noMatch: '일치하는 부서가 없습니다',
+        addSub: '하위 부서 추가',
+        deleteDisabledHasChildren: '먼저 하위 부서를 삭제하거나 이동하세요',
+        directAndTotalHint: '직속 {direct}명 · 하위 포함 {total}명',
+        includeSubMembers: '하위 부서 구성원 포함',
+        leadersLabel: '부서 책임자',
+        noLeaders: '지정된 책임자 없음',
+        addMembers: '구성원 추가',
+        addMembersTitle: '"{name}"에 구성원 추가',
+        selectMembersPlaceholder: '추가할 구성원을 검색하여 선택하세요',
+        setAsLeader: '이 부서의 책임자로도 지정',
+        noAvailableMembers: '모든 구성원이 이미 이 부서에 속해 있습니다',
+        batchPartialSuccess: '{ok}명 업데이트 완료, {fail}명 실패'
       },
       members: {
         searchPlaceholder: '이름 또는 이메일 검색',
@@ -627,7 +644,31 @@ export default {
         selectDepartment: '부서 선택',
         primary: '주 부서',
         leader: '부서장',
-        addDepartment: '부서 추가'
+        addDepartment: '부서 추가',
+        identityTagsLabel: '식별 태그',
+        identityTagsPlaceholder: '식별 태그 선택(선택)',
+        groupsLabel: '소속 사용자 그룹',
+        groupsPlaceholder: '사용자 그룹 선택(선택)',
+        filterRankPlaceholder: '전체 직급',
+        filterTagPlaceholder: '전체 태그',
+        noDepartmentsHint: '아직 배정된 부서가 없습니다. 아래 버튼을 눌러 추가하세요.',
+        emptyTitle: '조건에 맞는 구성원이 없습니다',
+        selectedCount: '{count}명 선택됨',
+        clearSelection: '선택 해제',
+        batchSetDept: '부서 일괄 변경',
+        batchSetRank: '직급 일괄 설정',
+        batchAddTags: '태그 일괄 부여',
+        batchDeptTitle: '부서 일괄 변경({count}명 선택)',
+        batchDeptModeLabel: '변경 방식',
+        batchDeptModeAppend: '기존 부서에 추가',
+        batchDeptModeReplace: '선택한 부서로 교체(주 부서로 지정)',
+        batchRankTitle: '직급 일괄 설정({count}명 선택)',
+        batchTagTitle: '식별 태그 일괄 설정({count}명 선택)',
+        batchTagModeLabel: '태그 작업',
+        batchTagModeAppend: '기존 태그에 추가',
+        batchTagModeReplace: '기존 태그 교체',
+        batchSelectDeptRequired: '대상 부서를 선택하세요',
+        batchSelectTagRequired: '식별 태그를 하나 이상 선택하세요'
       },
       ranks: {
         hint: '숫자가 클수록 높은 직급을 의미하며 ACL 규칙에서 사용됩니다.',
@@ -636,7 +677,9 @@ export default {
         editTitle: '직급 편집',
         addTitle: '직급 추가',
         nameLabel: '직급명',
-        levelLabel: '직급 레벨(숫자)'
+        levelLabel: '직급 레벨(숫자)',
+        nameRequired: '직급명을 입력하세요',
+        colMembers: '구성원 수'
       },
       identityTags: {
         hint: '법무·감사 등 부서 횡단 역할을 표시합니다.',
@@ -644,7 +687,10 @@ export default {
         deleteConfirm: '태그 "{name}"을(를) 삭제하시겠습니까?',
         editTitle: '식별 태그 편집',
         addTitle: '식별 태그 추가',
-        nameLabel: '태그명'
+        nameLabel: '태그명',
+        nameRequired: '태그명을 입력하세요',
+        colorLabel: '태그 색상',
+        colMembers: '구성원 수'
       },
       groups: {
         hint: '특정 구성원을 재사용 가능한 권한 그룹으로 묶습니다.',
@@ -654,7 +700,12 @@ export default {
         addTitle: '그룹 추가',
         nameLabel: '그룹명',
         memberCount: '구성원 수',
-        membersLabel: '그룹 구성원'
+        membersLabel: '그룹 구성원',
+        nameRequired: '그룹명을 입력하세요',
+        colMemberPreview: '구성원 미리보기',
+        addByDeptLabel: '부서별 일괄 추가',
+        addByDeptPlaceholder: '부서를 선택하여 소속 구성원 추가(하위 부서 포함)',
+        addedFromDept: '부서에서 {count}명을 추가했습니다'
       }
     },
     modelManagement: '모델 관리',
