@@ -68,7 +68,7 @@
 | **Phase 1** | `P1.5` | HTTP Handler、路由鉴权与 DI 装配 | [x] | `internal/handler/ontology.go`, `internal/router/ontology.go`, `router.go`, `container.go`（2026-12-11 已完成：8 个 REST 端点、RBAC Viewer/Admin 矩阵、Full-Access API-Key 鉴权与 Dig DI 双模式装配） |
 | **Phase 2** | `P2.1` | 统一查询 IR 与 MySQL AST 解析库选型验证 | [x] | `internal/ontology/sqlguard/ir.go`, `dialect.go`, `ir_test.go`, `go.mod`（2026-12-11 已完成：选定纯 Go `github.com/pingcap/tidb/pkg/parser v0.0.0-20241107151534-1a9f0fa25580`，保持 `go 1.26.0` 兼容并覆盖 MySQL 8 CTE/窗口/子查询/锁/导出 AST 检测） |
 | **Phase 2** | `P2.2` | PG & MySQL 双解析器与只读安全拦截器 | [x] | `pg_parser.go`, `pg_parser_cgo.go`, `pg_parser_nocgo.go`, `mysql_parser.go`, `readonly.go`, `readonly_test.go`（2026-12-11 已完成：PG `protoreflect` 全树遍历 + `cgo`/`!cgo` 构建标签兼容、MySQL `tidb/pkg/parser` AST 遍历与双端 IR 抽取、只读/多语句/CTE DML/行锁/导出/危险函数拦截并通过 `CGO_ENABLED=0` 构建验证） |
-| **Phase 2** | `P2.3` | 目录防幻觉校验、列名纠偏与已见表约束 | [ ] | `catalog_check.go`, `catalog_check_test.go` |
+| **Phase 2** | `P2.3` | 目录防幻觉校验、列名纠偏与已见表约束 | [x] | `catalog_check.go`, `catalog_check_test.go`, `pg_parser.go`（2026-12-11 已完成：实现 `Catalog`/`StaticCatalog`、`SeenTableSet` 多 Schema 歧义与未检索表拦截、Levenshtein Top-3 模糊纠偏及 CTE/派生表/输出别名防误报，并修复 PG 表达式嵌套 `protoreflect` 遍历） |
 | **Phase 2** | `P2.4` | Join 扇出（Fanout）膨胀检测器 | [ ] | `fanout.go`, `fanout_test.go` |
 | **Phase 2** | `P2.5` | 空结果自动滤值探针 | [ ] | `empty_result.go`, `empty_result_test.go` |
 | **Phase 3** | `P3.1` | Asynq 队列注册与编译任务生命周期骨架 | [ ] | `internal/types/task.go`, `router/task.go`, `router/sync_task.go`, `service/ontology_compile.go` |

@@ -639,25 +639,9 @@ func isPGAggregateOnlyExpr(node *pg_query.Node) bool {
 			}
 			return
 		}
-		msg := n.ProtoReflect()
-		msg.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
-			if hasInvalid {
-				return false
-			}
-			switch {
-			case fd.IsList() && fd.Kind() == protoreflect.MessageKind:
-				list := v.List()
-				for i := 0; i < list.Len(); i++ {
-					if child, ok := list.Get(i).Message().Interface().(*pg_query.Node); ok {
-						walk(child, insideAgg)
-					}
-				}
-			case fd.Kind() == protoreflect.MessageKind:
-				if child, ok := v.Message().Interface().(*pg_query.Node); ok {
-					walk(child, insideAgg)
-				}
-			}
-			return true
+		walkPGChildren(n.ProtoReflect(), func(child *pg_query.Node) bool {
+			walk(child, insideAgg)
+			return !hasInvalid
 		})
 	}
 	walk(node, false)
@@ -733,24 +717,52 @@ func collectPGExprDetails(node *pg_query.Node, clause ColumnClause, scope *Selec
 			}
 		}
 	default:
-		msg := node.ProtoReflect()
-		msg.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
-			switch {
-			case fd.IsList() && fd.Kind() == protoreflect.MessageKind:
-				list := v.List()
-				for i := 0; i < list.Len(); i++ {
-					if child, ok := list.Get(i).Message().Interface().(*pg_query.Node); ok {
-						collectPGExprDetails(child, clause, scope, cteNames, inBranch)
-					}
-				}
-			case fd.Kind() == protoreflect.MessageKind:
-				if child, ok := v.Message().Interface().(*pg_query.Node); ok {
-					collectPGExprDetails(child, clause, scope, cteNames, inBranch)
-				}
-			}
+		walkPGChildren(node.ProtoReflect(), func(child *pg_query.Node) bool {
+			collectPGExprDetails(child, clause, scope, cteNames, inBranch)
 			return true
 		})
 	}
+}
+
+func walkPGChildren(msg protoreflect.Message, visit func(*pg_query.Node) bool) bool {
+	if !msg.IsValid() {
+		return true
+	}
+	cont := true
+	msg.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		if !cont {
+			return false
+		}
+		switch {
+		case fd.IsList() && fd.Kind() == protoreflect.MessageKind:
+			list := v.List()
+			for i := 0; i < list.Len(); i++ {
+				childMsg := list.Get(i).Message()
+				if childNode, ok := childMsg.Interface().(*pg_query.Node); ok {
+					if !visit(childNode) {
+						cont = false
+						return false
+					}
+				} else if !walkPGChildren(childMsg, visit) {
+					cont = false
+					return false
+				}
+			}
+		case fd.Kind() == protoreflect.MessageKind:
+			childMsg := v.Message()
+			if childNode, ok := childMsg.Interface().(*pg_query.Node); ok {
+				if !visit(childNode) {
+					cont = false
+					return false
+				}
+			} else if !walkPGChildren(childMsg, visit) {
+				cont = false
+				return false
+			}
+		}
+		return true
+	})
+	return cont
 }
 
 func collectLocalPGCols(node *pg_query.Node, clause ColumnClause) ([]ColumnRef, bool) {
@@ -782,21 +794,8 @@ func collectLocalPGCols(node *pg_query.Node, clause ColumnClause) ([]ColumnRef, 
 			walk(ce.GetDefresult(), inBranch)
 			return
 		}
-		msg := n.ProtoReflect()
-		msg.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
-			switch {
-			case fd.IsList() && fd.Kind() == protoreflect.MessageKind:
-				list := v.List()
-				for i := 0; i < list.Len(); i++ {
-					if child, ok := list.Get(i).Message().Interface().(*pg_query.Node); ok {
-						walk(child, inBranch)
-					}
-				}
-			case fd.Kind() == protoreflect.MessageKind:
-				if child, ok := v.Message().Interface().(*pg_query.Node); ok {
-					walk(child, inBranch)
-				}
-			}
+		walkPGChildren(n.ProtoReflect(), func(child *pg_query.Node) bool {
+			walk(child, inBranch)
 			return true
 		})
 	}
@@ -1017,21 +1016,8 @@ func detectPGSubjectAggOrWindow(node *pg_query.Node) (hasAgg, hasWindow bool) {
 				hasAgg = true
 			}
 		}
-		msg := n.ProtoReflect()
-		msg.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
-			switch {
-			case fd.IsList() && fd.Kind() == protoreflect.MessageKind:
-				list := v.List()
-				for i := 0; i < list.Len(); i++ {
-					if child, ok := list.Get(i).Message().Interface().(*pg_query.Node); ok {
-						walk(child)
-					}
-				}
-			case fd.Kind() == protoreflect.MessageKind:
-				if child, ok := v.Message().Interface().(*pg_query.Node); ok {
-					walk(child)
-				}
-			}
+		walkPGChildren(n.ProtoReflect(), func(child *pg_query.Node) bool {
+			walk(child)
 			return true
 		})
 	}
@@ -1053,25 +1039,9 @@ func pgHasColumnsOrSubqueries(node *pg_query.Node) bool {
 			found = true
 			return
 		}
-		msg := n.ProtoReflect()
-		msg.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
-			if found {
-				return false
-			}
-			switch {
-			case fd.IsList() && fd.Kind() == protoreflect.MessageKind:
-				list := v.List()
-				for i := 0; i < list.Len(); i++ {
-					if child, ok := list.Get(i).Message().Interface().(*pg_query.Node); ok {
-						walk(child)
-					}
-				}
-			case fd.Kind() == protoreflect.MessageKind:
-				if child, ok := v.Message().Interface().(*pg_query.Node); ok {
-					walk(child)
-				}
-			}
-			return true
+		walkPGChildren(n.ProtoReflect(), func(child *pg_query.Node) bool {
+			walk(child)
+			return !found
 		})
 	}
 	walk(node)
