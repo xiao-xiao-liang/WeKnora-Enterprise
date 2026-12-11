@@ -1,0 +1,539 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	apperrors "github.com/Tencent/WeKnora/internal/errors"
+	"github.com/Tencent/WeKnora/internal/ontology/connector"
+	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/internal/utils"
+	"github.com/google/uuid"
+)
+
+type connectorFactoryFunc func(ctx context.Context, dialect string, cfg connector.ConnectionConfig) (connector.Connector, error)
+
+type sealedOntologyCredential struct {
+	DatabaseID string `json:"database_id"`
+	TenantID   uint64 `json:"tenant_id"`
+	Password   string `json:"password"`
+}
+
+type ontologyDatabaseService struct {
+	repo             interfaces.OntologyDatabaseRepository
+	modelRepo        interfaces.ModelRepository
+	connectorFactory connectorFactoryFunc
+}
+
+// NewOntologyDatabaseService 创建外部业务数据源管理服务实例。
+func NewOntologyDatabaseService(
+	repo interfaces.OntologyDatabaseRepository,
+	modelRepo interfaces.ModelRepository,
+) interfaces.OntologyDatabaseService {
+	return newOntologyDatabaseServiceWithFactory(repo, modelRepo, connector.NewConnector)
+}
+
+func newOntologyDatabaseServiceWithFactory(
+	repo interfaces.OntologyDatabaseRepository,
+	modelRepo interfaces.ModelRepository,
+	factory connectorFactoryFunc,
+) interfaces.OntologyDatabaseService {
+	if factory == nil {
+		factory = connector.NewConnector
+	}
+	return &ontologyDatabaseService{
+		repo:             repo,
+		modelRepo:        modelRepo,
+		connectorFactory: factory,
+	}
+}
+
+func (s *ontologyDatabaseService) IsAvailable() bool {
+	return s != nil && s.repo != nil && s.repo.IsAvailable()
+}
+
+func (s *ontologyDatabaseService) CreateDatabase(
+	ctx context.Context,
+	tenantID uint64,
+	input *interfaces.OntologyDatabaseCreateInput,
+) (*interfaces.OntologyDatabaseDTO, error) {
+	if !s.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	if tenantID == 0 {
+		return nil, apperrors.NewUnauthorizedError("workspace context is required")
+	}
+	if input == nil {
+		return nil, apperrors.NewBadRequestError("database configuration is required")
+	}
+
+	name := strings.TrimSpace(input.Name)
+	if name == "" {
+		return nil, apperrors.NewBadRequestError("database connection name is required")
+	}
+	dialect := strings.ToLower(strings.TrimSpace(input.Dialect))
+	if !types.IsValidOntologyDialect(dialect) {
+		return nil, apperrors.NewBadRequestError(fmt.Sprintf("unsupported database dialect: %q", input.Dialect))
+	}
+
+	connCfg := connector.ConnectionConfig{
+		Host:     input.Host,
+		Port:     input.Port,
+		Database: input.DatabaseName,
+		Username: input.Username,
+		Password: input.Password,
+		SSLMode:  input.SSLMode,
+	}
+	if err := connCfg.Validate(dialect); err != nil {
+		return nil, apperrors.NewBadRequestError(err.Error())
+	}
+
+	chatModelID := strings.TrimSpace(input.ChatModelID)
+	embeddingModelID := strings.TrimSpace(input.EmbeddingModelID)
+	if err := s.validateModels(ctx, tenantID, chatModelID, embeddingModelID); err != nil {
+		return nil, err
+	}
+
+	id := uuid.NewString()
+	ciphertext, err := sealOntologyPassword(tenantID, id, input.Password)
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now().UTC()
+	entity := &types.OntologyDatabase{
+		ID:                   id,
+		TenantID:             tenantID,
+		Name:                 name,
+		Dialect:              dialect,
+		ConnectionCiphertext: ciphertext,
+		Host:                 connCfg.Host,
+		Port:                 connCfg.Port,
+		DatabaseName:         connCfg.Database,
+		Username:             connCfg.Username,
+		SSLMode:              connCfg.SSLMode,
+		SchemaWhitelist:      types.OntologyStringList(normalizeSchemaWhitelistInput(input.SchemaWhitelist)),
+		ChatModelID:          chatModelID,
+		EmbeddingModelID:     embeddingModelID,
+		Description:          strings.TrimSpace(input.Description),
+		CompileStatus:        types.OntologyCompileStatusIdle,
+		CreatedBy:            strings.TrimSpace(input.CreatedBy),
+		CreatedAt:            now,
+		UpdatedAt:            now,
+	}
+
+	if err := s.repo.Create(ctx, entity); err != nil {
+		return nil, err
+	}
+	return toOntologyDatabaseDTO(entity), nil
+}
+
+func (s *ontologyDatabaseService) GetDatabase(ctx context.Context, tenantID uint64, id string) (*interfaces.OntologyDatabaseDTO, error) {
+	if !s.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	if tenantID == 0 {
+		return nil, apperrors.NewUnauthorizedError("workspace context is required")
+	}
+	entity, err := s.repo.GetByID(ctx, tenantID, strings.TrimSpace(id))
+	if err != nil {
+		return nil, err
+	}
+	return toOntologyDatabaseDTO(entity), nil
+}
+
+func (s *ontologyDatabaseService) ListDatabases(ctx context.Context, tenantID uint64) ([]*interfaces.OntologyDatabaseDTO, error) {
+	if !s.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	if tenantID == 0 {
+		return nil, apperrors.NewUnauthorizedError("workspace context is required")
+	}
+	entities, err := s.repo.List(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	dtos := make([]*interfaces.OntologyDatabaseDTO, 0, len(entities))
+	for _, entity := range entities {
+		dtos = append(dtos, toOntologyDatabaseDTO(entity))
+	}
+	return dtos, nil
+}
+
+func (s *ontologyDatabaseService) UpdateDatabase(
+	ctx context.Context,
+	tenantID uint64,
+	id string,
+	input *interfaces.OntologyDatabaseUpdateInput,
+) (*interfaces.OntologyDatabaseDTO, error) {
+	if !s.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	if tenantID == 0 {
+		return nil, apperrors.NewUnauthorizedError("workspace context is required")
+	}
+	if input == nil {
+		return nil, apperrors.NewBadRequestError("update payload is required")
+	}
+
+	existing, err := s.repo.GetByID(ctx, tenantID, strings.TrimSpace(id))
+	if err != nil {
+		return nil, err
+	}
+
+	updated := *existing
+	if input.Name != nil {
+		updated.Name = strings.TrimSpace(*input.Name)
+		if updated.Name == "" {
+			return nil, apperrors.NewBadRequestError("database connection name is required")
+		}
+	}
+	if input.Dialect != nil {
+		d := strings.ToLower(strings.TrimSpace(*input.Dialect))
+		if !types.IsValidOntologyDialect(d) {
+			return nil, apperrors.NewBadRequestError(fmt.Sprintf("unsupported database dialect: %q", *input.Dialect))
+		}
+		updated.Dialect = d
+	}
+	if input.Host != nil {
+		updated.Host = *input.Host
+	}
+	if input.Port != nil {
+		updated.Port = *input.Port
+	}
+	if input.DatabaseName != nil {
+		updated.DatabaseName = *input.DatabaseName
+	}
+	if input.Username != nil {
+		updated.Username = *input.Username
+	}
+	if input.SSLMode != nil {
+		updated.SSLMode = *input.SSLMode
+	}
+	if input.SchemaWhitelist != nil {
+		updated.SchemaWhitelist = types.OntologyStringList(normalizeSchemaWhitelistInput(*input.SchemaWhitelist))
+	}
+	if input.ChatModelID != nil {
+		updated.ChatModelID = strings.TrimSpace(*input.ChatModelID)
+	}
+	if input.EmbeddingModelID != nil {
+		updated.EmbeddingModelID = strings.TrimSpace(*input.EmbeddingModelID)
+	}
+	if input.Description != nil {
+		updated.Description = strings.TrimSpace(*input.Description)
+	}
+
+	connCfg := connector.ConnectionConfig{
+		Host:     updated.Host,
+		Port:     updated.Port,
+		Database: updated.DatabaseName,
+		Username: updated.Username,
+		SSLMode:  updated.SSLMode,
+	}
+	if err := connCfg.Validate(updated.Dialect); err != nil {
+		return nil, apperrors.NewBadRequestError(err.Error())
+	}
+	updated.Host = connCfg.Host
+	updated.Port = connCfg.Port
+	updated.DatabaseName = connCfg.Database
+	updated.Username = connCfg.Username
+	updated.SSLMode = connCfg.SSLMode
+
+	if err := s.validateModels(ctx, tenantID, updated.ChatModelID, updated.EmbeddingModelID); err != nil {
+		return nil, err
+	}
+
+	// 更新语义：仅当传入非空新密码时重新加密，空密码/nil 保留现有加密凭据不覆盖。
+	if input.Password != nil && *input.Password != "" {
+		ciphertext, sealErr := sealOntologyPassword(tenantID, updated.ID, *input.Password)
+		if sealErr != nil {
+			return nil, sealErr
+		}
+		updated.ConnectionCiphertext = ciphertext
+	}
+
+	updated.UpdatedAt = time.Now().UTC()
+	if err := s.repo.Update(ctx, &updated); err != nil {
+		return nil, err
+	}
+	return toOntologyDatabaseDTO(&updated), nil
+}
+
+func (s *ontologyDatabaseService) DeleteDatabase(ctx context.Context, tenantID uint64, id string) error {
+	if !s.IsAvailable() {
+		return types.ErrOntologyUnavailable
+	}
+	if tenantID == 0 {
+		return apperrors.NewUnauthorizedError("workspace context is required")
+	}
+	return s.repo.Delete(ctx, tenantID, strings.TrimSpace(id))
+}
+
+func (s *ontologyDatabaseService) TestConnection(
+	ctx context.Context,
+	input *interfaces.OntologyConnectionTestInput,
+) (*interfaces.OntologyConnectionTestResult, error) {
+	if !s.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	if input == nil {
+		return nil, apperrors.NewBadRequestError("connection test payload is required")
+	}
+
+	dialect := strings.ToLower(strings.TrimSpace(input.Dialect))
+	connCfg := connector.ConnectionConfig{
+		Host:     input.Host,
+		Port:     input.Port,
+		Database: input.DatabaseName,
+		Username: input.Username,
+		Password: input.Password,
+		SSLMode:  input.SSLMode,
+	}
+	if err := connCfg.Validate(dialect); err != nil {
+		return nil, apperrors.NewBadRequestError(err.Error())
+	}
+	return s.runConnectionTest(ctx, dialect, connCfg), nil
+}
+
+func (s *ontologyDatabaseService) TestSavedConnection(
+	ctx context.Context,
+	tenantID uint64,
+	id string,
+) (*interfaces.OntologyConnectionTestResult, error) {
+	if !s.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	if tenantID == 0 {
+		return nil, apperrors.NewUnauthorizedError("workspace context is required")
+	}
+	dialect, connCfg, err := s.loadDecryptedConfig(ctx, tenantID, strings.TrimSpace(id))
+	if err != nil {
+		return nil, err
+	}
+	return s.runConnectionTest(ctx, dialect, connCfg), nil
+}
+
+func (s *ontologyDatabaseService) ListRemoteSchemas(ctx context.Context, tenantID uint64, id string) ([]string, error) {
+	conn, err := s.OpenConnector(ctx, tenantID, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+	return conn.ListSchemas(ctx)
+}
+
+func (s *ontologyDatabaseService) OpenConnector(ctx context.Context, tenantID uint64, id string) (connector.Connector, error) {
+	if !s.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	if tenantID == 0 {
+		return nil, apperrors.NewUnauthorizedError("workspace context is required")
+	}
+	dialect, connCfg, err := s.loadDecryptedConfig(ctx, tenantID, strings.TrimSpace(id))
+	if err != nil {
+		return nil, err
+	}
+	return s.connectorFactory(ctx, dialect, connCfg)
+}
+
+func (s *ontologyDatabaseService) loadDecryptedConfig(
+	ctx context.Context,
+	tenantID uint64,
+	id string,
+) (string, connector.ConnectionConfig, error) {
+	entity, err := s.repo.GetByID(ctx, tenantID, id)
+	if err != nil {
+		return "", connector.ConnectionConfig{}, err
+	}
+	password, err := openOntologyPassword(entity)
+	if err != nil {
+		return "", connector.ConnectionConfig{}, err
+	}
+	connCfg := connector.ConnectionConfig{
+		Host:     entity.Host,
+		Port:     entity.Port,
+		Database: entity.DatabaseName,
+		Username: entity.Username,
+		Password: password,
+		SSLMode:  entity.SSLMode,
+	}
+	if err := connCfg.Validate(entity.Dialect); err != nil {
+		return "", connector.ConnectionConfig{}, err
+	}
+	return entity.Dialect, connCfg, nil
+}
+
+func (s *ontologyDatabaseService) runConnectionTest(
+	ctx context.Context,
+	dialect string,
+	connCfg connector.ConnectionConfig,
+) *interfaces.OntologyConnectionTestResult {
+	start := time.Now()
+	conn, err := s.connectorFactory(ctx, dialect, connCfg)
+	if err != nil {
+		return &interfaces.OntologyConnectionTestResult{
+			OK:        false,
+			LatencyMS: time.Since(start).Milliseconds(),
+			Message:   err.Error(),
+		}
+	}
+	defer func() { _ = conn.Close() }()
+
+	if err := conn.Ping(ctx); err != nil {
+		return &interfaces.OntologyConnectionTestResult{
+			OK:        false,
+			LatencyMS: time.Since(start).Milliseconds(),
+			Message:   err.Error(),
+		}
+	}
+	schemas, err := conn.ListSchemas(ctx)
+	if err != nil {
+		return &interfaces.OntologyConnectionTestResult{
+			OK:        false,
+			LatencyMS: time.Since(start).Milliseconds(),
+			Message:   err.Error(),
+		}
+	}
+	return &interfaces.OntologyConnectionTestResult{
+		OK:        true,
+		LatencyMS: time.Since(start).Milliseconds(),
+		Schemas:   schemas,
+		Message:   "connection succeeded",
+	}
+}
+
+func (s *ontologyDatabaseService) validateModels(
+	ctx context.Context,
+	tenantID uint64,
+	chatModelID, embeddingModelID string,
+) error {
+	if chatModelID == "" && embeddingModelID == "" {
+		return nil
+	}
+	if s.modelRepo == nil {
+		return apperrors.NewBadRequestError("model repository is not configured")
+	}
+	if chatModelID != "" {
+		model, err := s.modelRepo.GetByID(ctx, tenantID, chatModelID)
+		if err != nil {
+			return fmt.Errorf("validate chat model: %w", err)
+		}
+		if model == nil {
+			return apperrors.NewBadRequestError("chat model not found in current workspace")
+		}
+		if model.Type != types.ModelTypeKnowledgeQA {
+			return apperrors.NewBadRequestError("chat_model_id must reference a KnowledgeQA model")
+		}
+	}
+	if embeddingModelID != "" {
+		model, err := s.modelRepo.GetByID(ctx, tenantID, embeddingModelID)
+		if err != nil {
+			return fmt.Errorf("validate embedding model: %w", err)
+		}
+		if model == nil {
+			return apperrors.NewBadRequestError("embedding model not found in current workspace")
+		}
+		if model.Type != types.ModelTypeEmbedding {
+			return apperrors.NewBadRequestError("embedding_model_id must reference an Embedding model")
+		}
+	}
+	return nil
+}
+
+func sealOntologyPassword(tenantID uint64, dbID, password string) (string, error) {
+	if password == "" {
+		return "", nil
+	}
+	key := utils.GetAESKey()
+	if key == nil {
+		return "", types.ErrOntologyEncryptionUnavailable
+	}
+	payload, err := json.Marshal(sealedOntologyCredential{
+		DatabaseID: dbID,
+		TenantID:   tenantID,
+		Password:   password,
+	})
+	if err != nil {
+		return "", err
+	}
+	return utils.EncryptAESGCM(string(payload), key)
+}
+
+func openOntologyPassword(db *types.OntologyDatabase) (string, error) {
+	if db == nil || db.ConnectionCiphertext == "" {
+		return "", nil
+	}
+	if !strings.HasPrefix(db.ConnectionCiphertext, utils.EncPrefix) {
+		return "", types.ErrOntologyEncryptionUnavailable
+	}
+	key := utils.GetAESKey()
+	if key == nil {
+		return "", types.ErrOntologyEncryptionUnavailable
+	}
+	raw, err := utils.DecryptAESGCM(db.ConnectionCiphertext, key)
+	if err != nil {
+		return "", fmt.Errorf("decrypt ontology database credentials: %w", err)
+	}
+	var sealed sealedOntologyCredential
+	if err := json.Unmarshal([]byte(raw), &sealed); err != nil {
+		return "", fmt.Errorf("decode ontology database credentials: %w", err)
+	}
+	if sealed.DatabaseID != db.ID || sealed.TenantID != db.TenantID {
+		return "", types.ErrOntologyEncryptionUnavailable
+	}
+	return sealed.Password, nil
+}
+
+func normalizeSchemaWhitelistInput(schemas []string) []string {
+	if len(schemas) == 0 {
+		return []string{}
+	}
+	seen := make(map[string]struct{}, len(schemas))
+	out := make([]string, 0, len(schemas))
+	for _, s := range schemas {
+		trimmed := strings.TrimSpace(s)
+		if trimmed == "" {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+func toOntologyDatabaseDTO(db *types.OntologyDatabase) *interfaces.OntologyDatabaseDTO {
+	if db == nil {
+		return nil
+	}
+	whitelist := make([]string, len(db.SchemaWhitelist))
+	copy(whitelist, db.SchemaWhitelist)
+	return &interfaces.OntologyDatabaseDTO{
+		ID:               db.ID,
+		TenantID:         db.TenantID,
+		Name:             db.Name,
+		Dialect:          db.Dialect,
+		Host:             db.Host,
+		Port:             db.Port,
+		DatabaseName:     db.DatabaseName,
+		Username:         db.Username,
+		HasPassword:      db.ConnectionCiphertext != "",
+		SSLMode:          db.SSLMode,
+		SchemaWhitelist:  whitelist,
+		ChatModelID:      db.ChatModelID,
+		EmbeddingModelID: db.EmbeddingModelID,
+		Description:      db.Description,
+		CompileStatus:    db.CompileStatus,
+		LastCompiledAt:   db.LastCompiledAt,
+		CreatedBy:        db.CreatedBy,
+		CreatedAt:        db.CreatedAt,
+		UpdatedAt:        db.UpdatedAt,
+	}
+}
