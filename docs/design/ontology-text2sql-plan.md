@@ -65,7 +65,7 @@
 | **Phase 1** | `P1.2` | PostgreSQL 连接器（SSRF/只读/画像） | [x] | `internal/ontology/connector/types.go`, `dialer.go`, `postgres.go`, `postgres_test.go`（2026-12-10 已完成：专用数据库 SSRF Dialer `SafeDBDialContext`，支持 `WEKNORA_ONTOLOGY_DB_ALLOWLIST` 与 `SSRF_WHITELIST`） |
 | **Phase 1** | `P1.3` | MySQL 连接器与统一连接器工厂 | [x] | `internal/ontology/connector/mysql.go`, `factory.go`, `mysql_test.go`（2026-12-11 已完成：注册专用 MySQL SSRF Dialer `OntologyMySQLSSRFNetwork` 路由至 `SafeDBDialContext`，统一支持 3306 与白名单） |
 | **Phase 1** | `P1.4` | 持久化仓储与数据源管理服务 | [x] | `internal/types/interfaces/ontology.go`, `repository/ontology_*.go`, `service/ontology_database.go`（2026-12-11 已完成：AES-GCM 信封绑定防跨行重放、强租户隔离与 Lite 模式降级 `ErrOntologyUnavailable`） |
-| **Phase 1** | `P1.5` | HTTP Handler、路由鉴权与 DI 装配 | [ ] | `internal/handler/ontology.go`, `internal/router/ontology.go`, `router.go`, `container.go` |
+| **Phase 1** | `P1.5` | HTTP Handler、路由鉴权与 DI 装配 | [x] | `internal/handler/ontology.go`, `internal/router/ontology.go`, `router.go`, `container.go`（2026-12-11 已完成：8 个 REST 端点、RBAC Viewer/Admin 矩阵、Full-Access API-Key 鉴权与 Dig DI 双模式装配） |
 | **Phase 2** | `P2.1` | 统一查询 IR 与 MySQL AST 解析库选型验证 | [ ] | `internal/ontology/sqlguard/ir.go`, `dialect.go`, `go.mod` |
 | **Phase 2** | `P2.2` | PG & MySQL 双解析器与只读安全拦截器 | [ ] | `pg_parser.go`, `mysql_parser.go`, `readonly.go`, `readonly_test.go` |
 | **Phase 2** | `P2.3` | 目录防幻觉校验、列名纠偏与已见表约束 | [ ] | `catalog_check.go`, `catalog_check_test.go` |

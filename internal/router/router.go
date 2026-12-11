@@ -101,6 +101,7 @@ type RouterParams struct {
 	OperationDispatcher          *operations.HandlerDispatcher
 	EnterpriseACLHandler         *handler.EnterpriseACLHandler
 	EnterpriseACLEngine          interfaces.EnterprisePermissionEngine
+	OntologyHandler              *handler.OntologyHandler
 }
 
 // NewRouter 创建新的路由
@@ -338,6 +339,7 @@ func NewRouter(params RouterParams) *gin.Engine {
 		RegisterWikiPageRoutes(v1, params.WikiPageHandler, rbacGuards)
 		RegisterMemoryRoutes(v1, params.MemoryHandler, rbacGuards)
 		RegisterAutomationRoutes(v1, params.AutomationHandler, rbacGuards)
+		RegisterOntologyRoutes(v1, params.OntologyHandler, rbacGuards)
 		RegisterChunkerDebugRoutes(v1, rbacGuards)
 
 		// Fail fast if any declared API-key policy points at a route
