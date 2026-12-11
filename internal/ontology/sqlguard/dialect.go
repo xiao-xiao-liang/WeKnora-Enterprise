@@ -32,6 +32,31 @@ type Parser interface {
 	Parse(sql string) (*ParsedQuery, error)
 }
 
+// NewParser 根据方言构造对应的 AST 解析器实例。
+func NewParser(d Dialect) (Parser, error) {
+	normalized, err := NormalizeDialect(string(d))
+	if err != nil {
+		return nil, err
+	}
+	switch normalized {
+	case DialectPostgres:
+		return NewPostgresParser(), nil
+	case DialectMySQL:
+		return NewMySQLParser(), nil
+	default:
+		return nil, fmt.Errorf("%w: %q", ErrUnsupportedDialect, d)
+	}
+}
+
+// Parse 使用指定方言的解析器解析 SQL 并产出统一 Query IR。
+func Parse(d Dialect, sql string) (*ParsedQuery, error) {
+	p, err := NewParser(d)
+	if err != nil {
+		return nil, err
+	}
+	return p.Parse(sql)
+}
+
 // NormalizeDialect 将原始方言字符串规范化为标准 Dialect 枚举。
 func NormalizeDialect(raw string) (Dialect, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
