@@ -219,6 +219,48 @@ func (r *ontologyCatalogRepository) UpsertColumn(ctx context.Context, col *types
 	return nil
 }
 
+func (r *ontologyCatalogRepository) UpdateColumnProfile(ctx context.Context, col *types.OntologyColumn) error {
+	if !r.IsAvailable() {
+		return types.ErrOntologyUnavailable
+	}
+	if col == nil || col.TenantID == 0 || strings.TrimSpace(col.ID) == "" {
+		return errors.New("ontology column id and tenant_id are required")
+	}
+	updatedAt := col.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+
+	var sampleVal any
+	if len(col.SampleValues) > 0 {
+		sampleVal = col.SampleValues
+	}
+	var distinctVal any
+	if len(col.DistinctValues) > 0 {
+		distinctVal = col.DistinctValues
+	}
+
+	updates := map[string]any{
+		"sample_values":   sampleVal,
+		"distinct_values": distinctVal,
+		"format":          col.Format,
+		"is_unique":       col.IsUnique,
+		"distinct_ratio":  col.DistinctRatio,
+		"updated_at":      updatedAt,
+	}
+	res := r.db.WithContext(ctx).
+		Model(&types.OntologyColumn{}).
+		Where("id = ? AND tenant_id = ?", col.ID, col.TenantID).
+		Updates(updates)
+	if res.Error != nil {
+		return fmt.Errorf("update ontology column profile: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("ontology column %q not found", col.ID)
+	}
+	return nil
+}
+
 func (r *ontologyCatalogRepository) DeleteColumnsNotIn(ctx context.Context, tenantID uint64, tableID string, keepIDs []string) error {
 	if !r.IsAvailable() {
 		return types.ErrOntologyUnavailable

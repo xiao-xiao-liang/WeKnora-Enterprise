@@ -63,6 +63,9 @@ func (r *stubOntologyCatalogRepo) ListColumnsByDatabase(context.Context, uint64,
 func (r *stubOntologyCatalogRepo) UpsertColumn(context.Context, *types.OntologyColumn) error {
 	return nil
 }
+func (r *stubOntologyCatalogRepo) UpdateColumnProfile(context.Context, *types.OntologyColumn) error {
+	return nil
+}
 func (r *stubOntologyCatalogRepo) DeleteColumnsNotIn(context.Context, uint64, string, []string) error {
 	return nil
 }

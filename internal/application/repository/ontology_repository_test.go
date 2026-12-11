@@ -98,6 +98,7 @@ func TestOntologyCatalogRepository_LiteDegradation(t *testing.T) {
 			_, err = repo.ListColumnsByDatabase(ctx, 1, "db-1")
 			require.ErrorIs(t, err, types.ErrOntologyUnavailable)
 			require.ErrorIs(t, repo.UpsertColumn(ctx, &types.OntologyColumn{ID: "c-1", TenantID: 1, DatabaseID: "db-1", TableID: "t-1", Name: "id"}), types.ErrOntologyUnavailable)
+			require.ErrorIs(t, repo.UpdateColumnProfile(ctx, &types.OntologyColumn{ID: "c-1", TenantID: 1}), types.ErrOntologyUnavailable)
 			require.ErrorIs(t, repo.DeleteColumnsNotIn(ctx, 1, "t-1", nil), types.ErrOntologyUnavailable)
 
 			_, err = repo.ListForeignKeys(ctx, 1, "db-1")
@@ -253,6 +254,19 @@ func TestOntologyCatalogRepository_PostgresOperations(t *testing.T) {
 		TableID:    "tbl-1",
 		Name:       "id",
 		DataType:   "bigint",
+	}))
+
+	// UpdateColumnProfile 更新画像字段（含 nil/空值显式写回）
+	isUniq := true
+	ratio := 1.0
+	mock.ExpectExec(`UPDATE "ont_columns" SET .* WHERE id = \$7 AND tenant_id = \$8`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, repo.UpdateColumnProfile(ctx, &types.OntologyColumn{
+		ID:            "col-1",
+		TenantID:      100,
+		Format:        "YYYY-MM-DD",
+		IsUnique:      &isUniq,
+		DistinctRatio: &ratio,
 	}))
 
 	// DeleteTablesNotIn 空 keepIDs 时按 tenant_id + database_id 清理

@@ -242,6 +242,25 @@ func (r *stubIngestCatalogRepo) UpsertColumn(_ context.Context, col *types.Ontol
 	return nil
 }
 
+func (r *stubIngestCatalogRepo) UpdateColumnProfile(_ context.Context, col *types.OntologyColumn) error {
+	if !r.available {
+		return types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	existing, ok := r.columns[col.ID]
+	if !ok || existing.TenantID != col.TenantID {
+		return errors.New("column not found")
+	}
+	existing.SampleValues = col.SampleValues
+	existing.DistinctValues = col.DistinctValues
+	existing.Format = col.Format
+	existing.IsUnique = col.IsUnique
+	existing.DistinctRatio = col.DistinctRatio
+	existing.UpdatedAt = col.UpdatedAt
+	return nil
+}
+
 func (r *stubIngestCatalogRepo) DeleteColumnsNotIn(_ context.Context, tenantID uint64, tableID string, keepIDs []string) error {
 	if !r.available {
 		return types.ErrOntologyUnavailable

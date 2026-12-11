@@ -113,6 +113,7 @@ type OntologyCatalogRepository interface {
 	ListColumnsByTable(ctx context.Context, tenantID uint64, tableID string) ([]*types.OntologyColumn, error)
 	ListColumnsByDatabase(ctx context.Context, tenantID uint64, databaseID string) ([]*types.OntologyColumn, error)
 	UpsertColumn(ctx context.Context, col *types.OntologyColumn) error
+	UpdateColumnProfile(ctx context.Context, col *types.OntologyColumn) error
 	DeleteColumnsNotIn(ctx context.Context, tenantID uint64, tableID string, keepIDs []string) error
 
 	ListForeignKeys(ctx context.Context, tenantID uint64, databaseID string) ([]*types.OntologyForeignKey, error)
