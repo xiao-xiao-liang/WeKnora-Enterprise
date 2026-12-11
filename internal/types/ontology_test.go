@@ -72,6 +72,15 @@ func TestOntologyEnumValidators(t *testing.T) {
 	require.True(t, IsValidOntologyCompileMode(OntologyCompileModeFull))
 	require.False(t, IsValidOntologyCompileMode("partial"))
 
+	for _, stage := range []string{
+		OntologyCompileStageIngest,
+		OntologyCompileStagePerTable,
+		OntologyCompileStageCrossTable,
+	} {
+		require.True(t, IsValidOntologyCompileStage(stage))
+	}
+	require.False(t, IsValidOntologyCompileStage("unknown"))
+
 	for _, objType := range []string{
 		OntologyObjectTypeTerm,
 		OntologyObjectTypeColumnAttribute,

@@ -107,6 +107,18 @@ func IsValidOntologyCompileMode(mode string) bool {
 	}
 }
 
+// IsValidOntologyCompileStage 校验编译阶段枚举值是否合法。
+func IsValidOntologyCompileStage(stage string) bool {
+	switch stage {
+	case OntologyCompileStageIngest,
+		OntologyCompileStagePerTable,
+		OntologyCompileStageCrossTable:
+		return true
+	default:
+		return false
+	}
+}
+
 // IsValidOntologyObjectType 校验向量对象类型是否合法。
 func IsValidOntologyObjectType(objType string) bool {
 	switch objType {

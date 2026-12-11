@@ -86,6 +86,7 @@ func TestEveryAsynqTaskTypeHasADeclaredQueue(t *testing.T) {
 		TypeImageMultimodal, TypeKnowledgePostProcess, TypeKnowledgeAutoTag, TypeKnowledgeBaseProfile,
 		TypeManualProcess,
 		TypeDataSourceSync, TypeWikiIngest, TypeWikiFinalize, TypeTemporaryDocumentProcess,
+		TypeMemoryExtract, TypeOntologyCompile,
 	}
 	for _, taskType := range taskTypes {
 		if _, ok := QueueForTaskType(taskType); !ok {
@@ -133,5 +134,24 @@ func TestResolveWorkerPoolConcurrencyFallsBackPerPool(t *testing.T) {
 	}
 	if allocation.Shared != DefaultSharedWorkerConcurrency {
 		t.Fatalf("shared = %d, want fallback %d", allocation.Shared, DefaultSharedWorkerConcurrency)
+	}
+}
+
+func TestOntologyQueueUsesEnrichmentPoolWithoutPreemptingCore(t *testing.T) {
+	if QueueOntology != "ontology" {
+		t.Fatalf("ontology queue = %q, want %q", QueueOntology, "ontology")
+	}
+	queue, ok := QueueForTaskType(TypeOntologyCompile)
+	if !ok || queue != QueueOntology {
+		t.Fatalf("ontology compile task must use %q, got %q (ok=%v)", QueueOntology, queue, ok)
+	}
+	if QueueWeightsForPool(WorkerPoolEnrichment)[QueueOntology] <= 0 {
+		t.Fatalf("ontology queue must be consumed by the enrichment pool")
+	}
+	if QueueWeightsForPool(WorkerPoolCore)[QueueOntology] != 0 {
+		t.Fatalf("ontology queue must not consume core worker pool capacity")
+	}
+	if QueueWeightsForSharedPool()[QueueOntology] != 0 {
+		t.Fatalf("ontology queue must not preempt shared burst capacity")
 	}
 }

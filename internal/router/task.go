@@ -46,10 +46,11 @@ type AsynqTaskParams struct {
 	KnowledgeAutoTag     interfaces.TaskHandler `name:"knowledgeAutoTag"`
 	KnowledgeBaseProfile interfaces.TaskHandler `name:"knowledgeBaseProfile"`
 	WikiIngest           interfaces.TaskHandler `name:"wikiIngest"`
-	TemporaryDocument    interfaces.TemporaryDocumentService
-	MemoryService        interfaces.MemoryService
-	DeadLetterRepo       interfaces.TaskDeadLetterRepository
-	SpanTracker          service.SpanTracker
+	TemporaryDocument      interfaces.TemporaryDocumentService
+	MemoryService          interfaces.MemoryService
+	OntologyCompileService interfaces.OntologyCompileService `optional:"true"`
+	DeadLetterRepo         interfaces.TaskDeadLetterRepository
+	SpanTracker            service.SpanTracker
 }
 
 // defaultRedisOpTimeout is the previous hard-coded read timeout. The 100ms
@@ -319,6 +320,11 @@ func RunAsynqServer(params AsynqTaskParams) *asynq.ServeMux {
 
 	// Register long-term memory distillation handler
 	mux.HandleFunc(types.TypeMemoryExtract, params.MemoryService.Handle)
+
+	// Register offline semantic ontology compilation handler
+	if params.OntologyCompileService != nil {
+		mux.HandleFunc(types.TypeOntologyCompile, params.OntologyCompileService.Handle)
+	}
 
 	// Run the same mux on every pool. Shared and dedicated servers intentionally
 	// overlap, but Redis dequeue is atomic, so each task still executes once.

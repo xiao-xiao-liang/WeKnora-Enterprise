@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/application/repository"
+	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/handler"
 	"github.com/Tencent/WeKnora/internal/middleware"
@@ -14,7 +16,10 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/gin-gonic/gin"
+	"github.com/hibiken/asynq"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 )
 
 type routerStubOntologyService struct{}
@@ -133,4 +138,125 @@ func TestRegisterOntologyRoutes_APIKeyAndRBAC(t *testing.T) {
 	w := httptest.NewRecorder()
 	engine.ServeHTTP(w, req)
 	require.Equal(t, http.StatusCreated, w.Code)
+}
+
+type noopRouterTaskHandler struct{}
+
+func (noopRouterTaskHandler) Handle(context.Context, *asynq.Task) error { return nil }
+
+type noopRouterMemoryService struct{ interfaces.MemoryService }
+
+func (noopRouterMemoryService) Handle(context.Context, *asynq.Task) error { return nil }
+
+type noopRouterKnowledgeService struct{ interfaces.KnowledgeService }
+
+func (noopRouterKnowledgeService) GetRepository() interfaces.KnowledgeRepository { return nil }
+func (noopRouterKnowledgeService) ProcessDocument(context.Context, *asynq.Task) error {
+	return nil
+}
+func (noopRouterKnowledgeService) ProcessManualUpdate(context.Context, *asynq.Task) error {
+	return nil
+}
+func (noopRouterKnowledgeService) ProcessFAQImport(context.Context, *asynq.Task) error {
+	return nil
+}
+func (noopRouterKnowledgeService) ProcessQuestionGeneration(context.Context, *asynq.Task) error {
+	return nil
+}
+func (noopRouterKnowledgeService) ProcessSummaryGeneration(context.Context, *asynq.Task) error {
+	return nil
+}
+func (noopRouterKnowledgeService) ProcessKBClone(context.Context, *asynq.Task) error {
+	return nil
+}
+func (noopRouterKnowledgeService) ProcessKnowledgeMove(context.Context, *asynq.Task) error {
+	return nil
+}
+func (noopRouterKnowledgeService) ProcessKnowledgeListDelete(context.Context, *asynq.Task) error {
+	return nil
+}
+func (noopRouterKnowledgeService) ProcessKnowledgeListReparse(context.Context, *asynq.Task) error {
+	return nil
+}
+
+type noopRouterKBService struct{ interfaces.KnowledgeBaseService }
+
+func (noopRouterKBService) ProcessKBDelete(context.Context, *asynq.Task) error { return nil }
+
+type noopRouterTagService struct{ interfaces.KnowledgeTagService }
+
+func (noopRouterTagService) ProcessIndexDelete(context.Context, *asynq.Task) error { return nil }
+
+type noopRouterDataSourceService struct{ interfaces.DataSourceService }
+
+func (noopRouterDataSourceService) ProcessSync(context.Context, *asynq.Task) error { return nil }
+
+type noopRouterTempDocService struct{ interfaces.TemporaryDocumentService }
+
+func (noopRouterTempDocService) Process(context.Context, *asynq.Task) error { return nil }
+
+func TestRegisterSyncHandlers_OntologyLiteModeSafe(t *testing.T) {
+	sqliteDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := sqliteDB.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	exec := NewSyncTaskExecutor()
+	liteCompileSvc := service.NewOntologyCompileService(
+		repository.NewOntologyDatabaseRepository(sqliteDB),
+		repository.NewOntologyCatalogRepository(sqliteDB),
+		exec,
+	)
+
+	// Nil OntologyCompileService and Lite-mode OntologyCompileService must both register without panicking.
+	for _, compileSvc := range []interfaces.OntologyCompileService{nil, liteCompileSvc} {
+		syncExec := NewSyncTaskExecutor()
+		RegisterSyncHandlers(SyncTaskParams{
+			Executor:               syncExec,
+			KnowledgeService:       noopRouterKnowledgeService{},
+			KnowledgeBaseService:   noopRouterKBService{},
+			TagService:             noopRouterTagService{},
+			DataSourceService:      noopRouterDataSourceService{},
+			ChunkExtractor:         noopRouterTaskHandler{},
+			DataTableSummary:       noopRouterTaskHandler{},
+			ImageMultimodal:        noopRouterTaskHandler{},
+			KnowledgePostProcess:   noopRouterTaskHandler{},
+			KnowledgeAutoTag:       noopRouterTaskHandler{},
+			KnowledgeBaseProfile:   noopRouterTaskHandler{},
+			WikiIngest:             noopRouterTaskHandler{},
+			TemporaryDocument:      noopRouterTempDocService{},
+			MemoryService:          noopRouterMemoryService{},
+			OntologyCompileService: compileSvc,
+		})
+	}
+
+	// Enqueueing an ontology compile task in Lite mode completes cleanly via SkipRetry without crashing.
+	done := make(chan error, 1)
+	exec.SetFinalFailureHook(func(_ context.Context, _ *asynq.Task, taskErr error) {
+		done <- taskErr
+	})
+	RegisterSyncHandlers(SyncTaskParams{
+		Executor:               exec,
+		KnowledgeService:       noopRouterKnowledgeService{},
+		KnowledgeBaseService:   noopRouterKBService{},
+		TagService:             noopRouterTagService{},
+		DataSourceService:      noopRouterDataSourceService{},
+		ChunkExtractor:         noopRouterTaskHandler{},
+		DataTableSummary:       noopRouterTaskHandler{},
+		ImageMultimodal:        noopRouterTaskHandler{},
+		KnowledgePostProcess:   noopRouterTaskHandler{},
+		KnowledgeAutoTag:       noopRouterTaskHandler{},
+		KnowledgeBaseProfile:   noopRouterTaskHandler{},
+		WikiIngest:             noopRouterTaskHandler{},
+		TemporaryDocument:      noopRouterTempDocService{},
+		MemoryService:          noopRouterMemoryService{},
+		OntologyCompileService: liteCompileSvc,
+	})
+	_, err = exec.Enqueue(
+		asynq.NewTask(types.TypeOntologyCompile, []byte(`{"tenant_id":1,"database_id":"db-1","run_id":"run-1"}`)),
+		asynq.Queue(types.QueueOntology),
+	)
+	require.NoError(t, err)
+	require.ErrorIs(t, <-done, types.ErrOntologyUnavailable)
 }

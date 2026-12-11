@@ -286,6 +286,188 @@ func (r *ontologyCatalogRepository) DeleteStaleForeignKeys(ctx context.Context, 
 	return nil
 }
 
+func (r *ontologyCatalogRepository) TryStartCompilationRun(ctx context.Context, run *types.OntologyCompilationRun) error {
+	if !r.IsAvailable() {
+		return types.ErrOntologyUnavailable
+	}
+	if run == nil || run.TenantID == 0 || strings.TrimSpace(run.ID) == "" || strings.TrimSpace(run.DatabaseID) == "" {
+		return errors.New("ontology compilation run id, tenant_id and database_id are required")
+	}
+	if run.Status != types.OntologyCompileStatusPending {
+		return fmt.Errorf("initial ontology compile status must be pending, got %q", run.Status)
+	}
+	if !types.IsValidOntologyCompileMode(run.Mode) {
+		return fmt.Errorf("invalid ontology compile mode: %q", run.Mode)
+	}
+	if run.Stats == nil {
+		run.Stats = types.JSONMap{}
+	}
+
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var dbRow struct {
+			ID            string `gorm:"column:id"`
+			CompileStatus string `gorm:"column:compile_status"`
+		}
+		err := tx.Table(types.OntologyDatabase{}.TableName()).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "compile_status").
+			Where("id = ? AND tenant_id = ?", run.DatabaseID, run.TenantID).
+			First(&dbRow).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return types.ErrOntologyDatabaseNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("lock ontology database for compile: %w", err)
+		}
+		if dbRow.CompileStatus == types.OntologyCompileStatusPending ||
+			dbRow.CompileStatus == types.OntologyCompileStatusRunning {
+			return types.ErrOntologyCompileInProgress
+		}
+
+		var activeCount int64
+		if err := tx.Model(&types.OntologyCompilationRun{}).
+			Where("tenant_id = ? AND database_id = ? AND status IN ?", run.TenantID, run.DatabaseID, []string{
+				types.OntologyCompileStatusPending,
+				types.OntologyCompileStatusRunning,
+			}).
+			Count(&activeCount).Error; err != nil {
+			return fmt.Errorf("check active ontology compilation runs: %w", err)
+		}
+		if activeCount > 0 {
+			return types.ErrOntologyCompileInProgress
+		}
+
+		if err := tx.Create(run).Error; err != nil {
+			if isOntologyUniqueViolation(err) {
+				return types.ErrOntologyCompileInProgress
+			}
+			return fmt.Errorf("create ontology compilation run: %w", err)
+		}
+
+		now := time.Now().UTC()
+		res := tx.Model(&types.OntologyDatabase{}).
+			Where("id = ? AND tenant_id = ?", run.DatabaseID, run.TenantID).
+			Updates(map[string]any{
+				"compile_status": types.OntologyCompileStatusPending,
+				"updated_at":     now,
+			})
+		if res.Error != nil {
+			return fmt.Errorf("update ontology database compile status to pending: %w", res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return types.ErrOntologyDatabaseNotFound
+		}
+		return nil
+	})
+}
+
+func (r *ontologyCatalogRepository) CreateCompilationRun(ctx context.Context, run *types.OntologyCompilationRun) error {
+	if !r.IsAvailable() {
+		return types.ErrOntologyUnavailable
+	}
+	if run == nil || run.TenantID == 0 || strings.TrimSpace(run.ID) == "" || strings.TrimSpace(run.DatabaseID) == "" {
+		return errors.New("ontology compilation run id, tenant_id and database_id are required")
+	}
+	if !types.IsValidOntologyCompileStatus(run.Status) {
+		return fmt.Errorf("invalid ontology compile status: %q", run.Status)
+	}
+	if !types.IsValidOntologyCompileMode(run.Mode) {
+		return fmt.Errorf("invalid ontology compile mode: %q", run.Mode)
+	}
+	if run.Stats == nil {
+		run.Stats = types.JSONMap{}
+	}
+	if err := r.db.WithContext(ctx).Create(run).Error; err != nil {
+		return fmt.Errorf("create ontology compilation run: %w", err)
+	}
+	return nil
+}
+
+func (r *ontologyCatalogRepository) GetCompilationRunByID(ctx context.Context, tenantID uint64, runID string) (*types.OntologyCompilationRun, error) {
+	if !r.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	if tenantID == 0 || strings.TrimSpace(runID) == "" {
+		return nil, nil
+	}
+	var run types.OntologyCompilationRun
+	err := r.db.WithContext(ctx).
+		Where("id = ? AND tenant_id = ?", runID, tenantID).
+		First(&run).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get ontology compilation run by id: %w", err)
+	}
+	return &run, nil
+}
+
+func (r *ontologyCatalogRepository) GetActiveCompilationRun(ctx context.Context, tenantID uint64, databaseID string) (*types.OntologyCompilationRun, error) {
+	if !r.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	if tenantID == 0 || strings.TrimSpace(databaseID) == "" {
+		return nil, nil
+	}
+	var run types.OntologyCompilationRun
+	err := r.db.WithContext(ctx).
+		Where("tenant_id = ? AND database_id = ? AND status IN ?", tenantID, databaseID, []string{
+			types.OntologyCompileStatusPending,
+			types.OntologyCompileStatusRunning,
+		}).
+		Order("created_at DESC").
+		First(&run).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get active ontology compilation run: %w", err)
+	}
+	return &run, nil
+}
+
+func (r *ontologyCatalogRepository) UpdateCompilationRun(ctx context.Context, run *types.OntologyCompilationRun) error {
+	if !r.IsAvailable() {
+		return types.ErrOntologyUnavailable
+	}
+	if run == nil || run.TenantID == 0 || strings.TrimSpace(run.ID) == "" {
+		return errors.New("ontology compilation run id and tenant_id are required")
+	}
+	if !types.IsValidOntologyCompileStatus(run.Status) {
+		return fmt.Errorf("invalid ontology compile status: %q", run.Status)
+	}
+	stats := run.Stats
+	if stats == nil {
+		stats = types.JSONMap{}
+	}
+	updatedAt := run.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+	updates := map[string]any{
+		"status":        run.Status,
+		"stage":         run.Stage,
+		"progress":      run.Progress,
+		"error_message": run.ErrorMessage,
+		"stats":         stats,
+		"started_at":    run.StartedAt,
+		"finished_at":   run.FinishedAt,
+		"updated_at":    updatedAt,
+	}
+	res := r.db.WithContext(ctx).
+		Model(&types.OntologyCompilationRun{}).
+		Where("id = ? AND tenant_id = ?", run.ID, run.TenantID).
+		Updates(updates)
+	if res.Error != nil {
+		return fmt.Errorf("update ontology compilation run: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("ontology compilation run %q not found", run.ID)
+	}
+	return nil
+}
+
 func (r *ontologyCatalogRepository) GetLatestCompilationRun(ctx context.Context, tenantID uint64, databaseID string) (*types.OntologyCompilationRun, error) {
 	if !r.IsAvailable() {
 		return nil, types.ErrOntologyUnavailable

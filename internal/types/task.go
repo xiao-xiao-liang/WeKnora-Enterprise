@@ -46,6 +46,10 @@ const (
 	// the enrichment pool because it is a background LLM call whose latency
 	// nobody is waiting on.
 	QueueMemory = "memory"
+	// QueueOntology carries offline semantic ontology compilation tasks. It sits
+	// in the enrichment pool with SharedWeight 0 so long-running compilation never
+	// preempts QueueDefault or QueueChatAttachment.
+	QueueOntology = "ontology"
 )
 
 // QueueDefinition is the single source of truth for queue topology. Worker
@@ -79,6 +83,7 @@ var queueDefinitions = []QueueDefinition{
 	{Name: QueueGraph, Pool: WorkerPoolEnrichment, Weight: 1, SharedWeight: 1, TaskTypes: []string{TypeChunkExtract}},
 	{Name: QueueQuestion, Pool: WorkerPoolEnrichment, Weight: 1, SharedWeight: 1, TaskTypes: []string{TypeQuestionGeneration}},
 	{Name: QueueMemory, Pool: WorkerPoolEnrichment, Weight: 1, SharedWeight: 1, TaskTypes: []string{TypeMemoryExtract}},
+	{Name: QueueOntology, Pool: WorkerPoolEnrichment, Weight: 1, TaskTypes: []string{TypeOntologyCompile}},
 	{Name: QueueSync, Pool: WorkerPoolMaintenance, Weight: 2, TaskTypes: []string{TypeDataSourceSync}},
 	{Name: QueueMaintenance, Pool: WorkerPoolMaintenance, Weight: 1, TaskTypes: []string{
 		TypeFAQImport, TypeKBClone, TypeIndexDelete, TypeKBDelete,
@@ -255,6 +260,8 @@ const (
 	TypeTemporaryDocumentProcess = "temporary_document:process" // 会话临时文档解析任务
 	// TypeMemoryExtract 长期记忆抽取任务（会话轮次防抖后异步执行）
 	TypeMemoryExtract = "memory:extract"
+	// TypeOntologyCompile 离线语义本体编译任务
+	TypeOntologyCompile = "ontology:compile"
 )
 
 // MemoryExtractPayload carries everything the background distillation task
@@ -591,6 +598,16 @@ type KnowledgeBaseProfilePayload struct {
 	KnowledgeBaseID string `json:"knowledge_base_id"`
 	Language        string `json:"language,omitempty"`
 	Force           bool   `json:"force,omitempty"`
+}
+
+// OntologyCompilePayload carries the identifiers needed to run an asynchronous
+// offline ontology compilation job.
+type OntologyCompilePayload struct {
+	TracingContext
+	TenantID   uint64 `json:"tenant_id"`
+	DatabaseID string `json:"database_id"`
+	RunID      string `json:"run_id"`
+	Mode       string `json:"mode"`
 }
 
 // KBCloneTaskStatus represents the status of a knowledge base clone task

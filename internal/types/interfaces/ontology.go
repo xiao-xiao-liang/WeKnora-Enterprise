@@ -6,6 +6,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/ontology/connector"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/hibiken/asynq"
 )
 
 // OntologyDatabaseCreateInput 描述创建外部业务数据库连接时的输入参数。
@@ -118,6 +119,11 @@ type OntologyCatalogRepository interface {
 	UpsertForeignKey(ctx context.Context, fk *types.OntologyForeignKey) error
 	DeleteStaleForeignKeys(ctx context.Context, tenantID uint64, databaseID string, keepBefore time.Time) error
 
+	TryStartCompilationRun(ctx context.Context, run *types.OntologyCompilationRun) error
+	CreateCompilationRun(ctx context.Context, run *types.OntologyCompilationRun) error
+	GetCompilationRunByID(ctx context.Context, tenantID uint64, runID string) (*types.OntologyCompilationRun, error)
+	GetActiveCompilationRun(ctx context.Context, tenantID uint64, databaseID string) (*types.OntologyCompilationRun, error)
+	UpdateCompilationRun(ctx context.Context, run *types.OntologyCompilationRun) error
 	GetLatestCompilationRun(ctx context.Context, tenantID uint64, databaseID string) (*types.OntologyCompilationRun, error)
 	ListCompilationRuns(ctx context.Context, tenantID uint64, databaseID string, limit int) ([]*types.OntologyCompilationRun, error)
 }
@@ -134,4 +140,38 @@ type OntologyDatabaseService interface {
 	TestSavedConnection(ctx context.Context, tenantID uint64, id string) (*OntologyConnectionTestResult, error)
 	ListRemoteSchemas(ctx context.Context, tenantID uint64, id string) ([]string, error)
 	OpenConnector(ctx context.Context, tenantID uint64, id string) (connector.Connector, error)
+}
+
+// OntologyCompileStatusDTO 描述数据源当前的编译状态与近期编译运行记录。
+type OntologyCompileStatusDTO struct {
+	DatabaseID     string                          `json:"database_id"`
+	CompileStatus  string                          `json:"compile_status"`
+	LastCompiledAt *time.Time                      `json:"last_compiled_at,omitempty"`
+	LatestRun      *types.OntologyCompilationRun   `json:"latest_run,omitempty"`
+	RecentRuns     []*types.OntologyCompilationRun `json:"recent_runs"`
+}
+
+// OntologyCompileProgressReporter 用于编译管线在各阶段推进时上报阶段进度与统计摘要。
+type OntologyCompileProgressReporter interface {
+	UpdateStage(ctx context.Context, stage string, progress int, stats types.JSONMap) error
+}
+
+// OntologyCompileRequest 封装一次离线语义本体编译任务所需的上下文参数。
+type OntologyCompileRequest struct {
+	TenantID uint64
+	Database *types.OntologyDatabase
+	Run      *types.OntologyCompilationRun
+	Mode     string
+}
+
+// OntologyCompilePipeline 定义离线语义本体编译的实际执行管线函数签名。
+type OntologyCompilePipeline func(ctx context.Context, req OntologyCompileRequest, reporter OntologyCompileProgressReporter) (types.JSONMap, error)
+
+// OntologyCompileService 定义离线语义本体编译任务调度、防重入状态机与执行入口接口。
+type OntologyCompileService interface {
+	IsAvailable() bool
+	TriggerCompile(ctx context.Context, tenantID uint64, databaseID, mode string) (*types.OntologyCompilationRun, error)
+	GetCompileStatus(ctx context.Context, tenantID uint64, databaseID string) (*OntologyCompileStatusDTO, error)
+	Handle(ctx context.Context, t *asynq.Task) error
+	SetPipeline(pipeline OntologyCompilePipeline)
 }

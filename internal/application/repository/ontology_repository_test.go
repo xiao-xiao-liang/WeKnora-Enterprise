@@ -105,6 +105,29 @@ func TestOntologyCatalogRepository_LiteDegradation(t *testing.T) {
 			require.ErrorIs(t, repo.UpsertForeignKey(ctx, &types.OntologyForeignKey{TenantID: 1, DatabaseID: "db-1", SourceColumnID: "c-1", TargetColumnID: "c-2"}), types.ErrOntologyUnavailable)
 			require.ErrorIs(t, repo.DeleteStaleForeignKeys(ctx, 1, "db-1", time.Now()), types.ErrOntologyUnavailable)
 
+			require.ErrorIs(t, repo.TryStartCompilationRun(ctx, &types.OntologyCompilationRun{
+				ID:         "run-1",
+				TenantID:   1,
+				DatabaseID: "db-1",
+				Mode:       types.OntologyCompileModeIncremental,
+				Status:     types.OntologyCompileStatusPending,
+			}), types.ErrOntologyUnavailable)
+			require.ErrorIs(t, repo.CreateCompilationRun(ctx, &types.OntologyCompilationRun{
+				ID:         "run-1",
+				TenantID:   1,
+				DatabaseID: "db-1",
+				Mode:       types.OntologyCompileModeIncremental,
+				Status:     types.OntologyCompileStatusPending,
+			}), types.ErrOntologyUnavailable)
+			_, err = repo.GetCompilationRunByID(ctx, 1, "run-1")
+			require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+			_, err = repo.GetActiveCompilationRun(ctx, 1, "db-1")
+			require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+			require.ErrorIs(t, repo.UpdateCompilationRun(ctx, &types.OntologyCompilationRun{
+				ID:       "run-1",
+				TenantID: 1,
+				Status:   types.OntologyCompileStatusRunning,
+			}), types.ErrOntologyUnavailable)
 			_, err = repo.GetLatestCompilationRun(ctx, 1, "db-1")
 			require.ErrorIs(t, err, types.ErrOntologyUnavailable)
 			_, err = repo.ListCompilationRuns(ctx, 1, "db-1", 10)
@@ -252,5 +275,137 @@ func TestOntologyCatalogRepository_PostgresOperations(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, run)
 
+	// CreateCompilationRun, GetCompilationRunByID, GetActiveCompilationRun, UpdateCompilationRun
+	now := time.Now().UTC()
+	newRun := &types.OntologyCompilationRun{
+		ID:         "run-1",
+		TenantID:   100,
+		DatabaseID: "db-1",
+		Mode:       types.OntologyCompileModeIncremental,
+		Status:     types.OntologyCompileStatusPending,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	mock.ExpectQuery(`INSERT INTO "ont_compilation_runs"`).
+		WillReturnRows(sqlmock.NewRows([]string{"mode", "status", "stage", "progress", "error_message", "stats"}).
+			AddRow("incremental", "pending", "", 0, "", `{}`))
+	require.NoError(t, repo.CreateCompilationRun(ctx, newRun))
+
+	mock.ExpectQuery(`SELECT \* FROM "ont_compilation_runs" WHERE id = \$1 AND tenant_id = \$2`).
+		WithArgs("run-1", uint64(100), 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "mode", "status"}).
+			AddRow("run-1", uint64(100), "db-1", "incremental", "pending"))
+	gotRun, err := repo.GetCompilationRunByID(ctx, 100, "run-1")
+	require.NoError(t, err)
+	require.NotNil(t, gotRun)
+	require.Equal(t, "run-1", gotRun.ID)
+
+	mock.ExpectQuery(`SELECT \* FROM "ont_compilation_runs" WHERE tenant_id = \$1 AND database_id = \$2 AND status IN \(\$3,\$4\) ORDER BY created_at DESC`).
+		WithArgs(uint64(100), "db-1", types.OntologyCompileStatusPending, types.OntologyCompileStatusRunning, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "status"}).
+			AddRow("run-1", uint64(100), "db-1", "pending"))
+	activeRun, err := repo.GetActiveCompilationRun(ctx, 100, "db-1")
+	require.NoError(t, err)
+	require.NotNil(t, activeRun)
+	require.Equal(t, "run-1", activeRun.ID)
+
+	newRun.Status = types.OntologyCompileStatusRunning
+	newRun.Stage = types.OntologyCompileStageIngest
+	newRun.Progress = 0
+	mock.ExpectExec(`UPDATE "ont_compilation_runs" SET .* WHERE id = \$9 AND tenant_id = \$10`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, repo.UpdateCompilationRun(ctx, newRun))
+
+	mock.ExpectExec(`UPDATE "ont_compilation_runs" SET .* WHERE id = \$9 AND tenant_id = \$10`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	require.Error(t, repo.UpdateCompilationRun(ctx, newRun))
+
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestOntologyCatalogRepository_TryStartCompilationRun_AtomicLocking(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	makeRun := func(id string) *types.OntologyCompilationRun {
+		return &types.OntologyCompilationRun{
+			ID:         id,
+			TenantID:   100,
+			DatabaseID: "db-1",
+			Mode:       types.OntologyCompileModeIncremental,
+			Status:     types.OntologyCompileStatusPending,
+			CreatedAt:  now,
+			UpdatedAt:  now,
+		}
+	}
+
+	t.Run("locks database row FOR UPDATE, inserts run, and updates database status to pending", func(t *testing.T) {
+		db, mock := newOntologyPostgresMockDB(t)
+		repo := NewOntologyCatalogRepository(db)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT "id","compile_status" FROM "ont_databases" WHERE id = \$1 AND tenant_id = \$2 ORDER BY "ont_databases"\."id" LIMIT \$3 FOR UPDATE`).
+			WithArgs("db-1", uint64(100), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "compile_status"}).AddRow("db-1", "idle"))
+		mock.ExpectQuery(`SELECT count\(\*\) FROM "ont_compilation_runs" WHERE tenant_id = \$1 AND database_id = \$2 AND status IN \(\$3,\$4\)`).
+			WithArgs(uint64(100), "db-1", types.OntologyCompileStatusPending, types.OntologyCompileStatusRunning).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
+		mock.ExpectQuery(`INSERT INTO "ont_compilation_runs"`).
+			WillReturnRows(sqlmock.NewRows([]string{"mode", "status", "stage", "progress", "error_message", "stats"}).
+				AddRow("incremental", "pending", "", 0, "", `{}`))
+		mock.ExpectExec(`UPDATE "ont_databases" SET .* WHERE id = \$3 AND tenant_id = \$4`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		require.NoError(t, repo.TryStartCompilationRun(ctx, makeRun("run-1")))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("rejects and rolls back without INSERT when database status is already active", func(t *testing.T) {
+		db, mock := newOntologyPostgresMockDB(t)
+		repo := NewOntologyCatalogRepository(db)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT "id","compile_status" FROM "ont_databases" WHERE id = \$1 AND tenant_id = \$2 ORDER BY "ont_databases"\."id" LIMIT \$3 FOR UPDATE`).
+			WithArgs("db-1", uint64(100), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "compile_status"}).AddRow("db-1", "running"))
+		mock.ExpectRollback()
+
+		err := repo.TryStartCompilationRun(ctx, makeRun("run-2"))
+		require.ErrorIs(t, err, types.ErrOntologyCompileInProgress)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("rejects and rolls back without INSERT when active compilation run exists", func(t *testing.T) {
+		db, mock := newOntologyPostgresMockDB(t)
+		repo := NewOntologyCatalogRepository(db)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT "id","compile_status" FROM "ont_databases" WHERE id = \$1 AND tenant_id = \$2 ORDER BY "ont_databases"\."id" LIMIT \$3 FOR UPDATE`).
+			WithArgs("db-1", uint64(100), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "compile_status"}).AddRow("db-1", "idle"))
+		mock.ExpectQuery(`SELECT count\(\*\) FROM "ont_compilation_runs" WHERE tenant_id = \$1 AND database_id = \$2 AND status IN \(\$3,\$4\)`).
+			WithArgs(uint64(100), "db-1", types.OntologyCompileStatusPending, types.OntologyCompileStatusRunning).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(1)))
+		mock.ExpectRollback()
+
+		err := repo.TryStartCompilationRun(ctx, makeRun("run-3"))
+		require.ErrorIs(t, err, types.ErrOntologyCompileInProgress)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("returns not found and rolls back when database is missing or belongs to another tenant", func(t *testing.T) {
+		db, mock := newOntologyPostgresMockDB(t)
+		repo := NewOntologyCatalogRepository(db)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT "id","compile_status" FROM "ont_databases" WHERE id = \$1 AND tenant_id = \$2 ORDER BY "ont_databases"\."id" LIMIT \$3 FOR UPDATE`).
+			WithArgs("db-1", uint64(100), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "compile_status"}))
+		mock.ExpectRollback()
+
+		err := repo.TryStartCompilationRun(ctx, makeRun("run-4"))
+		require.ErrorIs(t, err, types.ErrOntologyDatabaseNotFound)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }
