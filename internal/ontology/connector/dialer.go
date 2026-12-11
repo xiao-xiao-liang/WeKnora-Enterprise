@@ -145,53 +145,62 @@ func IsOntologyDBAllowlisted(host string) bool {
 }
 
 // SafeDBDialContext 为外部业务数据库连接提供带 SSRF 防护与 DNS 固定（Pinning）的 TCP 拨号器。
-// 命中 SSRF_WHITELIST 或 WEKNORA_ONTOLOGY_DB_ALLOWLIST 的主机可按管理员授权放行。
+// 命中 SSRF_WHITELIST 或 WEKNORA_ONTOLOGY_DB_ALLOWLIST 的主机仅放行私有地址/主机名限制，
+// 仍强制执行非数据库高危端口拦截与 DNS IP 固定（Pinning）。
 func SafeDBDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, fmt.Errorf("invalid database address %s: %w", addr, err)
 	}
-	timeout := utils.OutboundDialTimeout()
-	al := parseOntologyDBAllowlist(os.Getenv(EnvOntologyDBAllowlist))
-
-	if utils.IsSSRFWhitelisted(host) || al.matchesHost(host) {
-		return dbDialRaw(ctx, network, addr, timeout)
-	}
-	if err := utils.CheckDialWhitelistOnly(host); err != nil {
-		return nil, fmt.Errorf("database connection blocked: %w", err)
-	}
 	if restrictedNonDBPorts[port] {
 		return nil, fmt.Errorf("database connection blocked: port %s is restricted", port)
 	}
 
-	hostLower := strings.ToLower(strings.TrimSpace(host))
-	if restrictedDBHostnames[hostLower] {
-		return nil, fmt.Errorf("database connection blocked: hostname %s is restricted", host)
-	}
-	for _, suffix := range restrictedDBHostSuffixes {
-		if strings.HasSuffix(hostLower, suffix) {
-			return nil, fmt.Errorf("database connection blocked: hostname suffix %s is restricted", suffix)
+	timeout := utils.OutboundDialTimeout()
+	al := parseOntologyDBAllowlist(os.Getenv(EnvOntologyDBAllowlist))
+	hostAllowed := utils.IsSSRFWhitelisted(host) || al.matchesHost(host)
+
+	if !hostAllowed {
+		if err := utils.CheckDialWhitelistOnly(host); err != nil {
+			return nil, fmt.Errorf("database connection blocked: %w", err)
+		}
+
+		hostLower := strings.ToLower(strings.TrimSpace(host))
+		if restrictedDBHostnames[hostLower] {
+			return nil, fmt.Errorf("database connection blocked: hostname %s is restricted", host)
+		}
+		for _, suffix := range restrictedDBHostSuffixes {
+			if strings.HasSuffix(hostLower, suffix) {
+				return nil, fmt.Errorf("database connection blocked: hostname suffix %s is restricted", suffix)
+			}
 		}
 	}
 
-	ips, err := dbLookupIPAddr(ctx, host)
-	if err != nil {
-		return nil, fmt.Errorf("DNS resolution failed for %s: %w", host, err)
-	}
-	if len(ips) == 0 {
-		return nil, fmt.Errorf("DNS resolution returned no addresses for %s", host)
+	var ips []net.IPAddr
+	if ip := net.ParseIP(host); ip != nil {
+		ips = []net.IPAddr{{IP: ip}}
+	} else {
+		ips, err = dbLookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, fmt.Errorf("DNS resolution failed for %s: %w", host, err)
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("DNS resolution returned no addresses for %s", host)
+		}
 	}
 
-	for _, ipAddr := range ips {
-		if utils.IsPublicIP(ipAddr.IP) || al.matchesIP(ipAddr.IP) {
-			continue
+	if !hostAllowed {
+		for _, ipAddr := range ips {
+			if utils.IsPublicIP(ipAddr.IP) || al.matchesIP(ipAddr.IP) || utils.IsSSRFWhitelisted(ipAddr.IP.String()) {
+				continue
+			}
+			return nil, fmt.Errorf("database connection blocked: %s resolves to restricted IP %s", host, ipAddr.IP.String())
 		}
-		return nil, fmt.Errorf("database connection blocked: %s resolves to restricted IP %s", host, ipAddr.IP.String())
 	}
 
 	var lastErr error
 	for _, ipAddr := range ips {
-		pinnedAddr := net.JoinHostPort(ipAddr.IP.String(), port)
+		pinnedAddr := net.JoinHostPort(ipAddr.String(), port)
 		conn, dialErr := dbDialRaw(ctx, network, pinnedAddr, timeout)
 		if dialErr == nil {
 			return conn, nil

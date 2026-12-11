@@ -91,10 +91,13 @@ func TestSafeDBDialContext(t *testing.T) {
 	}
 
 	dnsMap := map[string][]net.IPAddr{
-		"public-pg.example.com": {{IP: net.ParseIP("93.184.216.34")}},
-		"private.example.com":   {{IP: net.ParseIP("10.0.0.5")}},
-		"meta.example.com":      {{IP: net.ParseIP("169.254.169.254")}},
-		"loopback.example.com":  {{IP: net.ParseIP("127.0.0.1")}},
+		"public-pg.example.com":      {{IP: net.ParseIP("93.184.216.34")}},
+		"private.example.com":        {{IP: net.ParseIP("10.0.0.5")}},
+		"meta.example.com":           {{IP: net.ParseIP("169.254.169.254")}},
+		"loopback.example.com":       {{IP: net.ParseIP("127.0.0.1")}},
+		"db.internal":                {{IP: net.ParseIP("10.0.0.20")}},
+		"orders.corp.local":          {{IP: net.ParseIP("10.0.0.21")}},
+		"whitelisted-db.example.com": {{IP: net.ParseIP("10.0.0.30")}},
 	}
 	dbLookupIPAddr = func(_ context.Context, host string) ([]net.IPAddr, error) {
 		if ip := net.ParseIP(host); ip != nil {
@@ -136,8 +139,9 @@ func TestSafeDBDialContext(t *testing.T) {
 		}
 	})
 
-	t.Run("allows private hosts via WEKNORA_ONTOLOGY_DB_ALLOWLIST host, wildcard, and CIDR", func(t *testing.T) {
+	t.Run("allows private hosts via WEKNORA_ONTOLOGY_DB_ALLOWLIST host, wildcard, and CIDR with IP pinning", func(t *testing.T) {
 		_ = os.Setenv(EnvOntologyDBAllowlist, "db.internal,*.corp.local,10.0.0.0/8")
+		dialedAddrs = nil
 
 		for _, target := range []string{
 			"db.internal:5432",
@@ -149,16 +153,63 @@ func TestSafeDBDialContext(t *testing.T) {
 			require.NoError(t, err, "expected %s to be allowlisted", target)
 			_ = conn.Close()
 		}
+		require.Equal(t, []string{
+			"10.0.0.20:5432",
+			"10.0.0.21:3306",
+			"10.0.0.5:5432",
+			"10.0.0.5:5432",
+		}, dialedAddrs)
 	})
 
-	t.Run("allows private hosts via SSRF_WHITELIST", func(t *testing.T) {
+	t.Run("blocks restricted non-DB ports even when matched by WEKNORA_ONTOLOGY_DB_ALLOWLIST", func(t *testing.T) {
+		_ = os.Setenv(EnvOntologyDBAllowlist, "db.internal,*.corp.local,10.0.0.0/8")
+		dialedAddrs = nil
+
+		for _, target := range []string{
+			"db.internal:22",
+			"orders.corp.local:6379",
+			"10.0.0.5:2379",
+		} {
+			_, err := SafeDBDialContext(context.Background(), "tcp", target)
+			require.Error(t, err, "expected restricted port on %s to be blocked", target)
+		}
+		require.Empty(t, dialedAddrs)
+	})
+
+	t.Run("allows private hosts via SSRF_WHITELIST with IP pinning and blocks restricted ports", func(t *testing.T) {
 		_ = os.Unsetenv(EnvOntologyDBAllowlist)
-		_ = os.Setenv("SSRF_WHITELIST", "10.0.0.5")
+		_ = os.Setenv("SSRF_WHITELIST", "10.0.0.5,whitelisted-db.example.com")
 		utils.ResetSSRFWhitelistForTest()
+		dialedAddrs = nil
 
 		conn, err := SafeDBDialContext(context.Background(), "tcp", "10.0.0.5:5432")
 		require.NoError(t, err)
 		_ = conn.Close()
+		conn, err = SafeDBDialContext(context.Background(), "tcp", "whitelisted-db.example.com:3306")
+		require.NoError(t, err)
+		_ = conn.Close()
+		require.Equal(t, []string{"10.0.0.5:5432", "10.0.0.30:3306"}, dialedAddrs)
+
+		dialedAddrs = nil
+		for _, target := range []string{
+			"10.0.0.5:22",
+			"whitelisted-db.example.com:6379",
+		} {
+			_, err := SafeDBDialContext(context.Background(), "tcp", target)
+			require.Error(t, err, "expected restricted port on %s to be blocked", target)
+		}
+		require.Empty(t, dialedAddrs)
+	})
+
+	t.Run("fails closed when allowlisted hostname fails DNS resolution", func(t *testing.T) {
+		_ = os.Setenv(EnvOntologyDBAllowlist, "unresolvable.internal")
+		_ = os.Unsetenv("SSRF_WHITELIST")
+		utils.ResetSSRFWhitelistForTest()
+		dialedAddrs = nil
+
+		_, err := SafeDBDialContext(context.Background(), "tcp", "unresolvable.internal:5432")
+		require.Error(t, err)
+		require.Empty(t, dialedAddrs)
 	})
 }
 
