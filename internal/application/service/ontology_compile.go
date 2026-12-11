@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,8 @@ import (
 
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/ontology/compiler"
+	"github.com/Tencent/WeKnora/internal/ontology/vector"
 	"github.com/Tencent/WeKnora/internal/tracing/langfuse"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -24,6 +27,8 @@ const (
 	defaultOntologyCompileTimeout     = 30 * time.Minute
 	ontologyCompileStatusWriteTimeout = 10 * time.Second
 	defaultRecentCompilationRunsLimit = 10
+	defaultOntologyBrowsePageSize     = 50
+	maxOntologyBrowsePageSize         = 200
 	maxOntologyCompileErrorLen        = 4096
 )
 
@@ -40,6 +45,9 @@ type ontologyCompileService struct {
 	dbRepo      interfaces.OntologyDatabaseRepository
 	catalogRepo interfaces.OntologyCatalogRepository
 	enqueuer    interfaces.TaskEnqueuer
+
+	semanticMu   sync.RWMutex
+	semanticRepo interfaces.OntologySemanticRepository
 
 	pipelineMu sync.RWMutex
 	pipeline   interfaces.OntologyCompilePipeline
@@ -84,6 +92,56 @@ func (s *ontologyCompileService) getPipeline() interfaces.OntologyCompilePipelin
 	s.pipelineMu.RLock()
 	defer s.pipelineMu.RUnlock()
 	return s.pipeline
+}
+
+func (s *ontologyCompileService) SetSemanticRepository(repo interfaces.OntologySemanticRepository) {
+	s.semanticMu.Lock()
+	defer s.semanticMu.Unlock()
+	s.semanticRepo = repo
+}
+
+func (s *ontologyCompileService) getSemanticRepository() interfaces.OntologySemanticRepository {
+	s.semanticMu.RLock()
+	defer s.semanticMu.RUnlock()
+	return s.semanticRepo
+}
+
+// BuildOntologyCompilePipeline 装配连接器与三阶段编译管线（Stage 1~3），供服务 DI 与异步任务执行器调用。
+func BuildOntologyCompilePipeline(
+	dbSvc interfaces.OntologyDatabaseService,
+	catalogRepo interfaces.OntologyCatalogRepository,
+	semanticRepo interfaces.OntologySemanticRepository,
+	vecStore vector.Store,
+	modelSvc interfaces.ModelService,
+) interfaces.OntologyCompilePipeline {
+	return func(
+		ctx context.Context,
+		req interfaces.OntologyCompileRequest,
+		reporter interfaces.OntologyCompileProgressReporter,
+	) (types.JSONMap, error) {
+		if dbSvc == nil || !dbSvc.IsAvailable() || catalogRepo == nil || !catalogRepo.IsAvailable() ||
+			semanticRepo == nil || !semanticRepo.IsAvailable() {
+			return nil, types.ErrOntologyUnavailable
+		}
+		if req.Database == nil || strings.TrimSpace(req.Database.ID) == "" {
+			return nil, types.ErrOntologyDatabaseNotFound
+		}
+		conn, err := dbSvc.OpenConnector(ctx, req.TenantID, req.Database.ID)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			_ = conn.Close()
+		}()
+
+		return compiler.CompileDatabase(ctx, conn, req.Database, req.Mode, reporter, compiler.CompileDeps{
+			CatalogRepo:     catalogRepo,
+			SemanticRepo:    semanticRepo,
+			VectorStore:     vecStore,
+			ChatLoader:      modelSvc,
+			EmbeddingLoader: modelSvc,
+		})
+	}
 }
 
 func (s *ontologyCompileService) TriggerCompile(
@@ -195,6 +253,407 @@ func (s *ontologyCompileService) GetCompileStatus(
 		LastCompiledAt: db.LastCompiledAt,
 		LatestRun:      latest,
 		RecentRuns:     runs,
+	}, nil
+}
+
+func (s *ontologyCompileService) GetCatalog(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID string,
+	query *interfaces.OntologyCatalogQuery,
+) (*interfaces.OntologyCatalogDTO, error) {
+	if !s.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	if tenantID == 0 {
+		return nil, apperrors.NewUnauthorizedError("workspace context is required")
+	}
+	dbID := strings.TrimSpace(databaseID)
+	if dbID == "" {
+		return nil, apperrors.NewBadRequestError("database_id is required")
+	}
+
+	db, err := s.dbRepo.GetByID(ctx, tenantID, dbID)
+	if err != nil {
+		return nil, err
+	}
+
+	schemas, err := s.catalogRepo.ListSchemas(ctx, tenantID, db.ID)
+	if err != nil {
+		return nil, err
+	}
+	tables, err := s.catalogRepo.ListTables(ctx, tenantID, db.ID)
+	if err != nil {
+		return nil, err
+	}
+	cols, err := s.catalogRepo.ListColumnsByDatabase(ctx, tenantID, db.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	schemaFilter := ""
+	searchFilter := ""
+	page, pageSize := 1, defaultOntologyBrowsePageSize
+	if query != nil {
+		schemaFilter = strings.ToLower(strings.TrimSpace(query.Schema))
+		searchFilter = strings.ToLower(strings.TrimSpace(query.Search))
+		page, pageSize = normalizeOntologyBrowsePage(query.Page, query.PageSize)
+	}
+
+	schemaByID := make(map[string]*types.OntologySchema, len(schemas))
+	for _, sc := range schemas {
+		if sc != nil {
+			schemaByID[sc.ID] = sc
+		}
+	}
+
+	colsByTable := make(map[string][]*types.OntologyColumn, len(tables))
+	for _, col := range cols {
+		if col == nil {
+			continue
+		}
+		colsByTable[col.TableID] = append(colsByTable[col.TableID], col)
+	}
+
+	filteredTables := make([]*types.OntologyTable, 0, len(tables))
+	matchingSchemaSet := make(map[string]struct{})
+	for _, tbl := range tables {
+		if tbl == nil {
+			continue
+		}
+		sc := schemaByID[tbl.SchemaID]
+		schemaName := ""
+		if sc != nil {
+			schemaName = sc.Name
+		}
+		if schemaFilter != "" && strings.ToLower(strings.TrimSpace(schemaName)) != schemaFilter {
+			continue
+		}
+		if searchFilter != "" && !tableMatchesSearch(schemaName, tbl, colsByTable[tbl.ID], searchFilter) {
+			continue
+		}
+		filteredTables = append(filteredTables, tbl)
+		if tbl.SchemaID != "" {
+			matchingSchemaSet[tbl.SchemaID] = struct{}{}
+		}
+	}
+
+	sort.Slice(filteredTables, func(i, j int) bool {
+		si := ""
+		if sObj := schemaByID[filteredTables[i].SchemaID]; sObj != nil {
+			si = sObj.Name
+		}
+		sj := ""
+		if sObj := schemaByID[filteredTables[j].SchemaID]; sObj != nil {
+			sj = sObj.Name
+		}
+		if si != sj {
+			return si < sj
+		}
+		return filteredTables[i].Name < filteredTables[j].Name
+	})
+
+	totalTables := len(filteredTables)
+	pagedTables := sliceOntologyPage(filteredTables, page, pageSize)
+
+	tablesBySchemaID := make(map[string][]interfaces.OntologyCatalogTableDTO)
+	for _, tbl := range pagedTables {
+		sc := schemaByID[tbl.SchemaID]
+		schemaName := ""
+		if sc != nil {
+			schemaName = sc.Name
+		}
+		tCols := colsByTable[tbl.ID]
+		if tCols == nil {
+			tCols = []*types.OntologyColumn{}
+		}
+		pks := append([]string(nil), tbl.PK...)
+		if pks == nil {
+			pks = []string{}
+		}
+		tablesBySchemaID[tbl.SchemaID] = append(tablesBySchemaID[tbl.SchemaID], interfaces.OntologyCatalogTableDTO{
+			ID:                   tbl.ID,
+			SchemaID:             tbl.SchemaID,
+			SchemaName:           schemaName,
+			Name:                 tbl.Name,
+			TableType:            tbl.TableType,
+			PK:                   pks,
+			IsJunctionTable:      tbl.IsJunctionTable,
+			RowCountEst:          tbl.RowCountEst,
+			Description:          tbl.Description,
+			DescriptionCertified: tbl.DescriptionCertified,
+			Columns:              tCols,
+		})
+	}
+
+	totalSchemas := 0
+	schemaDTOs := make([]interfaces.OntologyCatalogSchemaDTO, 0, len(schemas))
+	for _, sc := range schemas {
+		if sc == nil {
+			continue
+		}
+		if schemaFilter != "" && strings.ToLower(strings.TrimSpace(sc.Name)) != schemaFilter {
+			continue
+		}
+		if searchFilter != "" {
+			if _, ok := matchingSchemaSet[sc.ID]; !ok && !strings.Contains(strings.ToLower(sc.Name), searchFilter) {
+				continue
+			}
+		}
+		totalSchemas++
+		tblDTOs := tablesBySchemaID[sc.ID]
+		if len(tblDTOs) == 0 {
+			if searchFilter != "" || len(filteredTables) > 0 {
+				continue
+			}
+			tblDTOs = []interfaces.OntologyCatalogTableDTO{}
+		}
+		schemaDTOs = append(schemaDTOs, interfaces.OntologyCatalogSchemaDTO{
+			ID:          sc.ID,
+			Name:        sc.Name,
+			Description: sc.Description,
+			TableCount:  len(tblDTOs),
+			Tables:      tblDTOs,
+		})
+	}
+
+	return &interfaces.OntologyCatalogDTO{
+		DatabaseID:   db.ID,
+		TotalSchemas: totalSchemas,
+		TotalTables:  totalTables,
+		Page:         page,
+		PageSize:     pageSize,
+		Schemas:      schemaDTOs,
+	}, nil
+}
+
+func (s *ontologyCompileService) GetTerms(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID string,
+	query *interfaces.OntologyTermsQuery,
+) (*interfaces.OntologyTermsDTO, error) {
+	semRepo := s.getSemanticRepository()
+	if !s.IsAvailable() || semRepo == nil || !semRepo.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	if tenantID == 0 {
+		return nil, apperrors.NewUnauthorizedError("workspace context is required")
+	}
+	dbID := strings.TrimSpace(databaseID)
+	if dbID == "" {
+		return nil, apperrors.NewBadRequestError("database_id is required")
+	}
+
+	db, err := s.dbRepo.GetByID(ctx, tenantID, dbID)
+	if err != nil {
+		return nil, err
+	}
+
+	schemas, err := s.catalogRepo.ListSchemas(ctx, tenantID, db.ID)
+	if err != nil {
+		return nil, err
+	}
+	tables, err := s.catalogRepo.ListTables(ctx, tenantID, db.ID)
+	if err != nil {
+		return nil, err
+	}
+	cols, err := s.catalogRepo.ListColumnsByDatabase(ctx, tenantID, db.ID)
+	if err != nil {
+		return nil, err
+	}
+	terms, err := semRepo.ListTerms(ctx, tenantID, db.ID)
+	if err != nil {
+		return nil, err
+	}
+	tableTerms, err := semRepo.ListTableTerms(ctx, tenantID, db.ID)
+	if err != nil {
+		return nil, err
+	}
+	colAttrs, err := semRepo.ListColumnAttributes(ctx, tenantID, db.ID)
+	if err != nil {
+		return nil, err
+	}
+	families, err := semRepo.ListTermFamilies(ctx, tenantID, db.ID)
+	if err != nil {
+		return nil, err
+	}
+	semanticFKs, err := semRepo.ListSemanticFKs(ctx, tenantID, db.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	schemaByID := make(map[string]*types.OntologySchema, len(schemas))
+	for _, sc := range schemas {
+		if sc != nil {
+			schemaByID[sc.ID] = sc
+		}
+	}
+	tableByID := make(map[string]*types.OntologyTable, len(tables))
+	for _, tbl := range tables {
+		if tbl != nil {
+			tableByID[tbl.ID] = tbl
+		}
+	}
+	colByID := make(map[string]*types.OntologyColumn, len(cols))
+	for _, col := range cols {
+		if col != nil {
+			colByID[col.ID] = col
+		}
+	}
+
+	tablesByTerm := make(map[string][]interfaces.OntologyTermTableRefDTO)
+	for _, tt := range tableTerms {
+		if tt == nil {
+			continue
+		}
+		tbl := tableByID[tt.TableID]
+		if tbl == nil {
+			continue
+		}
+		schemaName := ""
+		if sc := schemaByID[tbl.SchemaID]; sc != nil {
+			schemaName = sc.Name
+		}
+		tablesByTerm[tt.TermID] = append(tablesByTerm[tt.TermID], interfaces.OntologyTermTableRefDTO{
+			TableID:         tbl.ID,
+			SchemaName:      schemaName,
+			TableName:       tbl.Name,
+			IsJunctionTable: tbl.IsJunctionTable,
+		})
+	}
+
+	attrsByTerm := make(map[string][]interfaces.OntologyColumnAttributeDTO)
+	for _, attr := range colAttrs {
+		if attr == nil {
+			continue
+		}
+		col := colByID[attr.ColumnID]
+		tableID, schemaName, tableName, colName, dataType := "", "", "", "", ""
+		if col != nil {
+			colName = col.Name
+			dataType = col.DataType
+			tableID = col.TableID
+			if tbl := tableByID[col.TableID]; tbl != nil {
+				tableName = tbl.Name
+				if sc := schemaByID[tbl.SchemaID]; sc != nil {
+					schemaName = sc.Name
+				}
+			}
+		}
+		attrsByTerm[attr.TermID] = append(attrsByTerm[attr.TermID], interfaces.OntologyColumnAttributeDTO{
+			ID:          attr.ID,
+			TermID:      attr.TermID,
+			ColumnID:    attr.ColumnID,
+			TableID:     tableID,
+			SchemaName:  schemaName,
+			TableName:   tableName,
+			ColumnName:  colName,
+			DataType:    dataType,
+			Name:        attr.Name,
+			Description: attr.Description,
+			Certified:   attr.Certified,
+		})
+	}
+
+	searchFilter := ""
+	page, pageSize := 1, defaultOntologyBrowsePageSize
+	if query != nil {
+		searchFilter = strings.ToLower(strings.TrimSpace(query.Search))
+		page, pageSize = normalizeOntologyBrowsePage(query.Page, query.PageSize)
+	}
+
+	filteredTerms := make([]*types.OntologyTerm, 0, len(terms))
+	for _, term := range terms {
+		if term == nil {
+			continue
+		}
+		if searchFilter != "" && !termMatchesSearch(term, attrsByTerm[term.ID], searchFilter) {
+			continue
+		}
+		filteredTerms = append(filteredTerms, term)
+	}
+
+	totalTerms := len(filteredTerms)
+	pagedTerms := sliceOntologyPage(filteredTerms, page, pageSize)
+
+	termDTOs := make([]interfaces.OntologyTermDetailDTO, 0, len(pagedTerms))
+	for _, term := range pagedTerms {
+		syns := append([]string(nil), term.Synonyms...)
+		if syns == nil {
+			syns = []string{}
+		}
+		tRefs := tablesByTerm[term.ID]
+		if tRefs == nil {
+			tRefs = []interfaces.OntologyTermTableRefDTO{}
+		}
+		tAttrs := attrsByTerm[term.ID]
+		if tAttrs == nil {
+			tAttrs = []interfaces.OntologyColumnAttributeDTO{}
+		}
+		termDTOs = append(termDTOs, interfaces.OntologyTermDetailDTO{
+			ID:               term.ID,
+			Name:             term.Name,
+			DisplayName:      term.DisplayName,
+			Description:      term.Description,
+			Synonyms:         syns,
+			GenerationStatus: term.GenerationStatus,
+			Certified:        term.Certified,
+			Tables:           tRefs,
+			Attributes:       tAttrs,
+		})
+	}
+
+	if families == nil {
+		families = []*types.OntologyTermFamily{}
+	}
+
+	resolveColTuple := func(colID string) (schemaName, tableName, colName string) {
+		col := colByID[colID]
+		if col == nil {
+			return "", "", ""
+		}
+		colName = col.Name
+		if tbl := tableByID[col.TableID]; tbl != nil {
+			tableName = tbl.Name
+			if sc := schemaByID[tbl.SchemaID]; sc != nil {
+				schemaName = sc.Name
+			}
+		}
+		return schemaName, tableName, colName
+	}
+
+	fkDTOs := make([]interfaces.OntologySemanticFKDTO, 0, len(semanticFKs))
+	for _, fk := range semanticFKs {
+		if fk == nil {
+			continue
+		}
+		srcSchema, srcTable, srcCol := resolveColTuple(fk.SourceColumnID)
+		tgtSchema, tgtTable, tgtCol := resolveColTuple(fk.TargetColumnID)
+		fkDTOs = append(fkDTOs, interfaces.OntologySemanticFKDTO{
+			ID:             fk.ID,
+			SourceColumnID: fk.SourceColumnID,
+			SourceSchema:   srcSchema,
+			SourceTable:    srcTable,
+			SourceColumn:   srcCol,
+			TargetColumnID: fk.TargetColumnID,
+			TargetSchema:   tgtSchema,
+			TargetTable:    tgtTable,
+			TargetColumn:   tgtCol,
+			SourceType:     fk.SourceType,
+			IsDataBacked:   fk.IsDataBacked,
+			IsDefaultJoin:  fk.IsDefaultJoin,
+		})
+	}
+
+	return &interfaces.OntologyTermsDTO{
+		DatabaseID:   db.ID,
+		TotalTerms:   totalTerms,
+		Page:         page,
+		PageSize:     pageSize,
+		Terms:        termDTOs,
+		TermFamilies: families,
+		SemanticFKs:  fkDTOs,
 	}, nil
 }
 
@@ -446,4 +905,66 @@ func cloneCompilationRun(run *types.OntologyCompilationRun) *types.OntologyCompi
 		cloned.FinishedAt = &t
 	}
 	return &cloned
+}
+
+func normalizeOntologyBrowsePage(page, pageSize int) (int, int) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = defaultOntologyBrowsePageSize
+	}
+	if pageSize > maxOntologyBrowsePageSize {
+		pageSize = maxOntologyBrowsePageSize
+	}
+	return page, pageSize
+}
+
+func sliceOntologyPage[T any](items []T, page, pageSize int) []T {
+	start := (page - 1) * pageSize
+	if start >= len(items) || start < 0 {
+		return []T{}
+	}
+	end := min(start+pageSize, len(items))
+	return items[start:end]
+}
+
+func tableMatchesSearch(schemaName string, tbl *types.OntologyTable, cols []*types.OntologyColumn, queryLower string) bool {
+	if strings.Contains(strings.ToLower(schemaName), queryLower) ||
+		strings.Contains(strings.ToLower(tbl.Name), queryLower) ||
+		strings.Contains(strings.ToLower(tbl.Description), queryLower) {
+		return true
+	}
+	for _, col := range cols {
+		if col == nil {
+			continue
+		}
+		if strings.Contains(strings.ToLower(col.Name), queryLower) ||
+			strings.Contains(strings.ToLower(col.Description), queryLower) {
+			return true
+		}
+	}
+	return false
+}
+
+func termMatchesSearch(term *types.OntologyTerm, attrs []interfaces.OntologyColumnAttributeDTO, queryLower string) bool {
+	if strings.Contains(strings.ToLower(term.Name), queryLower) ||
+		strings.Contains(strings.ToLower(term.DisplayName), queryLower) ||
+		strings.Contains(strings.ToLower(term.Description), queryLower) {
+		return true
+	}
+	for _, syn := range term.Synonyms {
+		if strings.Contains(strings.ToLower(syn), queryLower) {
+			return true
+		}
+	}
+	for _, attr := range attrs {
+		if strings.Contains(strings.ToLower(attr.Name), queryLower) ||
+			strings.Contains(strings.ToLower(attr.ColumnName), queryLower) ||
+			strings.Contains(strings.ToLower(attr.TableName), queryLower) ||
+			strings.Contains(strings.ToLower(attr.Description), queryLower) {
+			return true
+		}
+	}
+	return false
 }

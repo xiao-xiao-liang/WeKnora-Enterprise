@@ -93,6 +93,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
 	infra_web_search "github.com/Tencent/WeKnora/internal/infrastructure/web_search"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/ontology/vector"
 	"github.com/Tencent/WeKnora/internal/mcp"
 	"github.com/Tencent/WeKnora/internal/mcpserver"
 	"github.com/Tencent/WeKnora/internal/models/api"
@@ -214,6 +215,8 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(repository.NewSandboxAllocationRepository))
 	must(container.Provide(repository.NewOntologyDatabaseRepository))
 	must(container.Provide(repository.NewOntologyCatalogRepository))
+	must(container.Provide(repository.NewOntologySemanticRepository))
+	must(container.Provide(vector.NewStore))
 
 	// MCP manager for managing MCP client connections
 	logger.Debugf(ctx, "[Container] Registering MCP manager...")
@@ -743,6 +746,20 @@ func BuildContainer(container *dig.Container) *dig.Container {
 		if s, ok := agents.(interface{ SetSecretHandles(tools.SecretHandles) }); ok {
 			s.SetSecretHandles(handles)
 		}
+	}))
+	must(container.Invoke(func(
+		compileSvc interfaces.OntologyCompileService,
+		dbSvc interfaces.OntologyDatabaseService,
+		catalogRepo interfaces.OntologyCatalogRepository,
+		semanticRepo interfaces.OntologySemanticRepository,
+		vecStore vector.Store,
+		modelSvc interfaces.ModelService,
+	) {
+		if compileSvc == nil {
+			return
+		}
+		compileSvc.SetSemanticRepository(semanticRepo)
+		compileSvc.SetPipeline(service.BuildOntologyCompilePipeline(dbSvc, catalogRepo, semanticRepo, vecStore, modelSvc))
 	}))
 	must(container.Invoke(func(
 		sessions *session.Handler, mcp *handler.MCPServiceHandler,

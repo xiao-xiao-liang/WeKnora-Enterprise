@@ -53,6 +53,27 @@ func (s *routerStubOntologyService) OpenConnector(context.Context, uint64, strin
 	return nil, nil
 }
 
+type routerStubOntologyCompileService struct{}
+
+func (s *routerStubOntologyCompileService) IsAvailable() bool { return true }
+func (s *routerStubOntologyCompileService) TriggerCompile(context.Context, uint64, string, string) (*types.OntologyCompilationRun, error) {
+	return &types.OntologyCompilationRun{ID: "run-1", Status: types.OntologyCompileStatusPending}, nil
+}
+func (s *routerStubOntologyCompileService) GetCompileStatus(context.Context, uint64, string) (*interfaces.OntologyCompileStatusDTO, error) {
+	return &interfaces.OntologyCompileStatusDTO{DatabaseID: "db-1", CompileStatus: types.OntologyCompileStatusIdle}, nil
+}
+func (s *routerStubOntologyCompileService) GetCatalog(context.Context, uint64, string, *interfaces.OntologyCatalogQuery) (*interfaces.OntologyCatalogDTO, error) {
+	return &interfaces.OntologyCatalogDTO{DatabaseID: "db-1"}, nil
+}
+func (s *routerStubOntologyCompileService) GetTerms(context.Context, uint64, string, *interfaces.OntologyTermsQuery) (*interfaces.OntologyTermsDTO, error) {
+	return &interfaces.OntologyTermsDTO{DatabaseID: "db-1"}, nil
+}
+func (s *routerStubOntologyCompileService) Handle(context.Context, *asynq.Task) error { return nil }
+func (s *routerStubOntologyCompileService) SetPipeline(interfaces.OntologyCompilePipeline) {
+}
+func (s *routerStubOntologyCompileService) SetSemanticRepository(interfaces.OntologySemanticRepository) {
+}
+
 func TestRegisterOntologyRoutes_APIKeyAndRBAC(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	enableRBAC := true
@@ -81,7 +102,7 @@ func TestRegisterOntologyRoutes_APIKeyAndRBAC(t *testing.T) {
 		apiKeyAuthorizer: middleware.NewAPIKeyRouteAuthorizer(),
 	}
 	v1 := engine.Group("/api/v1")
-	RegisterOntologyRoutes(v1, handler.NewOntologyHandler(&routerStubOntologyService{}), g)
+	RegisterOntologyRoutes(v1, handler.NewOntologyHandler(&routerStubOntologyService{}, &routerStubOntologyCompileService{}), g)
 
 	// 所有声明的 API-Key 策略必须精准对应到真实路由
 	g.assertAPIKeyPoliciesMatchRoutes(engine)
@@ -98,6 +119,10 @@ func TestRegisterOntologyRoutes_APIKeyAndRBAC(t *testing.T) {
 		{http.MethodDelete, "/api/v1/ontology/databases/:id"},
 		{http.MethodPost, "/api/v1/ontology/databases/:id/test"},
 		{http.MethodGet, "/api/v1/ontology/databases/:id/schemas"},
+		{http.MethodPost, "/api/v1/ontology/databases/:id/compile"},
+		{http.MethodGet, "/api/v1/ontology/databases/:id/compile/status"},
+		{http.MethodGet, "/api/v1/ontology/databases/:id/catalog"},
+		{http.MethodGet, "/api/v1/ontology/databases/:id/terms"},
 	}
 	for _, rt := range expectedRoutes {
 		policy, ok := g.apiKeyAuthorizer.Lookup(rt.method, rt.path)
@@ -115,12 +140,16 @@ func TestRegisterOntologyRoutes_APIKeyAndRBAC(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/v1/ontology/databases", "", http.StatusOK},
 		{http.MethodGet, "/api/v1/ontology/databases/db-1", "", http.StatusOK},
+		{http.MethodGet, "/api/v1/ontology/databases/db-1/compile/status", "", http.StatusOK},
+		{http.MethodGet, "/api/v1/ontology/databases/db-1/catalog", "", http.StatusOK},
+		{http.MethodGet, "/api/v1/ontology/databases/db-1/terms", "", http.StatusOK},
 		{http.MethodPost, "/api/v1/ontology/databases", `{"name":"x"}`, http.StatusForbidden},
 		{http.MethodPost, "/api/v1/ontology/databases/test", `{"dialect":"postgres"}`, http.StatusForbidden},
 		{http.MethodPut, "/api/v1/ontology/databases/db-1", `{"description":"x"}`, http.StatusForbidden},
 		{http.MethodDelete, "/api/v1/ontology/databases/db-1", "", http.StatusForbidden},
 		{http.MethodPost, "/api/v1/ontology/databases/db-1/test", "", http.StatusForbidden},
 		{http.MethodGet, "/api/v1/ontology/databases/db-1/schemas", "", http.StatusForbidden},
+		{http.MethodPost, "/api/v1/ontology/databases/db-1/compile", `{"mode":"incremental"}`, http.StatusForbidden},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
 		if tc.body != "" {
@@ -131,13 +160,19 @@ func TestRegisterOntologyRoutes_APIKeyAndRBAC(t *testing.T) {
 		require.Equal(t, tc.want, w.Code, "viewer %s %s -> %s", tc.method, tc.path, w.Body.String())
 	}
 
-	// Admin 可执行写操作与远端探测
+	// Admin 可执行写操作、远端探测与触发编译
 	callerRole = types.TenantRoleAdmin
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/ontology/databases", bytes.NewBufferString(`{"name":"x"}`))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	engine.ServeHTTP(w, req)
 	require.Equal(t, http.StatusCreated, w.Code)
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/ontology/databases/db-1/compile", bytes.NewBufferString(`{"mode":"full"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+	require.Equal(t, http.StatusAccepted, w.Code)
 }
 
 type noopRouterTaskHandler struct{}

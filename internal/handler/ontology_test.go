@@ -15,8 +15,35 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/gin-gonic/gin"
+	"github.com/hibiken/asynq"
 	"github.com/stretchr/testify/require"
 )
+
+type stubOntologyCompileService struct {
+	available        bool
+	triggerFn        func(ctx context.Context, tenantID uint64, databaseID, mode string) (*types.OntologyCompilationRun, error)
+	getStatusFn      func(ctx context.Context, tenantID uint64, databaseID string) (*interfaces.OntologyCompileStatusDTO, error)
+	getCatalogFn     func(ctx context.Context, tenantID uint64, databaseID string, query *interfaces.OntologyCatalogQuery) (*interfaces.OntologyCatalogDTO, error)
+	getTermsFn       func(ctx context.Context, tenantID uint64, databaseID string, query *interfaces.OntologyTermsQuery) (*interfaces.OntologyTermsDTO, error)
+}
+
+func (s *stubOntologyCompileService) IsAvailable() bool { return s.available }
+func (s *stubOntologyCompileService) TriggerCompile(ctx context.Context, tenantID uint64, databaseID, mode string) (*types.OntologyCompilationRun, error) {
+	return s.triggerFn(ctx, tenantID, databaseID, mode)
+}
+func (s *stubOntologyCompileService) GetCompileStatus(ctx context.Context, tenantID uint64, databaseID string) (*interfaces.OntologyCompileStatusDTO, error) {
+	return s.getStatusFn(ctx, tenantID, databaseID)
+}
+func (s *stubOntologyCompileService) GetCatalog(ctx context.Context, tenantID uint64, databaseID string, query *interfaces.OntologyCatalogQuery) (*interfaces.OntologyCatalogDTO, error) {
+	return s.getCatalogFn(ctx, tenantID, databaseID, query)
+}
+func (s *stubOntologyCompileService) GetTerms(ctx context.Context, tenantID uint64, databaseID string, query *interfaces.OntologyTermsQuery) (*interfaces.OntologyTermsDTO, error) {
+	return s.getTermsFn(ctx, tenantID, databaseID, query)
+}
+func (s *stubOntologyCompileService) Handle(context.Context, *asynq.Task) error { return nil }
+func (s *stubOntologyCompileService) SetPipeline(interfaces.OntologyCompilePipeline) {}
+func (s *stubOntologyCompileService) SetSemanticRepository(interfaces.OntologySemanticRepository) {
+}
 
 type stubOntologyDBService struct {
 	available        bool
@@ -93,6 +120,10 @@ func newOntologyTestRouter(h *OntologyHandler, tenantID uint64, userID string) *
 	v1.DELETE("/:id", h.DeleteDatabase)
 	v1.POST("/:id/test", h.TestSavedConnection)
 	v1.GET("/:id/schemas", h.ListRemoteSchemas)
+	v1.POST("/:id/compile", h.TriggerCompile)
+	v1.GET("/:id/compile/status", h.GetCompileStatus)
+	v1.GET("/:id/catalog", h.GetCatalog)
+	v1.GET("/:id/terms", h.GetTerms)
 	return r
 }
 
@@ -158,7 +189,52 @@ func TestOntologyHandler_EndpointsAndErrorMapping(t *testing.T) {
 		},
 	}
 
-	h := NewOntologyHandler(svc)
+	compileSvc := &stubOntologyCompileService{
+		available: true,
+		triggerFn: func(_ context.Context, tenantID uint64, databaseID, mode string) (*types.OntologyCompilationRun, error) {
+			if databaseID == "busy" {
+				return nil, types.ErrOntologyCompileInProgress
+			}
+			if mode == "" {
+				mode = types.OntologyCompileModeIncremental
+			}
+			return &types.OntologyCompilationRun{
+				ID:         "run-1",
+				TenantID:   tenantID,
+				DatabaseID: databaseID,
+				Mode:       mode,
+				Status:     types.OntologyCompileStatusPending,
+			}, nil
+		},
+		getStatusFn: func(_ context.Context, _ uint64, databaseID string) (*interfaces.OntologyCompileStatusDTO, error) {
+			return &interfaces.OntologyCompileStatusDTO{
+				DatabaseID:    databaseID,
+				CompileStatus: types.OntologyCompileStatusRunning,
+				RecentRuns:    []*types.OntologyCompilationRun{},
+			}, nil
+		},
+		getCatalogFn: func(_ context.Context, _ uint64, databaseID string, q *interfaces.OntologyCatalogQuery) (*interfaces.OntologyCatalogDTO, error) {
+			return &interfaces.OntologyCatalogDTO{
+				DatabaseID:   databaseID,
+				TotalSchemas: 1,
+				TotalTables:  1,
+				Page:         q.Page,
+				PageSize:     q.PageSize,
+				Schemas:      []interfaces.OntologyCatalogSchemaDTO{{ID: "s-1", Name: q.Schema}},
+			}, nil
+		},
+		getTermsFn: func(_ context.Context, _ uint64, databaseID string, q *interfaces.OntologyTermsQuery) (*interfaces.OntologyTermsDTO, error) {
+			return &interfaces.OntologyTermsDTO{
+				DatabaseID: databaseID,
+				TotalTerms: 1,
+				Page:       q.Page,
+				PageSize:   q.PageSize,
+				Terms:      []interfaces.OntologyTermDetailDTO{{ID: "t-1", Name: "Customer"}},
+			}, nil
+		},
+	}
+
+	h := NewOntologyHandler(svc, compileSvc)
 	r := newOntologyTestRouter(h, 100, "user-1")
 
 	t.Run("create, list, get, update, test, schemas, delete succeed", func(t *testing.T) {
@@ -255,11 +331,71 @@ func TestOntologyHandler_EndpointsAndErrorMapping(t *testing.T) {
 		require.Equal(t, http.StatusUnauthorized, w.Code)
 	})
 
-	t.Run("returns 503 when ontology service is unavailable in Lite mode", func(t *testing.T) {
-		liteRouter := newOntologyTestRouter(NewOntologyHandler(&stubOntologyDBService{available: false}), 100, "u1")
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/ontology/databases", nil)
+	t.Run("compile trigger, status, catalog and terms endpoints", func(t *testing.T) {
+		// 空请求体触发编译，默认 incremental 并返回 202 Accepted
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/ontology/databases/db-1/compile", nil)
 		w := httptest.NewRecorder()
-		liteRouter.ServeHTTP(w, req)
-		require.Equal(t, http.StatusServiceUnavailable, w.Code)
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusAccepted, w.Code)
+		require.Contains(t, w.Body.String(), `"incremental"`)
+
+		// 显式 full 模式
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/ontology/databases/db-1/compile", bytes.NewBufferString(`{"mode":"full"}`))
+		req.Header.Set("Content-Type", "application/json")
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusAccepted, w.Code)
+		require.Contains(t, w.Body.String(), `"full"`)
+
+		// 非法 JSON 返回 400
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/ontology/databases/db-1/compile", bytes.NewBufferString("{bad"))
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusBadRequest, w.Code)
+
+		// 进行中冲突返回 409
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/ontology/databases/busy/compile", nil)
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusConflict, w.Code)
+
+		// 状态查询、目录浏览、术语浏览均返回 200
+		for _, tc := range []struct {
+			path string
+			want string
+		}{
+			{"/api/v1/ontology/databases/db-1/compile/status", `"running"`},
+			{"/api/v1/ontology/databases/db-1/catalog?schema=public&search=orders&page=2&page_size=20", `"public"`},
+			{"/api/v1/ontology/databases/db-1/terms?search=Customer&page=1&page_size=10", `"Customer"`},
+		} {
+			req = httptest.NewRequest(http.MethodGet, tc.path, nil)
+			w = httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			require.Equal(t, http.StatusOK, w.Code, "%s -> %s", tc.path, w.Body.String())
+			require.Contains(t, w.Body.String(), tc.want)
+		}
+	})
+
+	t.Run("returns 503 when ontology service is unavailable in Lite mode", func(t *testing.T) {
+		liteRouter := newOntologyTestRouter(
+			NewOntologyHandler(&stubOntologyDBService{available: false}, &stubOntologyCompileService{available: false}),
+			100,
+			"u1",
+		)
+		for _, tc := range []struct {
+			method string
+			path   string
+		}{
+			{http.MethodGet, "/api/v1/ontology/databases"},
+			{http.MethodPost, "/api/v1/ontology/databases/db-1/compile"},
+			{http.MethodGet, "/api/v1/ontology/databases/db-1/compile/status"},
+			{http.MethodGet, "/api/v1/ontology/databases/db-1/catalog"},
+			{http.MethodGet, "/api/v1/ontology/databases/db-1/terms"},
+		} {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			w := httptest.NewRecorder()
+			liteRouter.ServeHTTP(w, req)
+			require.Equal(t, http.StatusServiceUnavailable, w.Code, "%s %s", tc.method, tc.path)
+		}
 	})
 }

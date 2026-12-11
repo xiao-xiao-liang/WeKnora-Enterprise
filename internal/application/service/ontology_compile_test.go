@@ -5,77 +5,264 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/models/chat"
+	"github.com/Tencent/WeKnora/internal/models/embedding"
+	"github.com/Tencent/WeKnora/internal/models/rerank"
+	"github.com/Tencent/WeKnora/internal/models/vlm"
+	"github.com/Tencent/WeKnora/internal/ontology/connector"
+	"github.com/Tencent/WeKnora/internal/ontology/vector"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
 	"github.com/stretchr/testify/require"
 )
 
 type stubOntologyCatalogRepo struct {
-	mu        sync.Mutex
-	available bool
-	dbRepo    *stubOntologyDBRepo
-	runs      map[string]*types.OntologyCompilationRun
-	order     []string
+	mu          sync.Mutex
+	available   bool
+	dbRepo      *stubOntologyDBRepo
+	runs        map[string]*types.OntologyCompilationRun
+	order       []string
+	schemas     map[string]*types.OntologySchema
+	tables      map[string]*types.OntologyTable
+	columns     map[string]*types.OntologyColumn
+	foreignKeys map[string]*types.OntologyForeignKey
 }
 
 func newStubOntologyCatalogRepo(available bool, dbRepo *stubOntologyDBRepo) *stubOntologyCatalogRepo {
 	return &stubOntologyCatalogRepo{
-		available: available,
-		dbRepo:    dbRepo,
-		runs:      make(map[string]*types.OntologyCompilationRun),
+		available:   available,
+		dbRepo:      dbRepo,
+		runs:        make(map[string]*types.OntologyCompilationRun),
+		schemas:     make(map[string]*types.OntologySchema),
+		tables:      make(map[string]*types.OntologyTable),
+		columns:     make(map[string]*types.OntologyColumn),
+		foreignKeys: make(map[string]*types.OntologyForeignKey),
 	}
 }
 
 func (r *stubOntologyCatalogRepo) IsAvailable() bool { return r.available }
 
-func (r *stubOntologyCatalogRepo) ListSchemas(context.Context, uint64, string) ([]*types.OntologySchema, error) {
-	return nil, nil
+func (r *stubOntologyCatalogRepo) ListSchemas(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologySchema, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*types.OntologySchema
+	for _, s := range r.schemas {
+		if s.TenantID == tenantID && s.DatabaseID == databaseID {
+			cp := *s
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
 }
-func (r *stubOntologyCatalogRepo) UpsertSchema(context.Context, *types.OntologySchema) error {
+func (r *stubOntologyCatalogRepo) UpsertSchema(_ context.Context, s *types.OntologySchema) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cp := *s
+	if cp.ID == "" {
+		cp.ID = uuid.NewString()
+	}
+	for id, existing := range r.schemas {
+		if existing.DatabaseID == s.DatabaseID && existing.Name == s.Name {
+			cp.ID = id
+			break
+		}
+	}
+	s.ID = cp.ID
+	r.schemas[cp.ID] = &cp
 	return nil
 }
-func (r *stubOntologyCatalogRepo) DeleteSchemasNotIn(context.Context, uint64, string, []string) error {
+func (r *stubOntologyCatalogRepo) DeleteSchemasNotIn(_ context.Context, tenantID uint64, databaseID string, keepIDs []string) error {
+	keep := map[string]struct{}{}
+	for _, id := range keepIDs {
+		keep[id] = struct{}{}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, s := range r.schemas {
+		if s.TenantID == tenantID && s.DatabaseID == databaseID {
+			if _, ok := keep[id]; !ok {
+				delete(r.schemas, id)
+			}
+		}
+	}
 	return nil
 }
-func (r *stubOntologyCatalogRepo) ListTables(context.Context, uint64, string) ([]*types.OntologyTable, error) {
-	return nil, nil
+func (r *stubOntologyCatalogRepo) ListTables(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologyTable, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*types.OntologyTable
+	for _, tbl := range r.tables {
+		if tbl.TenantID == tenantID && tbl.DatabaseID == databaseID {
+			cp := *tbl
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
 }
-func (r *stubOntologyCatalogRepo) GetTableByID(context.Context, uint64, string) (*types.OntologyTable, error) {
-	return nil, nil
+func (r *stubOntologyCatalogRepo) GetTableByID(_ context.Context, tenantID uint64, id string) (*types.OntologyTable, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tbl := r.tables[id]
+	if tbl == nil || tbl.TenantID != tenantID {
+		return nil, nil
+	}
+	cp := *tbl
+	return &cp, nil
 }
-func (r *stubOntologyCatalogRepo) UpsertTable(context.Context, *types.OntologyTable) error {
+func (r *stubOntologyCatalogRepo) UpsertTable(_ context.Context, tbl *types.OntologyTable) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cp := *tbl
+	if cp.ID == "" {
+		cp.ID = uuid.NewString()
+	}
+	for id, existing := range r.tables {
+		if existing.SchemaID == tbl.SchemaID && existing.Name == tbl.Name {
+			cp.ID = id
+			if existing.DescriptionCertified {
+				cp.Description = existing.Description
+				cp.DescriptionCertified = true
+			}
+			break
+		}
+	}
+	tbl.ID = cp.ID
+	r.tables[cp.ID] = &cp
 	return nil
 }
-func (r *stubOntologyCatalogRepo) DeleteTablesNotIn(context.Context, uint64, string, []string) error {
+func (r *stubOntologyCatalogRepo) DeleteTablesNotIn(_ context.Context, tenantID uint64, databaseID string, keepIDs []string) error {
+	keep := map[string]struct{}{}
+	for _, id := range keepIDs {
+		keep[id] = struct{}{}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, tbl := range r.tables {
+		if tbl.TenantID == tenantID && tbl.DatabaseID == databaseID {
+			if _, ok := keep[id]; !ok {
+				delete(r.tables, id)
+			}
+		}
+	}
 	return nil
 }
-func (r *stubOntologyCatalogRepo) ListColumnsByTable(context.Context, uint64, string) ([]*types.OntologyColumn, error) {
-	return nil, nil
+func (r *stubOntologyCatalogRepo) ListColumnsByTable(_ context.Context, tenantID uint64, tableID string) ([]*types.OntologyColumn, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*types.OntologyColumn
+	for _, col := range r.columns {
+		if col.TenantID == tenantID && col.TableID == tableID {
+			cp := *col
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
 }
-func (r *stubOntologyCatalogRepo) ListColumnsByDatabase(context.Context, uint64, string) ([]*types.OntologyColumn, error) {
-	return nil, nil
+func (r *stubOntologyCatalogRepo) ListColumnsByDatabase(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologyColumn, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*types.OntologyColumn
+	for _, col := range r.columns {
+		if col.TenantID == tenantID && col.DatabaseID == databaseID {
+			cp := *col
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
 }
-func (r *stubOntologyCatalogRepo) UpsertColumn(context.Context, *types.OntologyColumn) error {
+func (r *stubOntologyCatalogRepo) UpsertColumn(_ context.Context, col *types.OntologyColumn) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cp := *col
+	if cp.ID == "" {
+		cp.ID = uuid.NewString()
+	}
+	for id, existing := range r.columns {
+		if existing.TableID == col.TableID && existing.Name == col.Name {
+			cp.ID = id
+			if existing.DescriptionCertified {
+				cp.Description = existing.Description
+				cp.DescriptionCertified = true
+			}
+			break
+		}
+	}
+	col.ID = cp.ID
+	r.columns[cp.ID] = &cp
 	return nil
 }
-func (r *stubOntologyCatalogRepo) UpdateColumnProfile(context.Context, *types.OntologyColumn) error {
+func (r *stubOntologyCatalogRepo) UpdateColumnProfile(_ context.Context, col *types.OntologyColumn) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if existing, ok := r.columns[col.ID]; ok {
+		existing.SampleValues = col.SampleValues
+		existing.DistinctValues = col.DistinctValues
+		existing.Format = col.Format
+		existing.IsUnique = col.IsUnique
+		existing.DistinctRatio = col.DistinctRatio
+		existing.UpdatedAt = col.UpdatedAt
+	}
 	return nil
 }
-func (r *stubOntologyCatalogRepo) DeleteColumnsNotIn(context.Context, uint64, string, []string) error {
+func (r *stubOntologyCatalogRepo) DeleteColumnsNotIn(_ context.Context, tenantID uint64, tableID string, keepIDs []string) error {
+	keep := map[string]struct{}{}
+	for _, id := range keepIDs {
+		keep[id] = struct{}{}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, col := range r.columns {
+		if col.TenantID == tenantID && col.TableID == tableID {
+			if _, ok := keep[id]; !ok {
+				delete(r.columns, id)
+			}
+		}
+	}
 	return nil
 }
-func (r *stubOntologyCatalogRepo) ListForeignKeys(context.Context, uint64, string) ([]*types.OntologyForeignKey, error) {
-	return nil, nil
+func (r *stubOntologyCatalogRepo) ListForeignKeys(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologyForeignKey, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*types.OntologyForeignKey
+	for _, fk := range r.foreignKeys {
+		if fk.TenantID == tenantID && fk.DatabaseID == databaseID {
+			cp := *fk
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
 }
-func (r *stubOntologyCatalogRepo) UpsertForeignKey(context.Context, *types.OntologyForeignKey) error {
+func (r *stubOntologyCatalogRepo) UpsertForeignKey(_ context.Context, fk *types.OntologyForeignKey) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cp := *fk
+	r.foreignKeys[fk.SourceColumnID+"\x00"+fk.TargetColumnID] = &cp
 	return nil
 }
-func (r *stubOntologyCatalogRepo) DeleteStaleForeignKeys(context.Context, uint64, string, time.Time) error {
+func (r *stubOntologyCatalogRepo) DeleteStaleForeignKeys(_ context.Context, tenantID uint64, databaseID string, keepBefore time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for key, fk := range r.foreignKeys {
+		if fk.TenantID == tenantID && fk.DatabaseID == databaseID && fk.LastSeen.Before(keepBefore) {
+			delete(r.foreignKeys, key)
+		}
+	}
 	return nil
 }
 
@@ -589,4 +776,538 @@ func TestOntologyCompileService_CrossInstanceConcurrentTrigger(t *testing.T) {
 	queuedCount := len(enqueuer.tasks)
 	enqueuer.mu.Unlock()
 	require.Equal(t, 1, queuedCount)
+}
+
+type stubServiceSemanticRepo struct {
+	mu          sync.Mutex
+	available   bool
+	catalog     *stubOntologyCatalogRepo
+	terms       map[string]*types.OntologyTerm
+	tableTerms  []*types.OntologyTableTerm
+	colAttrs    map[string]*types.OntologyColumnAttribute
+	families    []*types.OntologyTermFamily
+	semanticFKs []*types.OntologySemanticFK
+}
+
+func newStubServiceSemanticRepo(available bool, catalog *stubOntologyCatalogRepo) *stubServiceSemanticRepo {
+	return &stubServiceSemanticRepo{
+		available: available,
+		catalog:   catalog,
+		terms:     make(map[string]*types.OntologyTerm),
+		colAttrs:  make(map[string]*types.OntologyColumnAttribute),
+	}
+}
+
+func (r *stubServiceSemanticRepo) IsAvailable() bool { return r.available }
+
+func (r *stubServiceSemanticRepo) HasNonFallbackTermForTable(_ context.Context, tenantID uint64, tableID string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, tt := range r.tableTerms {
+		if tt.TenantID == tenantID && tt.TableID == tableID {
+			if term := r.terms[tt.TermID]; term != nil && term.GenerationStatus != types.OntologyTermStatusFallback {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (r *stubServiceSemanticRepo) ResetTableUncertifiedSemantics(_ context.Context, tenantID uint64, databaseID, tableID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var remaining []*types.OntologyTableTerm
+	keptTerms := map[string]struct{}{}
+	for _, tt := range r.tableTerms {
+		term := r.terms[tt.TermID]
+		if tt.TenantID == tenantID && tt.TableID == tableID && (term == nil || !term.Certified) {
+			continue
+		}
+		remaining = append(remaining, tt)
+		keptTerms[tt.TermID] = struct{}{}
+	}
+	r.tableTerms = remaining
+	for id, term := range r.terms {
+		if term.TenantID == tenantID && term.DatabaseID == databaseID && !term.Certified {
+			if _, ok := keptTerms[id]; !ok {
+				delete(r.terms, id)
+			}
+		}
+	}
+	return nil
+}
+
+func (r *stubServiceSemanticRepo) SetTableJunctionFlag(_ context.Context, tenantID uint64, tableID string, isJunction bool) error {
+	r.catalog.mu.Lock()
+	defer r.catalog.mu.Unlock()
+	if tbl := r.catalog.tables[tableID]; tbl != nil && tbl.TenantID == tenantID {
+		tbl.IsJunctionTable = isJunction
+	}
+	return nil
+}
+
+func (r *stubServiceSemanticRepo) UpdateColumnSemantics(_ context.Context, tenantID uint64, columnID, description string, isNotUseful bool) error {
+	r.catalog.mu.Lock()
+	defer r.catalog.mu.Unlock()
+	if col := r.catalog.columns[columnID]; col != nil && col.TenantID == tenantID {
+		if !col.DescriptionCertified {
+			col.Description = description
+		}
+		col.IsNotUseful = isNotUseful
+	}
+	return nil
+}
+
+func (r *stubServiceSemanticRepo) UpsertTableTerm(_ context.Context, tableID string, term *types.OntologyTerm) (*types.OntologyTerm, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, existing := range r.terms {
+		if existing.TenantID == term.TenantID && existing.DatabaseID == term.DatabaseID && existing.Name == term.Name {
+			if !existing.Certified {
+				existing.DisplayName = term.DisplayName
+				existing.Description = term.Description
+				existing.Synonyms = append(types.OntologyStringList{}, term.Synonyms...)
+				existing.GenerationStatus = term.GenerationStatus
+			}
+			r.linkTableTermLocked(term.TenantID, tableID, existing.ID)
+			cp := *existing
+			return &cp, nil
+		}
+	}
+	cp := *term
+	if cp.ID == "" {
+		cp.ID = uuid.NewString()
+	}
+	r.terms[cp.ID] = &cp
+	r.linkTableTermLocked(cp.TenantID, tableID, cp.ID)
+	ret := cp
+	return &ret, nil
+}
+
+func (r *stubServiceSemanticRepo) linkTableTermLocked(tenantID uint64, tableID, termID string) {
+	for _, tt := range r.tableTerms {
+		if tt.TableID == tableID && tt.TermID == termID {
+			return
+		}
+	}
+	r.tableTerms = append(r.tableTerms, &types.OntologyTableTerm{
+		TenantID: tenantID,
+		TableID:  tableID,
+		TermID:   termID,
+	})
+}
+
+func (r *stubServiceSemanticRepo) UpsertColumnAttribute(_ context.Context, attr *types.OntologyColumnAttribute) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cp := *attr
+	if cp.ID == "" {
+		cp.ID = uuid.NewString()
+	}
+	for id, existing := range r.colAttrs {
+		if existing.TermID == attr.TermID && existing.ColumnID == attr.ColumnID {
+			if !existing.Certified {
+				existing.Name = attr.Name
+				if attr.Description != "" {
+					existing.Description = attr.Description
+				}
+			}
+			r.colAttrs[id] = existing
+			return nil
+		}
+	}
+	r.colAttrs[cp.ID] = &cp
+	return nil
+}
+
+func (r *stubServiceSemanticRepo) ListTerms(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologyTerm, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*types.OntologyTerm
+	for _, term := range r.terms {
+		if term.TenantID == tenantID && term.DatabaseID == databaseID {
+			cp := *term
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
+func (r *stubServiceSemanticRepo) ListTableTerms(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologyTableTerm, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*types.OntologyTableTerm
+	for _, tt := range r.tableTerms {
+		if term := r.terms[tt.TermID]; term != nil && term.TenantID == tenantID && term.DatabaseID == databaseID {
+			cp := *tt
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
+func (r *stubServiceSemanticRepo) ListColumnAttributes(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologyColumnAttribute, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*types.OntologyColumnAttribute
+	for _, attr := range r.colAttrs {
+		if attr.TenantID == tenantID && attr.DatabaseID == databaseID {
+			cp := *attr
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
+func (r *stubServiceSemanticRepo) UpdateColumnAttributeDescription(_ context.Context, tenantID uint64, attrID, description string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if attr := r.colAttrs[attrID]; attr != nil && attr.TenantID == tenantID && !attr.Certified {
+		attr.Description = description
+	}
+	return nil
+}
+
+func (r *stubServiceSemanticRepo) ListTermFamilies(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologyTermFamily, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*types.OntologyTermFamily
+	for _, f := range r.families {
+		if f.TenantID == tenantID && f.DatabaseID == databaseID {
+			cp := *f
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
+func (r *stubServiceSemanticRepo) ReplaceTermFamilies(_ context.Context, tenantID uint64, databaseID string, families []*types.OntologyTermFamily) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var kept []*types.OntologyTermFamily
+	for _, f := range r.families {
+		if f.TenantID != tenantID || f.DatabaseID != databaseID {
+			kept = append(kept, f)
+		}
+	}
+	for _, f := range families {
+		cp := *f
+		cp.TenantID = tenantID
+		cp.DatabaseID = databaseID
+		kept = append(kept, &cp)
+	}
+	r.families = kept
+	return nil
+}
+
+func (r *stubServiceSemanticRepo) ListSemanticFKs(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologySemanticFK, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*types.OntologySemanticFK
+	for _, fk := range r.semanticFKs {
+		if fk.TenantID == tenantID && fk.DatabaseID == databaseID {
+			cp := *fk
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
+func (r *stubServiceSemanticRepo) ReplaceSemanticFKs(_ context.Context, tenantID uint64, databaseID string, fks []*types.OntologySemanticFK) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var kept []*types.OntologySemanticFK
+	for _, fk := range r.semanticFKs {
+		if fk.TenantID != tenantID || fk.DatabaseID != databaseID {
+			kept = append(kept, fk)
+		}
+	}
+	for _, fk := range fks {
+		cp := *fk
+		cp.TenantID = tenantID
+		cp.DatabaseID = databaseID
+		kept = append(kept, &cp)
+	}
+	r.semanticFKs = kept
+	return nil
+}
+
+type stubServiceDBService struct {
+	conn connector.Connector
+}
+
+func (s *stubServiceDBService) IsAvailable() bool { return true }
+func (s *stubServiceDBService) CreateDatabase(context.Context, uint64, *interfaces.OntologyDatabaseCreateInput) (*interfaces.OntologyDatabaseDTO, error) {
+	return nil, nil
+}
+func (s *stubServiceDBService) GetDatabase(context.Context, uint64, string) (*interfaces.OntologyDatabaseDTO, error) {
+	return nil, nil
+}
+func (s *stubServiceDBService) ListDatabases(context.Context, uint64) ([]*interfaces.OntologyDatabaseDTO, error) {
+	return nil, nil
+}
+func (s *stubServiceDBService) UpdateDatabase(context.Context, uint64, string, *interfaces.OntologyDatabaseUpdateInput) (*interfaces.OntologyDatabaseDTO, error) {
+	return nil, nil
+}
+func (s *stubServiceDBService) DeleteDatabase(context.Context, uint64, string) error {
+	return nil
+}
+func (s *stubServiceDBService) TestConnection(context.Context, *interfaces.OntologyConnectionTestInput) (*interfaces.OntologyConnectionTestResult, error) {
+	return nil, nil
+}
+func (s *stubServiceDBService) TestSavedConnection(context.Context, uint64, string) (*interfaces.OntologyConnectionTestResult, error) {
+	return nil, nil
+}
+func (s *stubServiceDBService) ListRemoteSchemas(context.Context, uint64, string) ([]string, error) {
+	return nil, nil
+}
+func (s *stubServiceDBService) OpenConnector(context.Context, uint64, string) (connector.Connector, error) {
+	return s.conn, nil
+}
+
+type stubServiceConnector struct {
+	catalog *stubOntologyCatalogRepo
+}
+
+func (c *stubServiceConnector) Dialect() string { return types.OntologyDialectPostgres }
+func (c *stubServiceConnector) Close() error    { return nil }
+func (c *stubServiceConnector) Ping(context.Context) error {
+	return nil
+}
+func (c *stubServiceConnector) ListSchemas(context.Context) ([]string, error) {
+	return []string{"public"}, nil
+}
+func (c *stubServiceConnector) ExtractCatalog(context.Context, []string) (*connector.CatalogSnapshot, error) {
+	isNotNull := false
+	return &connector.CatalogSnapshot{
+		Schemas: []connector.SchemaInfo{{Name: "public"}},
+		Tables: []connector.TableInfo{
+			{
+				Schema: "public", Name: "customers", TableType: connector.TableTypeBaseTable, PrimaryKeys: []string{"id"}, RowCountEst: 2,
+				Columns: []connector.ColumnInfo{
+					{Schema: "public", Table: "customers", Name: "id", DataType: "bigint", IsNullable: &isNotNull, OrdinalPosition: 1},
+					{Schema: "public", Table: "customers", Name: "name", DataType: "varchar(64)", IsNullable: &isNotNull, OrdinalPosition: 2},
+				},
+			},
+			{
+				Schema: "public", Name: "orders", TableType: connector.TableTypeBaseTable, PrimaryKeys: []string{"id"}, RowCountEst: 2,
+				Columns: []connector.ColumnInfo{
+					{Schema: "public", Table: "orders", Name: "id", DataType: "bigint", IsNullable: &isNotNull, OrdinalPosition: 1},
+					{Schema: "public", Table: "orders", Name: "customer_id", DataType: "bigint", IsNullable: &isNotNull, OrdinalPosition: 2},
+				},
+			},
+		},
+		ForeignKeys: []connector.ForeignKeyInfo{
+			{SourceSchema: "public", SourceTable: "orders", SourceColumn: "customer_id", TargetSchema: "public", TargetTable: "customers", TargetColumn: "id"},
+		},
+	}, nil
+}
+func (c *stubServiceConnector) SampleTable(_ context.Context, _, table string, _ []string, _ int) (*connector.QueryResult, error) {
+	if table == "customers" {
+		return &connector.QueryResult{Columns: []string{"id", "name"}, RowCount: 2, Rows: []map[string]any{{"id": 1, "name": "Alice"}, {"id": 2, "name": "Bob"}}}, nil
+	}
+	return &connector.QueryResult{Columns: []string{"id", "customer_id"}, RowCount: 2, Rows: []map[string]any{{"id": 10, "customer_id": 1}, {"id": 11, "customer_id": 2}}}, nil
+}
+func (c *stubServiceConnector) ProbeDistinctValues(context.Context, string, string, string, int, bool) ([]any, error) {
+	return []any{1, 2}, nil
+}
+func (c *stubServiceConnector) CountNonNullBatch(context.Context, string, string, []string) (map[string]int64, error) {
+	return map[string]int64{}, nil
+}
+func (c *stubServiceConnector) VerifyJoin(context.Context, string, string, string, string, string, string) (bool, error) {
+	return true, nil
+}
+func (c *stubServiceConnector) ExecuteReadOnly(context.Context, string, time.Duration, int) (*connector.QueryResult, error) {
+	return &connector.QueryResult{}, nil
+}
+
+type stubServiceChatModel struct{}
+
+func (m *stubServiceChatModel) Chat(_ context.Context, messages []chat.Message, _ *chat.ChatOptions) (*types.ChatResponse, error) {
+	sys := messages[0].Content
+	user := messages[1].Content
+	switch {
+	case strings.Contains(sys, "fk_suggestions"):
+		return &types.ChatResponse{Content: `{"fk_suggestions":[],"pk_column_names":["id"],"is_junction_table":false,"junction_table_rationale":"","not_useful_column_names":[]}`}, nil
+	case strings.Contains(sys, "documenting columns"):
+		return &types.ChatResponse{Content: `{"descriptions":[{"column_name":"id","description":"Primary key"},{"column_name":"name","description":"Customer name"}]}`}, nil
+	case strings.Contains(sys, "propose business Terms"):
+		if strings.Contains(user, "Table: customers") {
+			return &types.ChatResponse{Content: `{"terms":[{"name":"Customer","display_name":"Customer","description":"Customers entity","synonyms":["client"],"attributes":[{"source_column":"id","display_name":"ID"},{"source_column":"name","display_name":"Name"}]}]}`}, nil
+		}
+		return &types.ChatResponse{Content: `{"terms":[{"name":"Order","display_name":"Order","description":"Sales orders","synonyms":["purchase"],"attributes":[{"source_column":"id","display_name":"ID"}]}]}`}, nil
+	case strings.Contains(sys, "one-sentence business descriptions"):
+		return &types.ChatResponse{Content: `{"descriptions":[]}`}, nil
+	default:
+		return &types.ChatResponse{Content: `{}`}, nil
+	}
+}
+func (m *stubServiceChatModel) ChatStream(context.Context, []chat.Message, *chat.ChatOptions) (<-chan types.StreamResponse, error) {
+	return nil, errors.New("not implemented")
+}
+func (m *stubServiceChatModel) GetModelName() string { return "stub-chat" }
+func (m *stubServiceChatModel) GetModelID() string   { return "chat-1" }
+
+type stubServiceEmbedder struct{}
+
+func (e *stubServiceEmbedder) Embed(context.Context, string) ([]float32, error) {
+	return []float32{0.1, 0.2}, nil
+}
+func (e *stubServiceEmbedder) BatchEmbed(_ context.Context, texts []string) ([][]float32, error) {
+	out := make([][]float32, len(texts))
+	for i := range texts {
+		out[i] = []float32{0.1, 0.2}
+	}
+	return out, nil
+}
+func (e *stubServiceEmbedder) GetModelName() string { return "stub-emb" }
+func (e *stubServiceEmbedder) GetDimensions() int   { return 2 }
+func (e *stubServiceEmbedder) GetModelID() string   { return "emb-1" }
+func (e *stubServiceEmbedder) BatchEmbedWithPool(ctx context.Context, _ embedding.Embedder, texts []string) ([][]float32, error) {
+	return e.BatchEmbed(ctx, texts)
+}
+
+type stubServiceModelSvc struct{ interfaces.ModelService }
+
+func (s *stubServiceModelSvc) GetChatModel(context.Context, string) (chat.Chat, error) {
+	return &stubServiceChatModel{}, nil
+}
+func (s *stubServiceModelSvc) GetEmbeddingModel(context.Context, string) (embedding.Embedder, error) {
+	return &stubServiceEmbedder{}, nil
+}
+func (s *stubServiceModelSvc) GetRerankModel(context.Context, string) (rerank.Reranker, error) {
+	return nil, nil
+}
+func (s *stubServiceModelSvc) GetVLMModel(context.Context, string) (vlm.VLM, error) {
+	return nil, nil
+}
+
+type stubServiceVectorStore struct {
+	mu      sync.Mutex
+	records map[string]vector.Record
+}
+
+func (s *stubServiceVectorStore) IsAvailable() bool { return true }
+func (s *stubServiceVectorStore) UpsertBatch(_ context.Context, records []vector.Record) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.records == nil {
+		s.records = make(map[string]vector.Record)
+	}
+	for _, r := range records {
+		s.records[r.ObjectType+":"+r.ObjectID] = r
+	}
+	return nil
+}
+func (s *stubServiceVectorStore) DeleteByDatabase(context.Context, uint64, string, ...string) error {
+	return nil
+}
+func (s *stubServiceVectorStore) DeleteByObjectTypeNotIn(context.Context, uint64, string, string, []string) error {
+	return nil
+}
+func (s *stubServiceVectorStore) Search(context.Context, []float32, vector.SearchFilter, int) ([]vector.SearchHit, error) {
+	return nil, nil
+}
+
+func TestOntologyCompileService_EndToEndPipelineAndBrowseAPIs(t *testing.T) {
+	ctx := context.Background()
+	dbRepo := newStubOntologyDBRepo(true)
+	catalogRepo := newStubOntologyCatalogRepo(true, dbRepo)
+	semanticRepo := newStubServiceSemanticRepo(true, catalogRepo)
+	vecStore := &stubServiceVectorStore{}
+	enqueuer := &stubOntologyTaskEnqueuer{}
+
+	svc := NewOntologyCompileService(dbRepo, catalogRepo, enqueuer)
+	svc.SetSemanticRepository(semanticRepo)
+
+	dbEntity := &types.OntologyDatabase{
+		ID:               "db-e2e",
+		TenantID:         10,
+		Name:             "sales-e2e",
+		Dialect:          types.OntologyDialectPostgres,
+		Host:             "db.internal",
+		Port:             5432,
+		DatabaseName:     "sales",
+		Username:         "ro",
+		ChatModelID:      "chat-1",
+		EmbeddingModelID: "emb-1",
+		CompileStatus:    types.OntologyCompileStatusIdle,
+	}
+	require.NoError(t, dbRepo.Create(ctx, dbEntity))
+
+	pipeline := BuildOntologyCompilePipeline(
+		&stubServiceDBService{conn: &stubServiceConnector{catalog: catalogRepo}},
+		catalogRepo,
+		semanticRepo,
+		vecStore,
+		&stubServiceModelSvc{},
+	)
+	svc.SetPipeline(pipeline)
+
+	// 1. 触发全量编译并通过 Worker Handle 跑通 Stage 1 -> 2 -> 3
+	run, err := svc.TriggerCompile(ctx, 10, "db-e2e", types.OntologyCompileModeFull)
+	require.NoError(t, err)
+	require.Len(t, enqueuer.tasks, 1)
+
+	require.NoError(t, svc.Handle(ctx, enqueuer.tasks[0].task))
+
+	status, err := svc.GetCompileStatus(ctx, 10, "db-e2e")
+	require.NoError(t, err)
+	require.Equal(t, types.OntologyCompileStatusSucceeded, status.CompileStatus)
+	require.NotNil(t, status.LastCompiledAt)
+	require.NotNil(t, status.LatestRun)
+	require.Equal(t, run.ID, status.LatestRun.ID)
+	require.Equal(t, types.OntologyCompileStatusSucceeded, status.LatestRun.Status)
+	require.Equal(t, types.OntologyCompileStageCrossTable, status.LatestRun.Stage)
+	require.Equal(t, 100, status.LatestRun.Progress)
+
+	// 2. GetCatalog：树状返回、搜索过滤、分页与跨租户隔离
+	cat, err := svc.GetCatalog(ctx, 10, "db-e2e", &interfaces.OntologyCatalogQuery{Schema: "public", Page: 1, PageSize: 10})
+	require.NoError(t, err)
+	require.Equal(t, 1, cat.TotalSchemas)
+	require.Equal(t, 2, cat.TotalTables)
+	require.Len(t, cat.Schemas, 1)
+	require.Equal(t, "public", cat.Schemas[0].Name)
+	require.Len(t, cat.Schemas[0].Tables, 2)
+
+	catFiltered, err := svc.GetCatalog(ctx, 10, "db-e2e", &interfaces.OntologyCatalogQuery{Search: "customers"})
+	require.NoError(t, err)
+	require.Equal(t, 1, catFiltered.TotalTables)
+	require.Equal(t, "customers", catFiltered.Schemas[0].Tables[0].Name)
+
+	_, err = svc.GetCatalog(ctx, 99, "db-e2e", nil)
+	require.ErrorIs(t, err, types.ErrOntologyDatabaseNotFound)
+
+	// 3. GetTerms：返回 Terms、关联表/属性与声明语义外键
+	termsDTO, err := svc.GetTerms(ctx, 10, "db-e2e", &interfaces.OntologyTermsQuery{Search: "customer", Page: 1, PageSize: 10})
+	require.NoError(t, err)
+	require.Equal(t, 1, termsDTO.TotalTerms)
+	require.Len(t, termsDTO.Terms, 1)
+	require.Equal(t, "Customer", termsDTO.Terms[0].Name)
+	require.Len(t, termsDTO.Terms[0].Tables, 1)
+	require.Len(t, termsDTO.Terms[0].Attributes, 2)
+	require.Len(t, termsDTO.SemanticFKs, 1)
+	require.Equal(t, types.OntologyFKSourceDeclared, termsDTO.SemanticFKs[0].SourceType)
+	require.Equal(t, "orders", termsDTO.SemanticFKs[0].SourceTable)
+	require.Equal(t, "customers", termsDTO.SemanticFKs[0].TargetTable)
+
+	// 4. Lite 模式 / semanticRepo 不可用安全降级
+	svc.SetSemanticRepository(newStubServiceSemanticRepo(false, catalogRepo))
+	_, err = svc.GetTerms(ctx, 10, "db-e2e", nil)
+	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
 }

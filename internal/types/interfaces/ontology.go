@@ -168,11 +168,149 @@ type OntologyCompileRequest struct {
 // OntologyCompilePipeline 定义离线语义本体编译的实际执行管线函数签名。
 type OntologyCompilePipeline func(ctx context.Context, req OntologyCompileRequest, reporter OntologyCompileProgressReporter) (types.JSONMap, error)
 
-// OntologyCompileService 定义离线语义本体编译任务调度、防重入状态机与执行入口接口。
+// OntologySemanticRepository 定义 Stage 2/3 语义产物（术语、表族、列属性与语义外键）持久化与浏览接口。
+type OntologySemanticRepository interface {
+	IsAvailable() bool
+
+	// Stage 2 Per-Table 语义产物操作（与 compiler.TableSemanticStore 对齐）
+	HasNonFallbackTermForTable(ctx context.Context, tenantID uint64, tableID string) (bool, error)
+	ResetTableUncertifiedSemantics(ctx context.Context, tenantID uint64, databaseID, tableID string) error
+	SetTableJunctionFlag(ctx context.Context, tenantID uint64, tableID string, isJunction bool) error
+	UpdateColumnSemantics(ctx context.Context, tenantID uint64, columnID, description string, isNotUseful bool) error
+	UpsertTableTerm(ctx context.Context, tableID string, term *types.OntologyTerm) (*types.OntologyTerm, error)
+	UpsertColumnAttribute(ctx context.Context, attr *types.OntologyColumnAttribute) error
+
+	// Stage 3 Cross-Table 语义产物操作与浏览查询
+	ListTerms(ctx context.Context, tenantID uint64, databaseID string) ([]*types.OntologyTerm, error)
+	ListTableTerms(ctx context.Context, tenantID uint64, databaseID string) ([]*types.OntologyTableTerm, error)
+	ListColumnAttributes(ctx context.Context, tenantID uint64, databaseID string) ([]*types.OntologyColumnAttribute, error)
+	UpdateColumnAttributeDescription(ctx context.Context, tenantID uint64, attrID, description string) error
+	ListTermFamilies(ctx context.Context, tenantID uint64, databaseID string) ([]*types.OntologyTermFamily, error)
+	ReplaceTermFamilies(ctx context.Context, tenantID uint64, databaseID string, families []*types.OntologyTermFamily) error
+	ListSemanticFKs(ctx context.Context, tenantID uint64, databaseID string) ([]*types.OntologySemanticFK, error)
+	ReplaceSemanticFKs(ctx context.Context, tenantID uint64, databaseID string, fks []*types.OntologySemanticFK) error
+}
+
+// OntologyCatalogQuery 描述物理目录树浏览与过滤分页参数。
+type OntologyCatalogQuery struct {
+	Schema   string `form:"schema" json:"schema"`
+	Search   string `form:"search" json:"search"`
+	Page     int    `form:"page" json:"page"`
+	PageSize int    `form:"page_size" json:"page_size"`
+}
+
+// OntologyCatalogTableDTO 描述物理目录树中的单张表及其列和画像统计。
+type OntologyCatalogTableDTO struct {
+	ID                   string                  `json:"id"`
+	SchemaID             string                  `json:"schema_id"`
+	SchemaName           string                  `json:"schema_name"`
+	Name                 string                  `json:"name"`
+	TableType            string                  `json:"table_type"`
+	PK                   []string                `json:"pk"`
+	IsJunctionTable      bool                    `json:"is_junction_table"`
+	RowCountEst          int64                   `json:"row_count_est"`
+	Description          string                  `json:"description"`
+	DescriptionCertified bool                    `json:"description_certified"`
+	Columns              []*types.OntologyColumn `json:"columns"`
+}
+
+// OntologyCatalogSchemaDTO 描述物理目录树中的单个 Schema 及其下属表列表。
+type OntologyCatalogSchemaDTO struct {
+	ID          string                    `json:"id"`
+	Name        string                    `json:"name"`
+	Description string                    `json:"description"`
+	TableCount  int                       `json:"table_count"`
+	Tables      []OntologyCatalogTableDTO `json:"tables"`
+}
+
+// OntologyCatalogDTO 描述数据源的树状物理目录及分页元数据。
+type OntologyCatalogDTO struct {
+	DatabaseID   string                     `json:"database_id"`
+	TotalSchemas int                        `json:"total_schemas"`
+	TotalTables  int                        `json:"total_tables"`
+	Page         int                        `json:"page"`
+	PageSize     int                        `json:"page_size"`
+	Schemas      []OntologyCatalogSchemaDTO `json:"schemas"`
+}
+
+// OntologyTermsQuery 描述语义本体浏览的搜索与分页参数。
+type OntologyTermsQuery struct {
+	Search   string `form:"search" json:"search"`
+	Page     int    `form:"page" json:"page"`
+	PageSize int    `form:"page_size" json:"page_size"`
+}
+
+// OntologyTermTableRefDTO 描述绑定到术语的物理表简要引用。
+type OntologyTermTableRefDTO struct {
+	TableID         string `json:"table_id"`
+	SchemaName      string `json:"schema_name"`
+	TableName       string `json:"table_name"`
+	IsJunctionTable bool   `json:"is_junction_table"`
+}
+
+// OntologyColumnAttributeDTO 描述术语下挂载的物理列属性及所属表列信息。
+type OntologyColumnAttributeDTO struct {
+	ID          string `json:"id"`
+	TermID      string `json:"term_id"`
+	ColumnID    string `json:"column_id"`
+	TableID     string `json:"table_id"`
+	SchemaName  string `json:"schema_name"`
+	TableName   string `json:"table_name"`
+	ColumnName  string `json:"column_name"`
+	DataType    string `json:"data_type"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Certified   bool   `json:"certified"`
+}
+
+// OntologyTermDetailDTO 描述单个业务术语及其关联表和列属性列表。
+type OntologyTermDetailDTO struct {
+	ID               string                       `json:"id"`
+	Name             string                       `json:"name"`
+	DisplayName      string                       `json:"display_name"`
+	Description      string                       `json:"description"`
+	Synonyms         []string                     `json:"synonyms"`
+	GenerationStatus string                       `json:"generation_status"`
+	Certified        bool                         `json:"certified"`
+	Tables           []OntologyTermTableRefDTO    `json:"tables"`
+	Attributes       []OntologyColumnAttributeDTO `json:"attributes"`
+}
+
+// OntologySemanticFKDTO 描述已确认的语义外键关系及源/目标表列名称。
+type OntologySemanticFKDTO struct {
+	ID             string `json:"id"`
+	SourceColumnID string `json:"source_column_id"`
+	SourceSchema   string `json:"source_schema"`
+	SourceTable    string `json:"source_table"`
+	SourceColumn   string `json:"source_column"`
+	TargetColumnID string `json:"target_column_id"`
+	TargetSchema   string `json:"target_schema"`
+	TargetTable    string `json:"target_table"`
+	TargetColumn   string `json:"target_column"`
+	SourceType     string `json:"source_type"`
+	IsDataBacked   bool   `json:"is_data_backed"`
+	IsDefaultJoin  bool   `json:"is_default_join"`
+}
+
+// OntologyTermsDTO 描述数据源编译产出的业务术语、同构表族与语义外键视图。
+type OntologyTermsDTO struct {
+	DatabaseID   string                      `json:"database_id"`
+	TotalTerms   int                         `json:"total_terms"`
+	Page         int                         `json:"page"`
+	PageSize     int                         `json:"page_size"`
+	Terms        []OntologyTermDetailDTO     `json:"terms"`
+	TermFamilies []*types.OntologyTermFamily `json:"term_families"`
+	SemanticFKs  []OntologySemanticFKDTO     `json:"semantic_fks"`
+}
+
+// OntologyCompileService 定义离线语义本体编译任务调度、防重入状态机、执行入口与结果浏览接口。
 type OntologyCompileService interface {
 	IsAvailable() bool
 	TriggerCompile(ctx context.Context, tenantID uint64, databaseID, mode string) (*types.OntologyCompilationRun, error)
 	GetCompileStatus(ctx context.Context, tenantID uint64, databaseID string) (*OntologyCompileStatusDTO, error)
+	GetCatalog(ctx context.Context, tenantID uint64, databaseID string, query *OntologyCatalogQuery) (*OntologyCatalogDTO, error)
+	GetTerms(ctx context.Context, tenantID uint64, databaseID string, query *OntologyTermsQuery) (*OntologyTermsDTO, error)
 	Handle(ctx context.Context, t *asynq.Task) error
 	SetPipeline(pipeline OntologyCompilePipeline)
+	SetSemanticRepository(repo OntologySemanticRepository)
 }

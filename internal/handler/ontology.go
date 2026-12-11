@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 
@@ -11,18 +12,29 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// OntologyHandler 处理智能问数外部业务数据库连接与目录管理 HTTP 请求。
+// OntologyHandler 处理智能问数外部业务数据库连接、离线编译与目录/本体浏览 HTTP 请求。
 type OntologyHandler struct {
-	dbService interfaces.OntologyDatabaseService
+	dbService      interfaces.OntologyDatabaseService
+	compileService interfaces.OntologyCompileService
 }
 
 // NewOntologyHandler 创建 OntologyHandler 实例。
-func NewOntologyHandler(dbService interfaces.OntologyDatabaseService) *OntologyHandler {
-	return &OntologyHandler{dbService: dbService}
+func NewOntologyHandler(
+	dbService interfaces.OntologyDatabaseService,
+	compileService interfaces.OntologyCompileService,
+) *OntologyHandler {
+	return &OntologyHandler{
+		dbService:      dbService,
+		compileService: compileService,
+	}
 }
 
 type ontologySchemasPayload struct {
 	Schemas []string `json:"schemas"`
+}
+
+type ontologyCompileTriggerPayload struct {
+	Mode string `json:"mode"`
 }
 
 func (h *OntologyHandler) callerIdentity(c *gin.Context) (uint64, string, bool) {
@@ -40,6 +52,14 @@ func (h *OntologyHandler) callerIdentity(c *gin.Context) (uint64, string, bool) 
 
 func (h *OntologyHandler) ensureAvailable(c *gin.Context) bool {
 	if h == nil || h.dbService == nil || !h.dbService.IsAvailable() {
+		_ = c.Error(apperrors.NewServiceUnavailableError(types.ErrOntologyUnavailable.Error()))
+		return false
+	}
+	return true
+}
+
+func (h *OntologyHandler) ensureCompileAvailable(c *gin.Context) bool {
+	if h == nil || h.compileService == nil || !h.compileService.IsAvailable() {
 		_ = c.Error(apperrors.NewServiceUnavailableError(types.ErrOntologyUnavailable.Error()))
 		return false
 	}
@@ -345,5 +365,171 @@ func (h *OntologyHandler) ListRemoteSchemas(c *gin.Context) {
 		"data": ontologySchemasPayload{
 			Schemas: schemas,
 		},
+	})
+}
+
+// TriggerCompile godoc
+// @Summary      Trigger ontology compilation
+// @Description  Enqueue an asynchronous offline ontology compilation job (incremental or full)
+// @Tags         Ontology
+// @Accept       json
+// @Produce      json
+// @Param        id       path      string                        true   "Database ID"
+// @Param        request  body      ontologyCompileTriggerPayload false  "Compile mode (incremental | full)"
+// @Success      202      {object}  handler.DataResponse{data=types.OntologyCompilationRun}  "Accepted compilation run"
+// @Failure      400      {object}  errors.AppError  "Invalid request"
+// @Failure      401      {object}  errors.AppError  "Unauthorized"
+// @Failure      404      {object}  errors.AppError  "Database not found"
+// @Failure      409      {object}  errors.AppError  "Compilation already in progress"
+// @Failure      503      {object}  errors.AppError  "Ontology service unavailable"
+// @Security     Bearer
+// @Security     ApiKeyAuth
+// @Router       /ontology/databases/{id}/compile [post]
+func (h *OntologyHandler) TriggerCompile(c *gin.Context) {
+	tenantID, _, ok := h.callerIdentity(c)
+	if !ok || !h.ensureCompileAvailable(c) {
+		return
+	}
+	id := strings.TrimSpace(c.Param("id"))
+	if id == "" {
+		_ = c.Error(apperrors.NewBadRequestError("database id is required"))
+		return
+	}
+	var req ontologyCompileTriggerPayload
+	if c.Request != nil && c.Request.Body != nil {
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+			_ = c.Error(apperrors.NewBadRequestError(err.Error()))
+			return
+		}
+	}
+	run, err := h.compileService.TriggerCompile(c.Request.Context(), tenantID, id, req.Mode)
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{
+		"success": true,
+		"data":    run,
+	})
+}
+
+// GetCompileStatus godoc
+// @Summary      Get ontology compilation status
+// @Description  Retrieve current compilation state and recent compilation runs for a database
+// @Tags         Ontology
+// @Produce      json
+// @Param        id   path      string  true  "Database ID"
+// @Success      200  {object}  handler.DataResponse{data=interfaces.OntologyCompileStatusDTO}  "Compilation status"
+// @Failure      401  {object}  errors.AppError  "Unauthorized"
+// @Failure      404  {object}  errors.AppError  "Database not found"
+// @Failure      503  {object}  errors.AppError  "Ontology service unavailable"
+// @Security     Bearer
+// @Security     ApiKeyAuth
+// @Router       /ontology/databases/{id}/compile/status [get]
+func (h *OntologyHandler) GetCompileStatus(c *gin.Context) {
+	tenantID, _, ok := h.callerIdentity(c)
+	if !ok || !h.ensureCompileAvailable(c) {
+		return
+	}
+	id := strings.TrimSpace(c.Param("id"))
+	if id == "" {
+		_ = c.Error(apperrors.NewBadRequestError("database id is required"))
+		return
+	}
+	status, err := h.compileService.GetCompileStatus(c.Request.Context(), tenantID, id)
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    status,
+	})
+}
+
+// GetCatalog godoc
+// @Summary      Browse ontology physical catalog
+// @Description  Return schemas, tables, columns and SQL profile statistics in a paginated tree
+// @Tags         Ontology
+// @Produce      json
+// @Param        id         path      string  true   "Database ID"
+// @Param        schema     query     string  false  "Filter by schema name"
+// @Param        search     query     string  false  "Search schema, table, or column name"
+// @Param        page       query     int     false  "Page number (default 1)"
+// @Param        page_size  query     int     false  "Page size (default 50, max 200)"
+// @Success      200        {object}  handler.DataResponse{data=interfaces.OntologyCatalogDTO}  "Catalog tree"
+// @Failure      400        {object}  errors.AppError  "Invalid query parameters"
+// @Failure      401        {object}  errors.AppError  "Unauthorized"
+// @Failure      404        {object}  errors.AppError  "Database not found"
+// @Failure      503        {object}  errors.AppError  "Ontology service unavailable"
+// @Security     Bearer
+// @Security     ApiKeyAuth
+// @Router       /ontology/databases/{id}/catalog [get]
+func (h *OntologyHandler) GetCatalog(c *gin.Context) {
+	tenantID, _, ok := h.callerIdentity(c)
+	if !ok || !h.ensureCompileAvailable(c) {
+		return
+	}
+	id := strings.TrimSpace(c.Param("id"))
+	if id == "" {
+		_ = c.Error(apperrors.NewBadRequestError("database id is required"))
+		return
+	}
+	var query interfaces.OntologyCatalogQuery
+	if err := c.ShouldBindQuery(&query); err != nil {
+		_ = c.Error(apperrors.NewBadRequestError(err.Error()))
+		return
+	}
+	catalog, err := h.compileService.GetCatalog(c.Request.Context(), tenantID, id, &query)
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    catalog,
+	})
+}
+
+// GetTerms godoc
+// @Summary      Browse ontology semantic terms
+// @Description  Return compiled business Terms, linked tables/attributes, term families, and semantic FKs
+// @Tags         Ontology
+// @Produce      json
+// @Param        id         path      string  true   "Database ID"
+// @Param        search     query     string  false  "Search term, synonym, or column attribute"
+// @Param        page       query     int     false  "Page number (default 1)"
+// @Param        page_size  query     int     false  "Page size (default 50, max 200)"
+// @Success      200        {object}  handler.DataResponse{data=interfaces.OntologyTermsDTO}  "Semantic terms view"
+// @Failure      400        {object}  errors.AppError  "Invalid query parameters"
+// @Failure      401        {object}  errors.AppError  "Unauthorized"
+// @Failure      404        {object}  errors.AppError  "Database not found"
+// @Failure      503        {object}  errors.AppError  "Ontology service unavailable"
+// @Security     Bearer
+// @Security     ApiKeyAuth
+// @Router       /ontology/databases/{id}/terms [get]
+func (h *OntologyHandler) GetTerms(c *gin.Context) {
+	tenantID, _, ok := h.callerIdentity(c)
+	if !ok || !h.ensureCompileAvailable(c) {
+		return
+	}
+	id := strings.TrimSpace(c.Param("id"))
+	if id == "" {
+		_ = c.Error(apperrors.NewBadRequestError("database id is required"))
+		return
+	}
+	var query interfaces.OntologyTermsQuery
+	if err := c.ShouldBindQuery(&query); err != nil {
+		_ = c.Error(apperrors.NewBadRequestError(err.Error()))
+		return
+	}
+	terms, err := h.compileService.GetTerms(c.Request.Context(), tenantID, id, &query)
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    terms,
 	})
 }

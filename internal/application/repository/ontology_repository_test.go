@@ -423,3 +423,133 @@ func TestOntologyCatalogRepository_TryStartCompilationRun_AtomicLocking(t *testi
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
+
+func TestOntologySemanticRepository_LiteDegradation(t *testing.T) {
+	ctx := context.Background()
+	sqliteDB := newOntologySQLiteDB(t)
+	repo := NewOntologySemanticRepository(sqliteDB)
+	require.False(t, repo.IsAvailable())
+
+	_, err := repo.HasNonFallbackTermForTable(ctx, 1, "tbl-1")
+	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+
+	err = repo.ResetTableUncertifiedSemantics(ctx, 1, "db-1", "tbl-1")
+	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+
+	err = repo.SetTableJunctionFlag(ctx, 1, "tbl-1", true)
+	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+
+	err = repo.UpdateColumnSemantics(ctx, 1, "col-1", "desc", false)
+	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+
+	_, err = repo.UpsertTableTerm(ctx, "tbl-1", &types.OntologyTerm{TenantID: 1, DatabaseID: "db-1", Name: "orders"})
+	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+
+	err = repo.UpsertColumnAttribute(ctx, &types.OntologyColumnAttribute{
+		TenantID: 1, DatabaseID: "db-1", TermID: "t-1", ColumnID: "c-1", Name: "order_id",
+	})
+	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+
+	_, err = repo.ListTerms(ctx, 1, "db-1")
+	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+
+	_, err = repo.ListTableTerms(ctx, 1, "db-1")
+	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+
+	_, err = repo.ListColumnAttributes(ctx, 1, "db-1")
+	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+
+	err = repo.UpdateColumnAttributeDescription(ctx, 1, "attr-1", "desc")
+	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+
+	_, err = repo.ListTermFamilies(ctx, 1, "db-1")
+	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+
+	err = repo.ReplaceTermFamilies(ctx, 1, "db-1", nil)
+	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+
+	_, err = repo.ListSemanticFKs(ctx, 1, "db-1")
+	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+
+	err = repo.ReplaceSemanticFKs(ctx, 1, "db-1", nil)
+	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+}
+
+func TestOntologySemanticRepository_PostgresOperations(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("UpdateColumnSemantics protects description_certified and filters tenant_id", func(t *testing.T) {
+		db, mock := newOntologyPostgresMockDB(t)
+		repo := NewOntologySemanticRepository(db)
+		require.True(t, repo.IsAvailable())
+
+		mock.ExpectExec(`UPDATE "ont_columns" SET "description"=CASE WHEN description_certified THEN description ELSE \$1 END,"is_not_useful"=\$2,"updated_at"=\$3 WHERE tenant_id = \$4 AND id = \$5`).
+			WithArgs("auto desc", true, sqlmock.AnyArg(), uint64(42), "col-1").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		require.NoError(t, repo.UpdateColumnSemantics(ctx, 42, "col-1", "auto desc", true))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("UpdateColumnAttributeDescription skips certified attributes and enforces tenant isolation", func(t *testing.T) {
+		db, mock := newOntologyPostgresMockDB(t)
+		repo := NewOntologySemanticRepository(db)
+
+		mock.ExpectExec(`UPDATE "ont_column_attributes" SET "description"=\$1,"updated_at"=\$2 WHERE tenant_id = \$3 AND id = \$4 AND certified = FALSE`).
+			WithArgs("One sentence description.", sqlmock.AnyArg(), uint64(42), "attr-1").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		require.NoError(t, repo.UpdateColumnAttributeDescription(ctx, 42, "attr-1", "One sentence description."))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("ReplaceTermFamilies replaces rows inside transaction scoped by tenant and database", func(t *testing.T) {
+		db, mock := newOntologyPostgresMockDB(t)
+		repo := NewOntologySemanticRepository(db)
+
+		mock.ExpectBegin()
+		mock.ExpectExec(`DELETE FROM "ont_term_families" WHERE tenant_id = \$1 AND database_id = \$2`).
+			WithArgs(uint64(42), "db-1").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`INSERT INTO "ont_term_families"`).
+			WillReturnRows(sqlmock.NewRows([]string{"term_ids"}).AddRow(`["term-1","term-2"]`))
+		mock.ExpectCommit()
+
+		err := repo.ReplaceTermFamilies(ctx, 42, "db-1", []*types.OntologyTermFamily{
+			{
+				ID:      "fam-1",
+				Name:    "orders",
+				Pattern: "orders_*",
+				TermIDs: types.OntologyStringList{"term-1", "term-2"},
+			},
+		})
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("ReplaceSemanticFKs replaces rows inside transaction scoped by tenant and database", func(t *testing.T) {
+		db, mock := newOntologyPostgresMockDB(t)
+		repo := NewOntologySemanticRepository(db)
+
+		mock.ExpectBegin()
+		mock.ExpectExec(`DELETE FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2`).
+			WithArgs(uint64(42), "db-1").
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`INSERT INTO "ont_semantic_fks"`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		err := repo.ReplaceSemanticFKs(ctx, 42, "db-1", []*types.OntologySemanticFK{
+			{
+				ID:             "sfk-1",
+				SourceColumnID: "col-order-cust",
+				TargetColumnID: "col-cust-id",
+				SourceType:     types.OntologyFKSourceInferred,
+				IsDataBacked:   true,
+				IsDefaultJoin:  true,
+			},
+		})
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
