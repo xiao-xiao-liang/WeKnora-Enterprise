@@ -44,6 +44,7 @@ type AgentEngine struct {
 	chatModel            chat.Chat
 	eventBus             *event.EventBus
 	knowledgeBasesInfo   []*KnowledgeBaseInfo    // Detailed knowledge base information for prompt
+	ontologyDatabases    []*OntologyDatabaseInfo // 当前轮次绑定的外部业务数据库元信息
 	selectedDocs         []*SelectedDocumentInfo // User-selected documents (via @ mention)
 	pinnedMCPServices    []*PinnedMCPServiceInfo // User @mentioned MCP services for this turn
 	pinnedSkills         []*PinnedSkillInfo      // User @mentioned skills for this turn
@@ -179,6 +180,14 @@ func (e *AgentEngine) SetPageContext(page *PageContextInfo) {
 // keeps the one in the system prompt.
 func (e *AgentEngine) SetAssistantName(name string) {
 	e.assistantName = name
+}
+
+// SetOntologyDatabases 设置本轮对话已鉴权绑定的外部业务数据库元信息，用于渲染 runtime_context。
+func (e *AgentEngine) SetOntologyDatabases(dbs []*OntologyDatabaseInfo) {
+	if e == nil {
+		return
+	}
+	e.ontologyDatabases = dbs
 }
 
 // SetPinnedMentions sets per-turn @mention scope for MCP services and skills.

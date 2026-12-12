@@ -93,13 +93,13 @@ import (
 	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
 	infra_web_search "github.com/Tencent/WeKnora/internal/infrastructure/web_search"
 	"github.com/Tencent/WeKnora/internal/logger"
-	"github.com/Tencent/WeKnora/internal/ontology/vector"
 	"github.com/Tencent/WeKnora/internal/mcp"
 	"github.com/Tencent/WeKnora/internal/mcpserver"
 	"github.com/Tencent/WeKnora/internal/models/api"
 	"github.com/Tencent/WeKnora/internal/models/embedding"
 	"github.com/Tencent/WeKnora/internal/models/limiter" // register built-in vendors
 	"github.com/Tencent/WeKnora/internal/models/utils/ollama"
+	"github.com/Tencent/WeKnora/internal/ontology/vector"
 	"github.com/Tencent/WeKnora/internal/router"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/sandbox/admission"
@@ -762,6 +762,30 @@ func BuildContainer(container *dig.Container) *dig.Container {
 		compileSvc.SetPipeline(service.BuildOntologyCompilePipeline(dbSvc, catalogRepo, semanticRepo, vecStore, modelSvc))
 	}))
 	must(container.Invoke(func(
+		agents interfaces.AgentService,
+		sessions interfaces.SessionService,
+		customAgents interfaces.CustomAgentService,
+		dbSvc interfaces.OntologyDatabaseService,
+		catalogRepo interfaces.OntologyCatalogRepository,
+		vecStore vector.Store,
+	) {
+		if s, ok := agents.(interface {
+			SetOntologyDependencies(interfaces.OntologyDatabaseService, interfaces.OntologyCatalogRepository, vector.Store)
+		}); ok {
+			s.SetOntologyDependencies(dbSvc, catalogRepo, vecStore)
+		}
+		if s, ok := sessions.(interface {
+			SetOntologyDatabaseService(interfaces.OntologyDatabaseService)
+		}); ok {
+			s.SetOntologyDatabaseService(dbSvc)
+		}
+		if s, ok := customAgents.(interface {
+			SetOntologyDatabaseService(interfaces.OntologyDatabaseService)
+		}); ok {
+			s.SetOntologyDatabaseService(dbSvc)
+		}
+	}))
+	must(container.Invoke(func(
 		sessions *session.Handler, mcp *handler.MCPServiceHandler,
 		broker *hitl.Broker, runs *service.SuspendedRunService, rewind *service.SessionRewindService,
 		collaboration *service.AgentCollaboration, automations *service.AutomationService,
@@ -851,13 +875,19 @@ func BuildContainer(container *dig.Container) *dig.Container {
 		kgH *handler.KnowledgeHandler,
 		wikiH *handler.WikiPageHandler,
 	) {
-		if s, ok := kbSvc.(interface{ SetEnterpriseACLEngine(interfaces.EnterprisePermissionEngine) }); ok {
+		if s, ok := kbSvc.(interface {
+			SetEnterpriseACLEngine(interfaces.EnterprisePermissionEngine)
+		}); ok {
 			s.SetEnterpriseACLEngine(engine)
 		}
-		if s, ok := sessSvc.(interface{ SetEnterpriseACLEngine(interfaces.EnterprisePermissionEngine) }); ok {
+		if s, ok := sessSvc.(interface {
+			SetEnterpriseACLEngine(interfaces.EnterprisePermissionEngine)
+		}); ok {
 			s.SetEnterpriseACLEngine(engine)
 		}
-		if s, ok := graphSvc.(interface{ SetEnterpriseACLEngine(interfaces.EnterprisePermissionEngine) }); ok {
+		if s, ok := graphSvc.(interface {
+			SetEnterpriseACLEngine(interfaces.EnterprisePermissionEngine)
+		}); ok {
 			s.SetEnterpriseACLEngine(engine)
 		}
 		if kbH != nil {

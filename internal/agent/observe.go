@@ -617,6 +617,18 @@ func buildRuntimeContextBlock(
 	page *PageContextInfo,
 	assistantName string,
 ) string {
+	return buildRuntimeContextBlockWithOntology(sessionID, kbs, docs, origin, page, assistantName, nil)
+}
+
+func buildRuntimeContextBlockWithOntology(
+	sessionID string,
+	kbs []*KnowledgeBaseInfo,
+	docs []*SelectedDocumentInfo,
+	origin *QuestionOriginInfo,
+	page *PageContextInfo,
+	assistantName string,
+	ontologyDBs []*OntologyDatabaseInfo,
+) string {
 	var sb strings.Builder
 	sb.WriteString("<runtime_context scope=\"this_turn\">\n")
 	fmt.Fprintf(&sb, "  <current_time>%s</current_time>\n", time.Now().Format("2006-01-02"))
@@ -663,11 +675,51 @@ func buildRuntimeContextBlock(
 		sb.WriteString("  </pinned_documents>\n")
 	}
 
+	writeOntologyDatabases(&sb, ontologyDBs)
 	writeQuestionOrigin(&sb, origin)
 	writePageContext(&sb, page)
 
 	sb.WriteString("</runtime_context>")
 	return sb.String()
+}
+
+// writeOntologyDatabases 将本轮已鉴权的外部业务数据库元信息写入 runtime_context，
+// 供智能问数工具按库路由检索与指定 database_id。
+func writeOntologyDatabases(sb *strings.Builder, dbs []*OntologyDatabaseInfo) {
+	valid := make([]*OntologyDatabaseInfo, 0, len(dbs))
+	for _, db := range dbs {
+		if db == nil || strings.TrimSpace(db.ID) == "" {
+			continue
+		}
+		valid = append(valid, db)
+	}
+	if len(valid) == 0 {
+		return
+	}
+	sb.WriteString("  <bound_ontology_databases scope=\"authoritative_for_this_turn\">\n")
+	for _, db := range valid {
+		name := formatDocSummary(db.Name, 160)
+		if name == "-" {
+			name = db.ID
+		}
+		fmt.Fprintf(sb, "    <database id=\"%s\" name=\"%s\"",
+			escapeXMLAttr(strings.TrimSpace(db.ID)), escapeXMLAttr(name))
+		if dialect := strings.TrimSpace(db.Dialect); dialect != "" {
+			fmt.Fprintf(sb, " dialect=\"%s\"", escapeXMLAttr(dialect))
+		}
+		if status := strings.TrimSpace(db.CompileStatus); status != "" {
+			fmt.Fprintf(sb, " compile_status=\"%s\"", escapeXMLAttr(status))
+		}
+		desc := strings.TrimSpace(db.Description)
+		if desc == "" {
+			sb.WriteString(" />\n")
+			continue
+		}
+		sb.WriteString(">\n")
+		fmt.Fprintf(sb, "      <description>%s</description>\n", escapeXMLAttr(formatDocSummary(desc, 240)))
+		sb.WriteString("    </database>\n")
+	}
+	sb.WriteString("  </bound_ontology_databases>\n")
 }
 
 // writeQuestionOrigin tells the model which source a picked suggested
@@ -942,8 +994,8 @@ func commonStringPrefix(a, b string) string {
 // not written to rendered_content / history.
 func (e *AgentEngine) RenderUserTurnContent(sessionID, query string) string {
 	e.registerRuntimeReferences()
-	runtimeCtx := buildRuntimeContextBlock(
-		sessionID, e.knowledgeBasesInfo, e.selectedDocs, e.questionOrigin, e.pageContext, e.assistantName)
+	runtimeCtx := buildRuntimeContextBlockWithOntology(
+		sessionID, e.knowledgeBasesInfo, e.selectedDocs, e.questionOrigin, e.pageContext, e.assistantName, e.ontologyDatabases)
 	runtimeCtx = e.modelContext.EncodeKnownIssues(e.modelContext.CompactKnownText(runtimeCtx))
 	mustUse := buildMustUseBlock(e.pinnedMCPServices, e.pinnedSkills)
 	return composeUserTurnContent(runtimeCtx, mustUse, query)

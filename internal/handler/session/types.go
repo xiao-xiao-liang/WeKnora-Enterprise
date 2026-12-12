@@ -69,6 +69,8 @@ type CreateKnowledgeQARequest struct {
 	MCPServiceIDs []string `json:"mcp_service_ids"`
 	// Per-request Skills selected via @mention
 	SkillNames []string `json:"skill_names"`
+	// OntologyDatabaseIDs 指定本轮对话绑定的外部业务数据库 ID 列表
+	OntologyDatabaseIDs []string `json:"ontology_database_ids,omitempty"`
 	// @mentioned tag IDs (display/debug; scoped via MentionedItems)
 	TagIDs []string `json:"tag_ids"`
 	// @mentioned knowledge bases and files

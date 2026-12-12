@@ -181,9 +181,10 @@ type sessionService struct {
 	// session's directory from the shared machine. Nil (Lite, host, or no
 	// remote resolver) keeps the historical delete path and writes no
 	// allocation rows.
-	workspaceCleaner *sandboxalloc.WorkspaceCleaner
-	background       *BackgroundWork
-	aclEngine        interfaces.EnterprisePermissionEngine
+	workspaceCleaner  *sandboxalloc.WorkspaceCleaner
+	background        *BackgroundWork
+	aclEngine         interfaces.EnterprisePermissionEngine
+	ontologyDBService interfaces.OntologyDatabaseService
 }
 
 // NewSessionService creates a new session service instance with all required dependencies
@@ -1359,4 +1360,9 @@ func (s *sessionService) HoldSandboxTurn(
 // SetEnterpriseACLEngine injects the enterprise permission engine into sessionService.
 func (s *sessionService) SetEnterpriseACLEngine(aclEngine interfaces.EnterprisePermissionEngine) {
 	s.aclEngine = aclEngine
+}
+
+// SetOntologyDatabaseService 注入外部业务数据库服务，用于对话级租户归属校验与元信息解析。
+func (s *sessionService) SetOntologyDatabaseService(svc interfaces.OntologyDatabaseService) {
+	s.ontologyDBService = svc
 }

@@ -96,6 +96,8 @@ func receiverAgentView(agent *types.CustomAgent) *types.CustomAgent {
 	view.Config.RewritePromptUser = ""
 	view.Config.FallbackPrompt = ""
 	view.Config.IntentPrompts = nil
+	// 外部业务数据库连接包含租户私有凭据与结构，禁止暴露给共享接收方。
+	view.Config.OntologyDatabaseIDs = nil
 	if suggestions := view.Config.QuestionSuggestions; suggestions != nil {
 		// Starter questions are shown to receivers anyway; the instruction
 		// for generating follow-ups is a prompt like the others.
@@ -215,6 +217,9 @@ func (s *agentShareService) ShareAgent(ctx context.Context, agentID string, orgI
 		return nil, ErrBuiltinAgentNotShareable
 	}
 	if err := checkAgentKBScopeShareable(ctx, s.kbRepo.GetKnowledgeBaseByIDs, nil, agent, userID); err != nil {
+		return nil, err
+	}
+	if err := checkAgentOntologyScopeShareable(nil, agent); err != nil {
 		return nil, err
 	}
 

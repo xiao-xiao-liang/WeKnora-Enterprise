@@ -183,6 +183,7 @@ type ResumableAgentRequest struct {
 	TagScopes           []TagScope      `json:"tag_scopes,omitempty"`
 	MCPServiceIDs       []string        `json:"mcp_service_ids,omitempty"`
 	SkillNames          []string        `json:"skill_names,omitempty"`
+	OntologyDatabaseIDs []string        `json:"ontology_database_ids,omitempty"`
 	WebSearchEnabled    bool            `json:"web_search_enabled,omitempty"`
 	QuestionOrigin      *QuestionOrigin `json:"question_origin,omitempty"`
 	PageContext         *PageContext    `json:"page_context,omitempty"`

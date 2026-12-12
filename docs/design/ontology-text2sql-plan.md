@@ -80,7 +80,7 @@
 | **Phase 4** | `P4.2` | 一跳图扩展与跨表最短 Join 路径 BFS | [x] | `internal/ontology/retrieval/join_graph.go`, `format.go`, `join_graph_test.go`（2026-12-12 已完成：实现基于声明外键与 `is_data_backed` 语义外键的 6 跳上限确定性 BFS 最短 Join 寻路与异构类型 `CAST` 渲染、6 表/25 列裁剪/`is_not_useful` 过滤/5 样本值/日期 `format`/同构兄弟表识别/8000 rune 硬截断与 `shortTableBlock` 回退、以及 `purpose=information` 多库同名术语精准隔离展开与空查询全库概览渲染，`go test -count=1 -v ./internal/ontology/retrieval/...` 15/15 通过） |
 | **Phase 4** | `P4.3` | 图表推荐引擎 `internal/ontology/viz/` | [x] | `internal/ontology/viz/spec.go`, `planner.go`, `planner_test.go`（2026-12-12 已完成：实现 `ChartSpec`（`kpi`/`bar`/`line`/`pie`/`scatter`）与字段严格校验、两步轻量 `LLMPlanner`（`table` vs `chart` 决策 + 图表映射、单行数值强制 KPI、多行 60 行截断/常量拦截、超时与异常全软失败降级），`go test -count=1 -v ./internal/ontology/viz/...` 5/5 通过） |
 | **Phase 4** | `P4.4` | 三个 ReAct 问数工具与请求级状态机 | [x] | `internal/agent/tools/ontology_*.go`, `definitions.go`, `capabilities.go`, `internal/modelcontext/tool_policy.go`（2026-12-12 已完成：实现并发安全且按库隔离的 `OntologyTurnState`（`seenTables`/`sqlRuns=10`/结果缓存/按库 `FanoutTracker` 与 `EmptyResultTracker`/防重调用）、`ontology_retrieve`/`ontology_run_sql`/`ontology_submit` 三个 ReAct 工具与全套护栏/`viz.Planner` 串联、`ToolGroupOntology` 与 `modelcontext` 策略注册，`go test -count=1 -v ./internal/agent/tools/... -run "Ontology|ToolPolicy"` 9/9 及工具目录/Schema/策略覆盖测试全过） |
-| **Phase 4** | `P4.5` | 接入 `AgentEngine`、内置问数 Agent 与对话绑定 | [ ] | `types/agent.go`, `types/custom_agent.go`, `agent_service.go`, `session_agent_qa.go`, `prompts.go` |
+| **Phase 4** | `P4.5` | 接入 `AgentEngine`、内置问数 Agent 与对话绑定 | [x] | `config/builtin_agents.yaml`, `types/agent.go`, `types/custom_agent.go`, `agent_service.go`, `session_agent_qa.go`, `custom_agent.go`, `handler/session/qa.go`, `agent/prompts.go`, `agent/observe.go`, `container.go`（2026-12-12 已完成：注册内置 `builtin-data-ontology`、补全对话/恢复链路 `ontology_database_ids` 透传、保存期/运行期强租户隔离与共享作用域拦截、Prompt 极简引导与 `<bound_ontology_databases>` 元信息注入、混合问答双工具共存与 Lite 安全降级） |
 | **Phase 5** | `P5.1` | 部署能力开关、前端 API 层、路由与一级菜单 | [ ] | `handler/deployment_capabilities.go`, `frontend/src/api/ontology/`, `router/index.ts`, `menu.vue`, `i18n` |
 | **Phase 5** | `P5.2` | 数据连接管理与语义本体概览页 | [ ] | `frontend/src/views/ontology/*.vue` |
 | **Phase 5** | `P5.3` | Agent 编辑器与聊天输入栏绑定业务数据库 | [ ] | `frontend/src/views/agent/AgentEditorModal.vue`, 聊天页选库组件 |
@@ -397,7 +397,7 @@
 - **独立验收标准与验证命令**：
   - `go test -v ./internal/agent/tools/... -run "Ontology|ToolPolicy"` 全部通过（Mock Connector/Retriever/Planner 验证完整状态机、预算扣减、结果缓存、Fanout/Empty 退回重写与最终结构化输出）。
 
-#### `P4.5` 接入 `AgentEngine`、内置问数 Agent 与对话绑定透传
+- [x] **`P4.5` 接入 `AgentEngine`、内置问数 Agent 与对话绑定透传**
 - **前置依赖**：`P4.4`。
 - **目标与涉及文件**：
   - 修改 `internal/types/agent.go`、`internal/types/custom_agent.go`、`internal/types/custom_agent_builtin.go`（或内置 Agent 注册所在文件，先定位确认）；

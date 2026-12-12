@@ -185,6 +185,15 @@ type KnowledgeBaseInfo struct {
 	Profile *types.KnowledgeBaseProfile
 }
 
+// OntologyDatabaseInfo 描述当前对话绑定的外部业务数据库元信息，用于注入 runtime_context。
+type OntologyDatabaseInfo struct {
+	ID            string
+	Name          string
+	Dialect       string
+	Description   string
+	CompileStatus string
+}
+
 // PlaceholderDefinition defines a placeholder exposed to UI/configuration
 // Deprecated: Use types.PromptPlaceholder instead
 type PlaceholderDefinition struct {
@@ -479,6 +488,15 @@ func formatToolGuidanceWithDesktop(
 			"command or browser skill installation. Follow its tool definition for task windows, " +
 			"observation, pause/resume and human help. Do not bypass a pause or browser challenge " +
 			"through another tool.\n")
+	}
+	if has("ontology_retrieve") || has("ontology_run_sql") || has("ontology_submit") {
+		b.WriteString("For ontology data Q&A: call ontology_retrieve first to inspect tables, columns, " +
+			"join paths, and business terms (use purpose=\"information\" for catalog, metric, or definition " +
+			"questions); use ontology_run_sql to explore values or test draft SQL and fix reported errors; " +
+			"finish with a single ontology_submit call to validate/execute the final SQL and produce the " +
+			"result card (also use ontology_submit for unanswerable or pure definition answers). " +
+			"Never invent unretrieved table or column names; specify database_id explicitly when multiple " +
+			"databases are bound.\n")
 	}
 
 	return b.String()

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand"
 	"strings"
 	"time"
@@ -36,14 +37,40 @@ const (
 
 // customAgentService implements the CustomAgentService interface
 type customAgentService struct {
-	repo           interfaces.CustomAgentRepository
-	chunkRepo      interfaces.ChunkRepository
-	kbService      interfaces.KnowledgeBaseService
-	kbShareService interfaces.KBShareService
-	wikiPageRepo   interfaces.WikiPageRepository
-	tagRepo        interfaces.KnowledgeTagRepository
-	knowledgeRepo  interfaces.KnowledgeRepository
-	agentShareRepo interfaces.AgentShareRepository
+	repo              interfaces.CustomAgentRepository
+	chunkRepo         interfaces.ChunkRepository
+	kbService         interfaces.KnowledgeBaseService
+	kbShareService    interfaces.KBShareService
+	wikiPageRepo      interfaces.WikiPageRepository
+	tagRepo           interfaces.KnowledgeTagRepository
+	knowledgeRepo     interfaces.KnowledgeRepository
+	agentShareRepo    interfaces.AgentShareRepository
+	ontologyDBService interfaces.OntologyDatabaseService
+}
+
+// SetOntologyDatabaseService 注入外部业务数据库服务，用于在保存 Agent 配置时校验数据库租户归属。
+func (s *customAgentService) SetOntologyDatabaseService(svc interfaces.OntologyDatabaseService) {
+	s.ontologyDBService = svc
+}
+
+// validateOntologyDatabaseIDs 校验 Agent 配置中引用的外部业务数据库均属于当前租户。
+func (s *customAgentService) validateOntologyDatabaseIDs(ctx context.Context, tenantID uint64, ids []string) error {
+	if len(ids) == 0 || s.ontologyDBService == nil {
+		return nil
+	}
+	if !s.ontologyDBService.IsAvailable() {
+		return fmt.Errorf("ontology databases unavailable: %w", types.ErrOntologyUnavailable)
+	}
+	for _, id := range ids {
+		dto, err := s.ontologyDBService.GetDatabase(ctx, tenantID, id)
+		if err != nil || dto == nil {
+			if err != nil {
+				return fmt.Errorf("ontology database %q is invalid or unauthorized: %w", id, err)
+			}
+			return fmt.Errorf("ontology database %q not found", id)
+		}
+	}
+	return nil
 }
 
 // NewCustomAgentService creates a new custom agent service
@@ -106,6 +133,10 @@ func (s *customAgentService) CreateAgent(ctx context.Context, agent *types.Custo
 
 	// Set defaults
 	agent.EnsureCreationDefaults()
+	agent.Config.OntologyDatabaseIDs = normalizeOntologyDatabaseIDs(agent.Config.OntologyDatabaseIDs)
+	if err := s.validateOntologyDatabaseIDs(ctx, tenantID, agent.Config.OntologyDatabaseIDs); err != nil {
+		return nil, err
+	}
 	if err := agent.Config.QuestionSuggestions.Validate(); err != nil {
 		return nil, err
 	}
@@ -305,11 +336,18 @@ func (s *customAgentService) UpdateAgent(
 	if err := s.checkSharedAgentKBScope(ctx, existingAgent, agent.Config); err != nil {
 		return nil, err
 	}
+	if err := s.checkSharedAgentOntologyScope(ctx, existingAgent, agent.Config); err != nil {
+		return nil, err
+	}
 	existingAgent.Config = agent.Config
 	existingAgent.UpdatedAt = time.Now()
 
 	// Ensure defaults
 	existingAgent.EnsureDefaults()
+	existingAgent.Config.OntologyDatabaseIDs = normalizeOntologyDatabaseIDs(existingAgent.Config.OntologyDatabaseIDs)
+	if err := s.validateOntologyDatabaseIDs(ctx, tenantID, existingAgent.Config.OntologyDatabaseIDs); err != nil {
+		return nil, err
+	}
 	if err := existingAgent.Config.QuestionSuggestions.Validate(); err != nil {
 		return nil, err
 	}
@@ -356,6 +394,33 @@ func (s *customAgentService) checkSharedAgentKBScope(
 	return checkAgentKBScopeShareable(ctx, s.kbService.GetKnowledgeBasesByIDsOnly, existing, &updated, userID)
 }
 
+// checkSharedAgentOntologyScope 禁止对已分享的 Agent 新增外部业务数据库绑定，
+// 防止所有者或管理员在分享后通过更新配置将租户私有库数据暴露给共享接收方。
+func (s *customAgentService) checkSharedAgentOntologyScope(
+	ctx context.Context, existing *types.CustomAgent, config types.CustomAgentConfig,
+) error {
+	if s.agentShareRepo == nil || existing == nil {
+		return nil
+	}
+	shares, err := s.agentShareRepo.ListByAgent(ctx, existing.ID)
+	if err != nil {
+		return err
+	}
+	shared := false
+	for _, share := range shares {
+		if share != nil && share.SourceTenantID == existing.TenantID {
+			shared = true
+			break
+		}
+	}
+	if !shared {
+		return nil
+	}
+	updated := *existing
+	updated.Config = config
+	return checkAgentOntologyScopeShareable(existing, &updated)
+}
+
 // updateBuiltinAgent updates a built-in agent's configuration (but not basic info)
 func (s *customAgentService) updateBuiltinAgent(ctx context.Context, agent *types.CustomAgent, tenantID uint64) (*types.CustomAgent, error) {
 	// Persist locale-independent display fields (the YAML "default" locale) so
@@ -376,6 +441,10 @@ func (s *customAgentService) updateBuiltinAgent(ctx context.Context, agent *type
 		existingAgent.Config = agent.Config
 		existingAgent.UpdatedAt = time.Now()
 		existingAgent.EnsureDefaults()
+		existingAgent.Config.OntologyDatabaseIDs = normalizeOntologyDatabaseIDs(existingAgent.Config.OntologyDatabaseIDs)
+		if err := s.validateOntologyDatabaseIDs(ctx, tenantID, existingAgent.Config.OntologyDatabaseIDs); err != nil {
+			return nil, err
+		}
 		if err := existingAgent.Config.QuestionSuggestions.Validate(); err != nil {
 			return nil, err
 		}
@@ -407,6 +476,10 @@ func (s *customAgentService) updateBuiltinAgent(ctx context.Context, agent *type
 		UpdatedAt:   time.Now(),
 	}
 	newAgent.EnsureDefaults()
+	newAgent.Config.OntologyDatabaseIDs = normalizeOntologyDatabaseIDs(newAgent.Config.OntologyDatabaseIDs)
+	if err := s.validateOntologyDatabaseIDs(ctx, tenantID, newAgent.Config.OntologyDatabaseIDs); err != nil {
+		return nil, err
+	}
 	if err := newAgent.Config.QuestionSuggestions.Validate(); err != nil {
 		return nil, err
 	}

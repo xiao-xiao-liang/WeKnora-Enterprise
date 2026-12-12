@@ -497,6 +497,7 @@ func resumableAgentRequest(ctx context.Context, req *types.QARequest) types.Resu
 		TagScopes:           req.TagScopes,
 		MCPServiceIDs:       req.MCPServiceIDs,
 		SkillNames:          req.SkillNames,
+		OntologyDatabaseIDs: req.OntologyDatabaseIDs,
 		WebSearchEnabled:    req.WebSearchEnabled,
 		QuestionOrigin:      req.QuestionOrigin,
 		PageContext:         req.PageContext,
@@ -604,6 +605,16 @@ func (s *sessionService) buildAgentConfig(
 	}
 	agentConfig.KnowledgeBases = kbIDs
 	agentConfig.KnowledgeIDs = knowledgeIDs
+
+	// 解析并严格校验当前轮次绑定的外部业务数据库归属权
+	agentConfig.OntologyQuestion = req.Query
+	agentConfig.OntologyTenantID = agentTenantID
+	ontologyDBIDs, ontologyDBs, err := s.resolveOntologyDatabases(ctx, req, agentTenantID)
+	if err != nil {
+		return nil, err
+	}
+	agentConfig.OntologyDatabaseIDs = ontologyDBIDs
+	agentConfig.OntologyDatabases = ontologyDBs
 
 	// An unset list selects the default tools; an empty one means none.
 	agentConfig.AllowedTools = tools.EffectiveAllowedTools(customAgent.Config.AllowedTools)
@@ -733,6 +744,93 @@ func mergeResolvedTagKnowledgeIDs(
 		merged = append(merged, target.KnowledgeIDs...)
 	}
 	return uniqueNonEmptyStrings(merged)
+}
+
+// resolveOntologyDatabases 解析并逐一校验本轮对话绑定的外部业务数据库归属权。
+// 跨租户共享 Agent 禁止访问所有者的外部业务数据库：
+//   - 若接收方显式请求绑定数据库，直接报错拒绝；
+//   - 若未传请求级数据库，也不继承所有者预设的 OntologyDatabaseIDs。
+//
+// 同租户场景下优先使用请求级列表并回退至 Agent 默认列表，对任一不存在或非本租户 database_id 立即拒绝。
+func (s *sessionService) resolveOntologyDatabases(
+	ctx context.Context,
+	req *types.QARequest,
+	agentTenantID uint64,
+) ([]string, []*types.OntologyDatabaseSummary, error) {
+	if req == nil {
+		return nil, nil, nil
+	}
+	requested := normalizeOntologyDatabaseIDs(req.OntologyDatabaseIDs)
+	isSharedScope := req.SharedAgentReadOnly ||
+		(req.Session != nil && req.CustomAgent != nil && req.Session.TenantID != 0 && req.Session.TenantID != req.CustomAgent.TenantID) ||
+		(req.Session != nil && req.Session.TenantID != 0 && agentTenantID != 0 && req.Session.TenantID != agentTenantID)
+	if isSharedScope {
+		if len(requested) > 0 {
+			return nil, nil, fmt.Errorf("ontology database %q cannot be accessed via shared agent: %w", requested[0], ErrAgentOntologyScopeNotShareable)
+		}
+		if req.CustomAgent != nil && len(normalizeOntologyDatabaseIDs(req.CustomAgent.Config.OntologyDatabaseIDs)) > 0 {
+			logger.Warnf(ctx, "Shared agent run withheld %d owner ontology database(s) for cross-tenant isolation",
+				len(normalizeOntologyDatabaseIDs(req.CustomAgent.Config.OntologyDatabaseIDs)))
+		}
+		return nil, nil, nil
+	}
+
+	var candidateIDs []string
+	if len(requested) > 0 {
+		candidateIDs = requested
+	} else if req.CustomAgent != nil && len(req.CustomAgent.Config.OntologyDatabaseIDs) > 0 {
+		candidateIDs = normalizeOntologyDatabaseIDs(req.CustomAgent.Config.OntologyDatabaseIDs)
+	}
+	if len(candidateIDs) == 0 {
+		return nil, nil, nil
+	}
+	if s.ontologyDBService == nil || !s.ontologyDBService.IsAvailable() {
+		return nil, nil, fmt.Errorf("ontology databases unavailable: %w", types.ErrOntologyUnavailable)
+	}
+	if agentTenantID == 0 {
+		agentTenantID, _ = types.TenantIDFromContext(ctx)
+	}
+	if agentTenantID == 0 {
+		return nil, nil, errors.New("ontology tenant_id is required")
+	}
+
+	resolvedIDs := make([]string, 0, len(candidateIDs))
+	summaries := make([]*types.OntologyDatabaseSummary, 0, len(candidateIDs))
+	for _, dbID := range candidateIDs {
+		dto, err := s.ontologyDBService.GetDatabase(ctx, agentTenantID, dbID)
+		if err != nil || dto == nil {
+			if err != nil {
+				return nil, nil, fmt.Errorf("ontology database %q access denied or not found: %w", dbID, err)
+			}
+			return nil, nil, fmt.Errorf("ontology database %q not found", dbID)
+		}
+		resolvedIDs = append(resolvedIDs, dto.ID)
+		summaries = append(summaries, &types.OntologyDatabaseSummary{
+			ID:            dto.ID,
+			Name:          dto.Name,
+			Dialect:       dto.Dialect,
+			Description:   dto.Description,
+			CompileStatus: dto.CompileStatus,
+		})
+	}
+	return resolvedIDs, summaries, nil
+}
+
+func normalizeOntologyDatabaseIDs(values []string) []string {
+	result := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, v := range values {
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seen[trimmed]; ok {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		result = append(result, trimmed)
+	}
+	return result
 }
 
 // applyPerRequestSkillScope records the @Skill mentions for this turn as the

@@ -138,6 +138,50 @@ builtin_agents:
       rerank_top_k: 5
       rerank_threshold: 0.3
 
+  - id: "builtin-data-ontology"
+    avatar: "🗄️"
+    is_builtin: true
+    i18n:
+      default:
+        name: "Smart Data Q&A"
+        description: "Intelligent data Q&A agent powered by semantic ontology for read-only SQL querying and chart visualization over business databases"
+      zh-CN:
+        name: "智能问数"
+        description: "基于语义本体的智能问数智能体，支持对外部业务数据库进行自然语言只读 SQL 查询与图表分析"
+      zh-TW:
+        name: "智慧問數"
+        description: "基於語義本體的智慧問數智能體，支援對外部業務資料庫進行自然語言唯讀 SQL 查詢與圖表分析"
+      ja-JP:
+        name: "スマートデータQ&A"
+        description: "セマンティックオントロジーを活用し、業務データベースに対する読み取り専用 SQL クエリと可視化分析を行うエージェント"
+      ko-KR:
+        name: "스마트 데이터 Q&A"
+        description: "시맨틱 온톨로지 기반으로 비즈니스 데이터베이스의 읽기 전용 SQL 질의 및 차트 분석을 지원하는 에이전트"
+    config:
+      agent_mode: "smart-reasoning"
+      agent_type: "custom"
+      system_prompt_id: "pure_agent"
+      temperature: 0.1
+      max_completion_tokens: 0
+      max_iterations: 20
+      kb_selection_mode: "none"
+      retrieve_kb_only_when_mentioned: false
+      allowed_tools:
+        - "ontology_retrieve"
+        - "ontology_run_sql"
+        - "ontology_submit"
+        - "ask_user"
+        - "thinking"
+      web_search_enabled: false
+      web_search_max_results: 0
+      reflection_enabled: false
+      multi_turn_enabled: true
+      embedding_top_k: 5
+      keyword_threshold: 0.3
+      vector_threshold: 0.5
+      rerank_top_k: 5
+      rerank_threshold: 0.3
+
   - id: "builtin-wiki-researcher"
     avatar: "📚"
     is_builtin: true

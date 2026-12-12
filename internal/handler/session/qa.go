@@ -72,6 +72,7 @@ type qaRequestContext struct {
 	tagIDs                []string
 	mcpServiceIDs         []string
 	skillNames            []string
+	ontologyDatabaseIDs   []string
 	summaryModelID        string
 	reasoningEffort       string
 	localBrowserEnabled   bool
@@ -153,6 +154,7 @@ func (rc *qaRequestContext) buildQARequest() *types.QARequest {
 		TagScopes:           rc.tagScopes,
 		MCPServiceIDs:       rc.mcpServiceIDs,
 		SkillNames:          rc.skillNames,
+		OntologyDatabaseIDs: rc.ontologyDatabaseIDs,
 		ImageURLs:           imageURLs,
 		ImageDescription:    imageDescription,
 		UserMessageID:       rc.userMessageID,
@@ -477,6 +479,8 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 	tagIDs := dedupRequestStrings(append(request.TagIDs, mentionedIDsByType(request.MentionedItems, "tag")...))
 	mcpServiceIDs := dedupRequestStrings(append(request.MCPServiceIDs, mentionedIDsByType(request.MentionedItems, "mcp")...))
 	skillNames := dedupRequestStrings(append(request.SkillNames, mentionedIDsByType(request.MentionedItems, "skill")...))
+	ontologyDatabaseIDs := dedupRequestStrings(append(request.OntologyDatabaseIDs, mentionedIDsByType(request.MentionedItems, "ontology_database")...))
+	sanitizedOntologyDatabaseIDs := secutils.SanitizeForLogArray(ontologyDatabaseIDs)
 	executionContext, agentID, agentTenantID, modelID := buildMessageExecutionContext(
 		ctx,
 		customAgent,
@@ -492,6 +496,7 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 	)
 
 	executionContext.LocalBrowserEnabled = request.LocalBrowserEnabled
+	executionContext.OntologyDatabaseIDs = sanitizedOntologyDatabaseIDs
 
 	// Build request context
 	reqCtx := &qaRequestContext{
@@ -521,6 +526,7 @@ func (h *Handler) parseQARequest(c *gin.Context, logPrefix string) (*qaRequestCo
 		tagIDs:                secutils.SanitizeForLogArray(tagIDs),
 		mcpServiceIDs:         secutils.SanitizeForLogArray(mcpServiceIDs),
 		skillNames:            secutils.SanitizeForLogArray(skillNames),
+		ontologyDatabaseIDs:   sanitizedOntologyDatabaseIDs,
 		summaryModelID:        secutils.SanitizeForLog(request.SummaryModelID),
 		reasoningEffort:       request.ReasoningEffort,
 		webSearchEnabled:      request.WebSearchEnabled,

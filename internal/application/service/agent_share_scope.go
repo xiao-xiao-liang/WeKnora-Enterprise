@@ -13,6 +13,37 @@ var ErrAgentKBScopeNotShareable = errors.New(
 	"the agent's knowledge bases include ones you cannot share; only their creators or workspace admins can",
 )
 
+// ErrAgentOntologyScopeNotShareable 在共享 Agent 试图跨租户暴露外部业务数据库连接时返回。
+var ErrAgentOntologyScopeNotShareable = errors.New(
+	"the agent's bound databases cannot be shared across workspaces; remove ontology_database_ids before sharing or unshare the agent first",
+)
+
+// checkAgentOntologyScopeShareable 校验 Agent 的外部业务数据库绑定是否满足共享边界：
+//   - 首次分享（before == nil）：绑定了任意外部业务数据库即拒绝；
+//   - 已分享 Agent 编辑（before != nil）：禁止新增任何外部业务数据库绑定（允许保留不变或移除）。
+func checkAgentOntologyScopeShareable(before, after *types.CustomAgent) error {
+	if after == nil {
+		return nil
+	}
+	nextIDs := normalizeOntologyDatabaseIDs(after.Config.OntologyDatabaseIDs)
+	if len(nextIDs) == 0 {
+		return nil
+	}
+	if before == nil {
+		return ErrAgentOntologyScopeNotShareable
+	}
+	prevSet := make(map[string]struct{}, len(before.Config.OntologyDatabaseIDs))
+	for _, id := range normalizeOntologyDatabaseIDs(before.Config.OntologyDatabaseIDs) {
+		prevSet[id] = struct{}{}
+	}
+	for _, id := range nextIDs {
+		if _, existed := prevSet[id]; !existed {
+			return ErrAgentOntologyScopeNotShareable
+		}
+	}
+	return nil
+}
+
 // kbBatchLookup loads knowledge bases by ID without a tenant filter.
 type kbBatchLookup func(ctx context.Context, ids []string) ([]*types.KnowledgeBase, error)
 

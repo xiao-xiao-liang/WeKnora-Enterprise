@@ -26,6 +26,9 @@ import (
 	"github.com/Tencent/WeKnora/internal/mcp"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/models/rerank"
+	"github.com/Tencent/WeKnora/internal/ontology/retrieval"
+	"github.com/Tencent/WeKnora/internal/ontology/vector"
+	"github.com/Tencent/WeKnora/internal/ontology/viz"
 	"github.com/Tencent/WeKnora/internal/productdocs"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -145,6 +148,37 @@ type agentService struct {
 	// mcpRevalidator re-lists saved MCP tool directories that may be out of
 	// date. It is shared by every agent engine so its cooldown spans turns.
 	mcpRevalidator *tools.MCPDirectoryRevalidator
+
+	// ontology* 依赖用于按需挂载智能问数（Text2SQL）三工具与执行状态机；
+	// 在 SQLite Lite 模式下可能为 nil 或 IsAvailable()==false。
+	ontologyDBService        interfaces.OntologyDatabaseService
+	ontologyCatalogRepo      interfaces.OntologyCatalogRepository
+	ontologyVectorStore      vector.Store
+	ontologyRetrieverFactory func() tools.OntologyRetriever
+	ontologyExecutorFactory  func() tools.OntologySQLExecutor
+}
+
+// SetOntologyDependencies 注入智能问数运行所需的外部数据库服务、目录仓储与向量存储。
+func (s *agentService) SetOntologyDependencies(
+	dbSvc interfaces.OntologyDatabaseService,
+	catalogRepo interfaces.OntologyCatalogRepository,
+	vecStore vector.Store,
+) {
+	s.ontologyDBService = dbSvc
+	s.ontologyCatalogRepo = catalogRepo
+	s.ontologyVectorStore = vecStore
+}
+
+func (s *agentService) ontologyAvailable() bool {
+	if s == nil {
+		return false
+	}
+	if s.ontologyRetrieverFactory != nil && s.ontologyExecutorFactory != nil {
+		return true
+	}
+	return s.ontologyDBService != nil && s.ontologyDBService.IsAvailable() &&
+		s.ontologyCatalogRepo != nil && s.ontologyCatalogRepo.IsAvailable() &&
+		s.db != nil
 }
 
 // shellJobSource is the part of *ShellJobService the agent asks about
@@ -311,6 +345,22 @@ func (s *agentService) CreateAgentEngine(
 	engine.SetPageContext(s.resolvePageContextInfo(
 		ctx, config.PageContext, config.SearchTargets, kbInfos, config.OperationsAgentID != ""))
 	engine.SetAssistantName(config.AssistantName)
+	if !config.SharedAgentReadOnly && len(config.OntologyDatabases) > 0 && hasAnyOntologyTool(toolRegistry) {
+		ontologyInfos := make([]*agent.OntologyDatabaseInfo, 0, len(config.OntologyDatabases))
+		for _, db := range config.OntologyDatabases {
+			if db == nil || strings.TrimSpace(db.ID) == "" {
+				continue
+			}
+			ontologyInfos = append(ontologyInfos, &agent.OntologyDatabaseInfo{
+				ID:            db.ID,
+				Name:          db.Name,
+				Dialect:       db.Dialect,
+				Description:   db.Description,
+				CompileStatus: db.CompileStatus,
+			})
+		}
+		engine.SetOntologyDatabases(ontologyInfos)
+	}
 
 	// Non-vision chat models use the configured VLM to describe tool images.
 	// Vision chat models receive the original images after the tool replies.
@@ -1483,8 +1533,45 @@ func (s *agentService) registerTools(
 		}
 	}
 
+	// 智能问数三工具与外部业务库绑定校验：未绑定库或不可用（如 Lite 模式）时过滤，不影响知识库与混合问答。
+	ontologyToolSet := map[string]bool{
+		tools.ToolOntologyRetrieve: true,
+		tools.ToolOntologyRunSQL:   true,
+		tools.ToolOntologySubmit:   true,
+	}
+	hasOntologyDBs := !config.SharedAgentReadOnly && len(config.OntologyDatabaseIDs) > 0 && s.ontologyAvailable()
+	if !hasOntologyDBs {
+		filtered := make([]string, 0, len(allowedTools))
+		dropped := make([]string, 0)
+		for _, t := range allowedTools {
+			if ontologyToolSet[t] {
+				dropped = append(dropped, t)
+				continue
+			}
+			filtered = append(filtered, t)
+		}
+		allowedTools = filtered
+		if len(dropped) > 0 {
+			logger.Infof(ctx, "Dropped ontology tools %v: no accessible ontology database bound for this turn", dropped)
+		}
+	}
+
 	// Deduplicate while preserving original order.
 	allowedTools = dedupStrings(allowedTools)
+
+	var (
+		ontologyState     *tools.OntologyTurnState
+		ontologyRetriever tools.OntologyRetriever
+		ontologyExecutor  tools.OntologySQLExecutor
+		ontologyPlanner   viz.Planner
+	)
+	if hasOntologyDBs && containsAnyTool(allowedTools, ontologyToolSet) {
+		var err error
+		ontologyState, ontologyRetriever, ontologyExecutor, ontologyPlanner, err = s.initOntologyRuntime(ctx, config, chatModel)
+		if err != nil {
+			return fmt.Errorf("init ontology runtime: %w", err)
+		}
+	}
 
 	// logger.Infof(ctx, "Registering tools: %v, webSearchEnabled: %v", allowedTools, config.WebSearchEnabled)
 	// Register each allowed tool
@@ -1556,6 +1643,13 @@ func (s *agentService) registerTools(
 				WithSearchTargets(config.SearchTargets)
 			logger.Infof(ctx, "Registered data_schema tool")
 
+		case tools.ToolOntologyRetrieve:
+			toolToRegister = tools.NewOntologyRetrieveTool(ontologyState, ontologyRetriever)
+		case tools.ToolOntologyRunSQL:
+			toolToRegister = tools.NewOntologyRunSQLTool(ontologyState, ontologyExecutor)
+		case tools.ToolOntologySubmit:
+			toolToRegister = tools.NewOntologySubmitTool(ontologyState, ontologyExecutor, ontologyPlanner)
+
 		// Wiki tools — only registered when wiki KBs are detected
 		case tools.ToolWikiReadPage:
 			toolToRegister = tools.NewWikiReadPageTool(s.wikiPageService, s.knowledgeService, wikiScopes, wikiRoutes)
@@ -1622,6 +1716,131 @@ var assistantWriteToolRisk = map[string]operations.Risk{
 	tools.ToolWikiFlagIssue:   operations.RiskWrite,
 	tools.ToolWikiUpdateIssue: operations.RiskWrite,
 	tools.ToolWikiDeletePage:  operations.RiskDestructive,
+}
+
+func containsAnyTool(allowed []string, set map[string]bool) bool {
+	for _, name := range allowed {
+		if set[name] {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAnyOntologyTool(registry *tools.ToolRegistry) bool {
+	if registry == nil {
+		return false
+	}
+	for _, name := range []string{tools.ToolOntologyRetrieve, tools.ToolOntologyRunSQL, tools.ToolOntologySubmit} {
+		if _, err := registry.GetTool(name); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *agentService) initOntologyRuntime(
+	ctx context.Context,
+	config *types.AgentConfig,
+	chatModel chat.Chat,
+) (*tools.OntologyTurnState, tools.OntologyRetriever, tools.OntologySQLExecutor, viz.Planner, error) {
+	tenantID := config.OntologyTenantID
+	if tenantID == 0 {
+		tenantID, _ = types.TenantIDFromContext(ctx)
+	}
+	if tenantID == 0 {
+		return nil, nil, nil, nil, errors.New("ontology tenant_id is required")
+	}
+
+	metas, err := s.resolveOntologyMetasForEngine(ctx, tenantID, config)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	state := tools.NewOntologyTurnState(tenantID, config.OntologyQuestion, metas)
+
+	var retriever tools.OntologyRetriever
+	if s.ontologyRetrieverFactory != nil {
+		retriever = s.ontologyRetrieverFactory()
+	} else {
+		searcher := retrieval.NewSearcher(retrieval.SearcherDeps{
+			Store:           retrieval.NewPostgresSearchStore(s.db),
+			VectorStore:     s.ontologyVectorStore,
+			EmbeddingLoader: s.modelService,
+		})
+		retriever = retrieval.NewRetriever(searcher, retrieval.NewPostgresExpansionStore(s.db))
+	}
+
+	var executor tools.OntologySQLExecutor
+	if s.ontologyExecutorFactory != nil {
+		executor = s.ontologyExecutorFactory()
+	} else {
+		executor = tools.NewServiceOntologySQLExecutor(s.ontologyDBService, s.ontologyCatalogRepo)
+	}
+
+	planner := viz.NewLLMPlanner(chatModel, viz.DefaultPlanTimeout)
+	return state, retriever, executor, planner, nil
+}
+
+func (s *agentService) resolveOntologyMetasForEngine(
+	ctx context.Context,
+	tenantID uint64,
+	config *types.AgentConfig,
+) ([]tools.OntologyDatabaseMeta, error) {
+	if config != nil && config.SharedAgentReadOnly {
+		return nil, ErrAgentOntologyScopeNotShareable
+	}
+	if len(config.OntologyDatabases) > 0 {
+		metas := make([]tools.OntologyDatabaseMeta, 0, len(config.OntologyDatabases))
+		for _, db := range config.OntologyDatabases {
+			if db == nil || strings.TrimSpace(db.ID) == "" {
+				continue
+			}
+			metas = append(metas, tools.OntologyDatabaseMeta{
+				ID:          db.ID,
+				Name:        db.Name,
+				Dialect:     db.Dialect,
+				Description: db.Description,
+			})
+		}
+		if len(metas) > 0 {
+			return metas, nil
+		}
+	}
+
+	ids := normalizeOntologyDatabaseIDs(config.OntologyDatabaseIDs)
+	if len(ids) == 0 {
+		return nil, errors.New("no ontology database bound")
+	}
+	if s.ontologyDBService == nil || !s.ontologyDBService.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+
+	metas := make([]tools.OntologyDatabaseMeta, 0, len(ids))
+	summaries := make([]*types.OntologyDatabaseSummary, 0, len(ids))
+	for _, id := range ids {
+		dto, err := s.ontologyDBService.GetDatabase(ctx, tenantID, id)
+		if err != nil || dto == nil {
+			if err != nil {
+				return nil, fmt.Errorf("ontology database %q access denied or not found: %w", id, err)
+			}
+			return nil, fmt.Errorf("ontology database %q not found", id)
+		}
+		metas = append(metas, tools.OntologyDatabaseMeta{
+			ID:          dto.ID,
+			Name:        dto.Name,
+			Dialect:     dto.Dialect,
+			Description: dto.Description,
+		})
+		summaries = append(summaries, &types.OntologyDatabaseSummary{
+			ID:            dto.ID,
+			Name:          dto.Name,
+			Dialect:       dto.Dialect,
+			Description:   dto.Description,
+			CompileStatus: dto.CompileStatus,
+		})
+	}
+	config.OntologyDatabases = summaries
+	return metas, nil
 }
 
 // withoutWikiWriteTools drops the tools that write Wiki state. They execute

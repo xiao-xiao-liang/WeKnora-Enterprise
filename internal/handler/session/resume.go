@@ -234,6 +234,7 @@ func (h *Handler) buildResumeRequest(
 		tagScopes:           req.TagScopes,
 		mcpServiceIDs:       req.MCPServiceIDs,
 		skillNames:          req.SkillNames,
+		ontologyDatabaseIDs: req.OntologyDatabaseIDs,
 		summaryModelID:      req.SummaryModelID,
 		reasoningEffort:     req.ReasoningEffort,
 		webSearchEnabled:    req.WebSearchEnabled,

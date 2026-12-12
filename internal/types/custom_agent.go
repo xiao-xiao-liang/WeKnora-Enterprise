@@ -20,6 +20,8 @@ const (
 	BuiltinDeepResearcherID = "builtin-deep-researcher"
 	// BuiltinDataAnalystID is the ID for the built-in data analyst agent
 	BuiltinDataAnalystID = "builtin-data-analyst"
+	// BuiltinDataOntologyID 是内置「智能问数」Agent 的固定标识
+	BuiltinDataOntologyID = "builtin-data-ontology"
 	// BuiltinKnowledgeGraphExpertID is the ID for the built-in knowledge graph expert agent
 	BuiltinKnowledgeGraphExpertID = "builtin-knowledge-graph-expert"
 	// BuiltinDocumentAssistantID is the ID for the built-in document assistant agent
@@ -245,6 +247,10 @@ type CustomAgentConfig struct {
 
 	// Whether to retain retrieval history across turns
 	RetainRetrievalHistory bool `yaml:"retain_retrieval_history" json:"retain_retrieval_history"`
+
+	// ===== Ontology Data Q&A Settings =====
+	// OntologyDatabaseIDs 声明该 Agent 默认绑定的外部业务数据库 ID 列表
+	OntologyDatabaseIDs []string `yaml:"ontology_database_ids,omitempty" json:"ontology_database_ids,omitempty"`
 
 	// ===== Image Upload / Multimodal Settings =====
 	// Whether image upload is enabled for this agent (default: false)
@@ -712,6 +718,7 @@ var builtinAgentIDsOrdered = []string{
 	BuiltinWikiResearcherID,
 	BuiltinDeepResearcherID,
 	BuiltinDataAnalystID,
+	BuiltinDataOntologyID,
 	BuiltinKnowledgeGraphExpertID,
 	BuiltinDocumentAssistantID,
 }

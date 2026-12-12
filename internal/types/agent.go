@@ -227,6 +227,16 @@ type AgentConfig struct {
 	// When enabled and the LLM returns multiple tool calls, they run concurrently via errgroup.
 	ParallelToolCalls bool `json:"parallel_tool_calls,omitempty"`
 
+	// ===== Ontology Data Q&A Runtime & Binding =====
+	// OntologyDatabaseIDs 指定本轮对话绑定的外部业务数据库 ID 列表
+	OntologyDatabaseIDs []string `json:"ontology_database_ids,omitempty"`
+	// OntologyDatabases 保存本轮已校验租户归属权的外部业务数据库摘要（仅运行时）
+	OntologyDatabases []*OntologyDatabaseSummary `json:"-"`
+	// OntologyTenantID 指定外部业务数据库所属租户 ID（仅运行时）
+	OntologyTenantID uint64 `json:"-"`
+	// OntologyQuestion 保存本轮原始用户问题，用于初始化问数状态机与图表规划（仅运行时）
+	OntologyQuestion string `json:"-"`
+
 	// skillInstallMode routes this run's shell_exec to the privileged
 	// install-mode executor (root, skills image root writable). It is
 	// unexported on purpose: JSON cannot reach it, so no stored agent record
@@ -241,6 +251,15 @@ type AgentConfig struct {
 	// skillInstallMode: the scope of a privilege must not be settable by
 	// anything a tenant can store or send.
 	skillInstallDir string
+}
+
+// OntologyDatabaseSummary 描述当前对话轮次已鉴权的外部业务数据库摘要信息（仅运行时使用）。
+type OntologyDatabaseSummary struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Dialect       string `json:"dialect"`
+	Description   string `json:"description,omitempty"`
+	CompileStatus string `json:"compile_status,omitempty"`
 }
 
 // EnableSkillInstallMode grants install-mode shell execution to the built-in
