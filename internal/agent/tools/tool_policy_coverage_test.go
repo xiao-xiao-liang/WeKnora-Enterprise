@@ -56,6 +56,9 @@ func TestEveryBuiltInToolDeclaresAModelHandlePolicy(t *testing.T) {
 		ToolFillPage,
 		ToolSearchWeKnoraDocs,
 		ToolReadWeKnoraDoc,
+		ToolOntologyRetrieve,
+		ToolOntologyRunSQL,
+		ToolOntologySubmit,
 	}
 	for _, name := range builtIns {
 		if !modelcontext.HasToolPolicy(name) {

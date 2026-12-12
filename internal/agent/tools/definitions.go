@@ -92,6 +92,10 @@ const (
 	ToolWikiFlagIssue   = "wiki_flag_issue"
 	ToolWikiReadIssue   = "wiki_read_issue"
 	ToolWikiUpdateIssue = "wiki_update_issue"
+	// 智能问数（语义本体 Text2SQL）工具
+	ToolOntologyRetrieve = "ontology_retrieve"
+	ToolOntologyRunSQL   = "ontology_run_sql"
+	ToolOntologySubmit   = "ontology_submit"
 )
 
 // Tool groups the agent editor sections its checkboxes by.
@@ -102,6 +106,7 @@ const (
 	ToolGroupWikiEdit  = "wiki_edit"
 	ToolGroupWikiIssue = "wiki_issue"
 	ToolGroupData      = "data"
+	ToolGroupOntology  = "ontology"
 )
 
 // AvailableTool describes a tool an agent's allowed_tools list may select.
@@ -174,6 +179,9 @@ func AvailableToolDefinitions() []AvailableTool {
 		{Name: ToolWikiUpdateIssue, Label: "更新Wiki问题状态", Description: "更新特定的Wiki页面问题状态", Group: ToolGroupWikiIssue},
 		{Name: ToolDataAnalysis, Label: "数据分析", Description: "理解数据文件并进行数据分析", Group: ToolGroupData},
 		{Name: ToolDataSchema, Label: "查看数据元信息", Description: "获取表格文件的元信息", Group: ToolGroupData},
+		{Name: ToolOntologyRetrieve, Label: "检索业务数据本体", Description: "检索绑定的外部业务数据库表结构、语义术语与关联路径", Group: ToolGroupOntology},
+		{Name: ToolOntologyRunSQL, Label: "试跑只读 SQL", Description: "对绑定的外部业务数据库执行只读探索或验证查询", Group: ToolGroupOntology},
+		{Name: ToolOntologySubmit, Label: "提交问数结果", Description: "完成安全护栏校验、图表规划并提交最终问数结果", Group: ToolGroupOntology},
 	}
 }
 

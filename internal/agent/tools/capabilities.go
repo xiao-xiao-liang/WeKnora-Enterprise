@@ -90,6 +90,11 @@ var ToolCapabilityRequirements = map[string]ToolRequirement{
 	// ---- Data analysis (reads table summary/column chunks from RAG ingest) ----
 	"data_analysis": {AnyOf: []KBCapability{CapVector, CapKeyword}, ConsumesFiles: true},
 	"data_schema":   {AnyOf: []KBCapability{CapVector, CapKeyword}, ConsumesFiles: true},
+
+	// ---- Ontology Text2SQL（绑定外部业务数据库，不依赖知识库能力） ----
+	"ontology_retrieve": {},
+	"ontology_run_sql":  {},
+	"ontology_submit":   {},
 }
 
 // documentReaderRequirement: document readers work on stored chunks, which

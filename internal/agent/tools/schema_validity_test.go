@@ -24,6 +24,9 @@ func TestBuiltInToolSchemasAreValidJSON(t *testing.T) {
 	static[ToolReadPage] = NewReadPageTool(nil).Parameters()
 	static[ToolSelectTab] = NewSelectTabTool(nil).Parameters()
 	static[ToolFillPage] = NewFillPageTool(nil).Parameters()
+	static[ToolOntologyRetrieve] = NewOntologyRetrieveTool(nil, nil).Parameters()
+	static[ToolOntologyRunSQL] = NewOntologyRunSQLTool(nil, nil).Parameters()
+	static[ToolOntologySubmit] = NewOntologySubmitTool(nil, nil, nil).Parameters()
 
 	for name, schema := range static {
 		var parsed map[string]interface{}

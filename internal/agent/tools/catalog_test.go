@@ -11,6 +11,7 @@ func TestBuildAgentToolCatalogDescribesEverySelectableTool(t *testing.T) {
 	groups := map[string]bool{
 		ToolGroupBase: true, ToolGroupRAG: true, ToolGroupWikiRead: true,
 		ToolGroupWikiEdit: true, ToolGroupWikiIssue: true, ToolGroupData: true,
+		ToolGroupOntology: true,
 	}
 
 	require.Len(t, catalog.Tools, len(AvailableToolDefinitions()))

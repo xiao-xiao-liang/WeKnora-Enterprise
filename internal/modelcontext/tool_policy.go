@@ -238,6 +238,10 @@ var toolHandlePolicies = map[string]toolHandlePolicy{
 	// never carry knowledge identifiers.
 	"work_wait":   {},
 	"work_cancel": {},
+	// 智能问数工具操作外部业务数据库标识，不暴露或消费内部知识库/文档持久句柄。
+	"ontology_retrieve": {},
+	"ontology_run_sql":  {},
+	"ontology_submit":   {},
 }
 
 // HasToolPolicy reports whether a tool has an explicit model-handle policy.
