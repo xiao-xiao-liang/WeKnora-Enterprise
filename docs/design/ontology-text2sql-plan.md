@@ -84,7 +84,7 @@
 | **Phase 5** | `P5.1` | 部署能力开关、前端 API 层、路由与一级菜单 | [x] | `handler/deployment_capabilities.go`, `router/deployment_capabilities.go`, `frontend/src/config/deploymentCapabilities.ts`, `frontend/src/types/ontology.ts`, `frontend/src/api/ontology/index.ts`, `router/index.ts`, `stores/menu.ts`, `components/menu.vue`, `i18n`（2026-12-13 已完成：后端 `ontology` 部署能力在标准版按 `OntologyHandler.IsAvailable()` 开启、Lite 模式返回 `not_supported_in_lite`；前端配置 fail-closed 并在 Lite 隐藏路由与一级菜单，补全 12 个 REST API 封装与 6 语种国际化，`DeploymentCapabilities`/`Ontology` Go 测试、`check-i18n`、`deploymentCapabilities.test.ts` 与 `pnpm type-check` 全过） |
 | **Phase 5** | `P5.2` | 数据连接管理与语义本体概览页 | [x] | `frontend/src/views/ontology/OntologyList.vue`, `DatabaseFormModal.vue`, `OntologyDetail.vue`, `CompilationProgress.vue`, `ontologyState.ts`, `ontologyState.test.ts`, `router/index.ts`, `i18n`（2026-12-13 已完成：实现连接管理列表与增删改弹窗（留空保密码/已存与未存连通性测试/远端 Schema 拉取/Chat 与 Embedding 模型绑定）、增量与全量编译控制台及 2.5s 状态轮询、左侧 Schema/Table 树与列画像/样本/日期格式/语义外键/Terms 只读浏览器，`check-i18n` 17/17、`ontologyState.test.ts` + `deploymentCapabilities.test.ts` 21/21、`pnpm type-check` 与 `pnpm build` 全过） |
 | **Phase 5** | `P5.3` | Agent 编辑器与聊天输入栏绑定业务数据库 | [x] | `frontend/src/api/agent/index.ts`, `utils/agent-mode.ts`, `utils/tool-capabilities.ts`, `views/agent/AgentEditorModal.vue`, `components/OntologyDatabaseSelector.vue`, `components/Input-field.vue`, `components/ontologyChatBinding.ts`, `stores/settings.ts`, `stores/settingsStorage.ts`, `stores/auth.ts`, `api/chat/streame.ts`, `views/chat/index.vue`, `views/creatChat/creatChat.vue`, `i18n`（2026-12-13 已完成：Agent 编辑器按部署能力展示 `ontology` 工具组并支持多选 `config.ontology_database_ids`；聊天输入栏新增独立业务数据库选择器与芯片及 `builtin-data-ontology` 引导提示并全链路透传/恢复 `ontology_database_ids`，并在 UI/Store/发包链路对跨租户共享 Agent 彻底隐藏与屏蔽选库/透传；`check-i18n` 17/17、9 组定向单测 81/81、`pnpm type-check` 与 `pnpm build` 通过，全量 `pnpm test` 仅剩 `AgentStreamDisplay.vue`/`botmsg.vue`（commit `d93d10ae2`）等 35 项与本次无关的既有基线失败） |
-| **Phase 5** | `P5.4` | 引入 ECharts 与问数结果卡片 `OntologyQueryResult.vue` | [ ] | `frontend/package.json`, `ToolResultRenderer.vue`, `OntologyQueryResult.vue` |
+| **Phase 5** | `P5.4` | 引入 ECharts 与问数结果卡片 `OntologyQueryResult.vue` | [x] | `frontend/package.json`, `package-lock.json`, `vite.config.ts`, `types/tool-results.ts`, `ToolResultRenderer.vue`, `AgentStreamDisplay.vue`, `tool-results/ontologyEcharts.ts`, `OntologyQueryResult.vue`, `ontologyQueryResultHelpers.ts`, `ontologyQueryResultHelpers.test.ts`, `i18n`（2026-12-13 已完成：按 `package-lock.json` 安装 `echarts@6.1.0` 并按需注册 Bar/Line/Pie/Scatter 与独立 `vendor-echarts` 异步分包；实现元信息栏/KPI 卡片/ECharts 自适应图表（Tooltip HTML 实体转义防 XSS）/带 UTF-8 BOM 一键导出 CSV 数据表（防电子表格公式注入）与可折叠 SQL 语法高亮复制及 `assumptions` 展示，6 语种文案、`check-i18n` 17/17、8 组相关单测 67/67、`pnpm type-check` 与 `pnpm build` 通过，无新增 `styleGuard` 违规） |
 | **Phase 6** | `P6.1` | 多租户、凭据脱敏、SSRF 与 Lite 降级安全回归 | [ ] | 安全与隔离专项集成测试 |
 | **Phase 6** | `P6.2` | 真实 PG + MySQL 端到端智能问数验收套件 | [ ] | 端到端业务库编排测试套件 |
 | **Phase 6** | `P6.3` | Swagger 契约同步、运维文档与全量收口检查 | [ ] | `docs/swagger.*`, 配置部署文档, 全量验证报告 |
@@ -451,7 +451,7 @@
 - **独立验收标准与验证命令**：
   - `cd frontend && pnpm type-check && pnpm test && pnpm build` 通过。
 
-#### `P5.4` 引入 ECharts 与对话问数结果卡片 `OntologyQueryResult.vue`
+#### [x] `P5.4` 引入 ECharts 与对话问数结果卡片 `OntologyQueryResult.vue`（2026-12-13 已完成）
 - **前置依赖**：`P5.1`、`P4.4`。
 - **目标与涉及文件**：
   - 修改 `frontend/package.json`（安装 `echarts` 并按需注册核心模块：Bar/Line/Pie/Scatter + Grid/Tooltip/Legend/Title，控制包体积）；

@@ -108,6 +108,12 @@
       :output="output" :data="toolData" :success="success"
     />
 
+    <!-- Ontology Text2SQL Query Result -->
+    <OntologyQueryResult
+      v-else-if="displayType === 'ontology_query_result'"
+      :data="toolData as OntologyQueryResultData"
+    />
+
     <!-- Unmatched display types still reuse the shell card when the payload is a work list. -->
     <div v-else-if="workItems.length" class="work-wait-results">
       <p v-if="workNote" class="work-wait-note">{{ workNote }}</p>
@@ -131,7 +137,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, defineAsyncComponent } from 'vue';
 import type {
   DisplayType,
   SearchResultsData,
@@ -151,7 +157,8 @@ import type {
   ListSandboxFilesData,
   WriteSandboxFileData,
   ReadSkillData,
-  ImageViewData
+  ImageViewData,
+  OntologyQueryResultData
 } from '@/types/tool-results';
 
 import SearchResults from './tool-results/SearchResults.vue';
@@ -177,6 +184,10 @@ import ImageViewResult from './tool-results/ImageViewResult.vue';
 import OperationsResult from './tool-results/OperationsResult.vue';
 import WeKnoraDocResult from './tool-results/WeKnoraDocResult.vue';
 
+const OntologyQueryResult = defineAsyncComponent(
+  () => import('./tool-results/OntologyQueryResult.vue'),
+);
+
 interface Props {
   success?: boolean;
   displayType?: DisplayType;
@@ -187,7 +198,9 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), { success: undefined });
 
-const displayType = computed(() => props.displayType);
+const displayType = computed(
+  () => props.displayType || (props.toolData?.display_type as DisplayType | undefined),
+);
 const toolData = computed(() => props.toolData || {});
 const output = computed(() => props.output || '');
 const toolArguments = computed(() => props.arguments || {});

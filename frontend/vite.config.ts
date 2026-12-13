@@ -103,6 +103,7 @@ export default defineConfig({
             dep.includes('vendor-mermaid')
             || dep.includes('vendor-highlight')
             || dep.includes('vendor-markdown')
+            || dep.includes('vendor-echarts')
             || dep.includes('vendor-tdesign')
             || dep.includes('botmsg')
             || dep.includes('usermsg')
@@ -133,6 +134,9 @@ export default defineConfig({
           }
           if (id.includes('highlight.js')) {
             return 'vendor-highlight'
+          }
+          if (id.includes('echarts') || id.includes('zrender')) {
+            return 'vendor-echarts'
           }
         },
       },

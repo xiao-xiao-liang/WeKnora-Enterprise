@@ -973,6 +973,9 @@ const TOOL_NAME_KEYS: Record<string, string> = {
   data_analysis: 'agentStream.tools.dataAnalysis',
   data_schema: 'agentStream.tools.dataSchema',
   database_query: 'agentStream.tools.databaseQuery',
+  ontology_retrieve: 'agentStream.tools.ontologyRetrieve',
+  ontology_run_sql: 'agentStream.tools.ontologyRunSql',
+  ontology_submit: 'agentStream.tools.ontologySubmit',
   find_operations: 'agentStream.tools.findOperations',
   run_operation: 'agentStream.tools.runOperation',
   spawn_agent: 'agentStream.tools.spawn_agent',
@@ -1495,6 +1498,7 @@ const resolveToolDisplayType = (event: any): DisplayType | undefined => {
   const catalogType = getCatalogToolDisplayType(event?.tool_name)
   if (catalogType) return catalogType
   if (event?.display_type) return event.display_type as DisplayType
+  if (event?.tool_data?.display_type === 'ontology_query_result') return 'ontology_query_result'
   if (event?.tool_name === 'shell_exec' || event?.tool_name === 'shell_exec_async' ||
       event?.tool_name === 'execute_skill_script') {
     return 'shell_exec'

@@ -38,7 +38,8 @@ export type DisplayType =
     | 'run_operation'
     | 'search_weknora_docs'
     | 'read_weknora_doc'
-    | 'work_wait';
+    | 'work_wait'
+    | 'ontology_query_result';
 
 // Search result item
 export interface SearchResultItem {
@@ -470,6 +471,43 @@ export interface ImageViewData {
     next_path?: string;
 }
 
+export type OntologyChartType = 'kpi' | 'bar' | 'line' | 'pie' | 'scatter';
+
+export type OntologyValueFormat = 'number' | 'compact' | 'percent' | 'currency';
+
+export interface OntologyKPIItem {
+    label: string;
+    value: string;
+    raw_value?: unknown;
+}
+
+export interface OntologyChartSpec {
+    type: OntologyChartType | string;
+    title: string;
+    subtitle?: string;
+    x_field?: string;
+    y_fields?: string[];
+    series_field?: string;
+    kpis?: OntologyKPIItem[];
+    data?: Array<Record<string, any>>;
+    options?: Record<string, any>;
+}
+
+export interface OntologyQueryResultData {
+    display_type?: 'ontology_query_result';
+    database_id?: string;
+    database_name?: string;
+    dialect?: string;
+    sql?: string;
+    columns?: string[];
+    rows?: Array<Record<string, any>>;
+    row_count?: number;
+    truncated?: boolean;
+    chart_spec?: OntologyChartSpec | null;
+    used_terms?: string[];
+    assumptions?: string[];
+}
+
 // Union type for all wiki edit data
 export type WikiEditData = WikiWritePageData | WikiReplaceTextData | WikiRenamePageData | WikiDeletePageData;
 
@@ -495,7 +533,8 @@ export type ToolResultData =
     | ShellExecData
     | ListSandboxFilesData
     | ReadSkillData
-    | ImageViewData;
+    | ImageViewData
+    | OntologyQueryResultData;
 
 // Action data (from index.vue)
 export interface ActionData {
