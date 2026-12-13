@@ -262,6 +262,7 @@ export const useAuthStore = defineStore('auth', () => {
             parsed.conversationModels.selectedChatModelId = ''
           }
           parsed.selectedKnowledgeBases = []
+          parsed.selectedOntologyDatabases = []
           parsed.selectedFiles = []
           parsed.selectedFileKbMap = {}
           parsed.knowledgeBaseId = ''

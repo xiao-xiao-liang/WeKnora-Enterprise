@@ -6,6 +6,7 @@ import ts from 'typescript'
 
 const BUILTIN_QUICK_ANSWER_ID = 'builtin-quick-answer'
 const BUILTIN_SMART_REASONING_ID = 'builtin-smart-reasoning'
+const BUILTIN_DATA_ONTOLOGY_ID = 'builtin-data-ontology'
 
 // Run the real helper and the real sync/loadAgents/watch code from the SFC, so
 // the test fails if either the config -> mode mapping or its wiring is removed.
@@ -46,6 +47,7 @@ function loadScenario({ agentId, mode, isAgentEnabled, embeddedMode = false, con
   const context = {
     BUILTIN_QUICK_ANSWER_ID,
     BUILTIN_SMART_REASONING_ID,
+    BUILTIN_DATA_ONTOLOGY_ID,
     props: { embeddedMode },
     settingsStore,
     selectedAgentId: { value: agentId },

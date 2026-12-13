@@ -329,6 +329,20 @@ export default {
     voiceTranscribeFailed: 'Transcription failed. Check the agent\'s ASR model settings.',
     voiceEmptyResult: 'No speech detected',
     goToAgentSettings: 'Go to agent settings',
+    ontology: {
+      tooltip: 'Bind business databases',
+      tooltipWithCount: 'Bound {count} business database(s)',
+      selectorTitle: 'Business Databases',
+      searchPlaceholder: 'Search database name, host, or dialect',
+      empty: 'No business databases available',
+      manageLink: 'Manage Data Sources',
+      clearSelection: 'Clear Selection',
+      inheritedTag: 'Agent Default',
+      builtinGuide: 'Data Ontology Assistant needs at least one business database bound for this conversation.',
+      selectDbAction: 'Select Database',
+      goConfigureAction: 'Manage Data Sources',
+      notCompiledTag: 'Not Compiled'
+    },
     hostApprovalMode: {
       ask: 'Ask me',
       askHint: 'Asks you before deletes and writes outside the workspace',

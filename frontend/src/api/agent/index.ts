@@ -81,6 +81,7 @@ export interface CustomAgentConfig {
   // 知识库选择模式：all=全部知识库, selected=指定知识库, none=不使用知识库
   kb_selection_mode?: 'all' | 'selected' | 'none';
   knowledge_bases?: string[];
+  ontology_database_ids?: string[];
   // 是否仅在显式 @ 提及时检索知识库（默认: false）
   // true: 只有用户通过 @ 明确提及知识库/文档时才检索
   // false: 根据 kb_selection_mode 自动检索知识库
@@ -182,6 +183,7 @@ export interface UpdateAgentRequest {
 export const BUILTIN_QUICK_ANSWER_ID = 'builtin-quick-answer';
 export const BUILTIN_SMART_REASONING_ID = 'builtin-smart-reasoning';
 export const BUILTIN_WEKNORA_ASSISTANT_ID = 'builtin-weknora-assistant';
+export const BUILTIN_DATA_ONTOLOGY_ID = 'builtin-data-ontology';
 
 // AgentMode 常量
 export const AGENT_MODE_QUICK_ANSWER = 'quick-answer';

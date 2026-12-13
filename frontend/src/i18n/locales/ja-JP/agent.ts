@@ -1790,6 +1790,12 @@ export default {
       dataAnalysisDesc: 'データファイルを理解し、データ分析を実行します',
       dataSchema: 'データスキーマを表示',
       dataSchemaDesc: '表形式ファイルのメタデータを取得します',
+      ontologyRetrieve: 'データオントロジー検索',
+      ontologyRetrieveDesc: '紐付けられた業務DBの用語・テーブル・列・Join経路を検索します',
+      ontologyRunSql: '読み取り専用 SQL 実行',
+      ontologyRunSqlDesc: '紐付けられた業務DBに対して探索用の読み取り専用SQLを実行します',
+      ontologySubmit: 'データ照会結果を提出',
+      ontologySubmitDesc: '最終SQLを検証して実行し、表・グラフの構造化結果を返します',
       requiresKb: '（ナレッジベースの設定が必要）',
       requiresRagKb: '（ベクトル/キーワードインデックスが有効なナレッジベースが必要）',
       requiresWikiKb: '（Wikiが有効なナレッジベースが必要）',
@@ -1821,6 +1827,7 @@ export default {
       groupWikiEdit: 'Wiki編集',
       groupWikiIssue: 'Wikiレビュー',
       groupData: 'データ分析',
+      groupOntology: 'データオントロジー・Text-to-SQL',
       writeWarning: 'Wikiの内容を変更します',
       dangerTag: '書き込み',
       statusNoKb: 'ナレッジベースが紐付けられていません',
@@ -1837,6 +1844,13 @@ export default {
       effectiveLabel: '有効なツール',
       effectiveDesc: '現在の設定から算出された、エージェントが実際に呼び出せるツールです',
       effectiveEmpty: '利用可能なツールがありません。エージェントは通常のモデル対話にフォールバックします'
+    },
+    ontology: {
+      label: '業務データベース連携',
+      desc: 'コンパイル済みの業務データソースを紐付け、高精度なText-to-SQL質問応答を有効にします',
+      placeholder: '連携する業務データベースを選択（任意）',
+      emptyHint: 'このワークスペースにはまだ業務データベースがありません。',
+      manageLink: 'データソースを管理'
     },
     embed: {
       title: 'Webページ埋め込み',

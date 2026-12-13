@@ -1,4 +1,5 @@
 import {
+  BUILTIN_DATA_ONTOLOGY_ID,
   BUILTIN_QUICK_ANSWER_ID,
   BUILTIN_SMART_REASONING_ID,
 } from '@/api/agent'
@@ -15,7 +16,7 @@ export function isAgentStreamAgentId(
 ): boolean {
   const id = agentId || BUILTIN_QUICK_ANSWER_ID
   if (id === BUILTIN_QUICK_ANSWER_ID) return false
-  if (id === BUILTIN_SMART_REASONING_ID) return true
+  if (id === BUILTIN_SMART_REASONING_ID || id === BUILTIN_DATA_ONTOLOGY_ID) return true
   return isAgentEnabled
 }
 
@@ -34,7 +35,7 @@ export function customAgentStreamMode(
   config: { agent_mode?: string } | null | undefined,
 ): boolean | null {
   const id = agentId || BUILTIN_QUICK_ANSWER_ID
-  if (id === BUILTIN_QUICK_ANSWER_ID || id === BUILTIN_SMART_REASONING_ID) return null
+  if (id === BUILTIN_QUICK_ANSWER_ID || id === BUILTIN_SMART_REASONING_ID || id === BUILTIN_DATA_ONTOLOGY_ID) return null
   if (!config) return null
   return config.agent_mode === 'smart-reasoning'
 }
@@ -49,7 +50,7 @@ export function reconcileBuiltinAgentMode(settings: {
     settings.isAgentEnabled = false
     return true
   }
-  if (agentId === BUILTIN_SMART_REASONING_ID && !settings.isAgentEnabled) {
+  if ((agentId === BUILTIN_SMART_REASONING_ID || agentId === BUILTIN_DATA_ONTOLOGY_ID) && !settings.isAgentEnabled) {
     settings.isAgentEnabled = true
     return true
   }

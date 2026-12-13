@@ -423,6 +423,20 @@ export default {
     voiceTranscribeFailed: 'Не удалось распознать речь. Проверьте настройки ASR-модели агента',
     voiceEmptyResult: 'Речь не распознана',
     goToAgentSettings: 'Go to agent settings',
+    ontology: {
+      tooltip: 'Выбрать бизнес-базы данных',
+      tooltipWithCount: 'Выбрано бизнес-БД: {count}',
+      selectorTitle: 'Бизнес-базы данных',
+      searchPlaceholder: 'Поиск по имени, хосту или диалекту',
+      empty: 'Нет доступных бизнес-баз данных',
+      manageLink: 'Управление источниками',
+      clearSelection: 'Сбросить выбор',
+      inheritedTag: 'По умолчанию агента',
+      builtinGuide: 'Для работы ассистента онтологии данных выберите хотя бы одну бизнес-базу данных.',
+      selectDbAction: 'Выбрать БД',
+      goConfigureAction: 'Настроить источники',
+      notCompiledTag: 'Не скомпилирована'
+    },
     messages: {
       enterContent: 'Сначала введите содержимое!',
       replying: 'Ответ формируется, попробуйте позже!',

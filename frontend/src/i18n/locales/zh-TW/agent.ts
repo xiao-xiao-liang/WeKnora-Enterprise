@@ -910,6 +910,12 @@ export default {
       dataAnalysisDesc: '理解資料檔案並進行資料分析',
       dataSchema: '查看資料元資訊',
       dataSchemaDesc: '獲取表格檔案的元資訊',
+      ontologyRetrieve: '檢索資料本體目錄',
+      ontologyRetrieveDesc: '檢索已綁定業務資料庫的術語定義、實體表欄與 Join 路徑',
+      ontologyRunSql: '執行唯讀 SQL 探查',
+      ontologyRunSqlDesc: '在已綁定業務資料庫上執行唯讀 SQL 進行探索與驗證',
+      ontologySubmit: '提交問數結果',
+      ontologySubmitDesc: '校驗最終 SQL、執行查詢並輸出結構化表格與推薦圖表',
       requiresKb: '（需要設定知識庫）',
       requiresRagKb: '（需要關聯啟用向量/關鍵字索引的知識庫）',
       requiresWikiKb: '（需要關聯啟用 Wiki 能力的知識庫）',
@@ -941,6 +947,7 @@ export default {
       groupWikiEdit: 'Wiki 編輯',
       groupWikiIssue: 'Wiki 巡檢',
       groupData: '資料分析',
+      groupOntology: '資料本體與智慧問數',
       writeWarning: '會修改 Wiki 內容',
       dangerTag: '可寫',
       statusNoKb: '當前未關聯任何知識庫',
@@ -957,6 +964,13 @@ export default {
       effectiveLabel: '最終啟用的工具',
       effectiveDesc: '根據當前設定計算，這是智慧代理儲存後實際能呼叫的工具集合',
       effectiveEmpty: '當前沒有可用工具，智慧代理將退化為純模型問答'
+    },
+    ontology: {
+      label: '綁定業務資料庫',
+      desc: '為智慧代理綁定已編譯的業務資料來源，開啟精準智慧問數能力（可與知識庫混合使用）',
+      placeholder: '請選擇綁定的業務資料庫（可選）',
+      emptyHint: '當前工作空間暫未設定業務資料庫。',
+      manageLink: '前往管理資料來源'
     },
     desc: {
       name: '為智慧代理設定一個易於識別的名稱',

@@ -1790,6 +1790,12 @@ export default {
       dataAnalysisDesc: 'Understand data files and perform data analysis',
       dataSchema: 'View Data Schema',
       dataSchemaDesc: 'Get metadata of tabular files',
+      ontologyRetrieve: 'Retrieve Ontology Catalog',
+      ontologyRetrieveDesc: 'Search business terms, tables, columns, and join paths from bound databases',
+      ontologyRunSql: 'Run Read-Only SQL',
+      ontologyRunSqlDesc: 'Execute read-only exploratory SQL against bound business databases',
+      ontologySubmit: 'Submit Data Query Result',
+      ontologySubmitDesc: 'Validate final SQL, execute query, and emit structured table and chart result',
       requiresKb: '(requires knowledge base configuration)',
       requiresRagKb: '(requires a KB with vector/keyword indexing enabled)',
       requiresWikiKb: '(requires a Wiki-enabled knowledge base)',
@@ -1821,6 +1827,7 @@ export default {
       groupWikiEdit: 'Wiki Edit',
       groupWikiIssue: 'Wiki Review',
       groupData: 'Data Analysis',
+      groupOntology: 'Data Ontology & Text-to-SQL',
       writeWarning: 'Mutates Wiki content',
       dangerTag: 'Write',
       statusNoKb: 'No knowledge base is linked',
@@ -1837,6 +1844,13 @@ export default {
       effectiveLabel: 'Effective Tools',
       effectiveDesc: 'Computed from the current config — these are the tools the agent will actually be able to call',
       effectiveEmpty: 'No tool available — the agent will fall back to plain model chat'
+    },
+    ontology: {
+      label: 'Business Databases',
+      desc: 'Bind compiled business databases so this agent can answer data questions with Text-to-SQL',
+      placeholder: 'Select bound business databases (optional)',
+      emptyHint: 'No business databases configured in this workspace yet.',
+      manageLink: 'Manage Data Sources'
     },
     embed: {
       title: 'Web Page Embed',

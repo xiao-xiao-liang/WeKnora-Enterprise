@@ -18,6 +18,7 @@ import { chatSubmitShortcut } from '@/utils/chatSubmitShortcut';
 import { loadPreference, savePreference, safeRemoveItem, userKey } from '@/composables/preferenceStorage';
 import { useOrganizationStore } from '@/stores/organization';
 import KnowledgeBaseSelector from './KnowledgeBaseSelector.vue';
+import OntologyDatabaseSelector from './OntologyDatabaseSelector.vue';
 import MentionSelector from './MentionSelector.vue';
 import { useAuthStore } from '@/stores/auth';
 import type { BrowserKnowledgeBase } from '@/utils/mentionFileBrowser';
@@ -31,7 +32,14 @@ import {
   isDefaultContextWindow,
   effectiveContextWindow,
 } from '@/utils/contextWindow';
-import { type CustomAgent, BUILTIN_QUICK_ANSWER_ID, BUILTIN_SMART_REASONING_ID } from '@/api/agent';
+import { type CustomAgent, BUILTIN_DATA_ONTOLOGY_ID, BUILTIN_QUICK_ANSWER_ID, BUILTIN_SMART_REASONING_ID } from '@/api/agent';
+import { listOntologyDatabases, type OntologyDatabase } from '@/api/ontology';
+import {
+  canSelectOntologyDatabases,
+  resolveEffectiveOntologyDatabaseIds,
+  shouldShowBuiltinOntologyGuide,
+  toggleEffectiveOntologyDatabase,
+} from './ontologyChatBinding';
 import { useChatResourcesStore } from '@/stores/chatResources';
 import { useEditorResourcesStore } from '@/stores/editorResources';
 import { useDeploymentCapabilitiesStore } from '@/stores/deploymentCapabilities';
@@ -86,6 +94,11 @@ const { t, locale } = useI18n();
 
 let query = ref("");
 const showKbSelector = ref(false);
+const showOntologyDbSelector = ref(false);
+const ontologyDbButtonRef = ref<HTMLElement>();
+const ontologyDatabases = ref<OntologyDatabase[]>([]);
+const ontologyDatabasesLoading = ref(false);
+const ontologyDatabasesLoaded = ref(false);
 
 // Image upload state
 const uploadedImages = ref<Array<{ file: File; preview: string }>>([]);
@@ -1021,6 +1034,7 @@ const toggleBrowserSource = () => {
   showMention.value = false;
   showModelSelector.value = false;
   showAgentModeSelector.value = false;
+  showOntologyDbSelector.value = false;
   if (browserConnection.knownOffline) {
     openBrowserConnectionSettings();
     return;
@@ -1948,6 +1962,120 @@ const onCompositionEnd = (e: CompositionEvent) => {
   });
 };
 
+const ontologySupported = computed(
+  () => !props.embeddedMode && deploymentCapabilities.isSupported('ontology'),
+);
+
+const isSharedAgentSelected = computed(
+  () => Boolean(settingsStore.selectedAgentSourceTenantId),
+);
+
+const showOntologyDbButton = computed(() =>
+  canSelectOntologyDatabases({
+    embeddedMode: props.embeddedMode,
+    ontologySupported: deploymentCapabilities.isSupported('ontology'),
+    isAgentStreamMode: settingsStore.isAgentStreamMode,
+    isSharedAgent: isSharedAgentSelected.value,
+  }),
+);
+
+watch(showOntologyDbButton, (allowed) => {
+  if (!allowed) {
+    showOntologyDbSelector.value = false;
+  }
+});
+
+const effectiveOntologyBinding = computed(() =>
+  resolveEffectiveOntologyDatabaseIds(
+    settingsStore.getSelectedOntologyDatabases(),
+    currentAgentConfig.value?.ontology_database_ids,
+    isSharedAgentSelected.value,
+  ),
+);
+
+const ontologyDbMap = computed(() => {
+  const map = new Map<string, OntologyDatabase>();
+  for (const db of ontologyDatabases.value) {
+    map.set(db.id, db);
+  }
+  return map;
+});
+
+const selectedOntologyDatabaseChips = computed(() => {
+  if (!showOntologyDbButton.value) return [];
+  return effectiveOntologyBinding.value.ids.map((id) => {
+    const db = ontologyDbMap.value.get(id);
+    return {
+      id,
+      name: db?.name || id,
+      dialect: db?.dialect === 'mysql' ? 'MySQL' : 'PG',
+      inherited: effectiveOntologyBinding.value.source === 'agent',
+    };
+  });
+});
+
+const showBuiltinOntologyGuideBanner = computed(() =>
+  shouldShowBuiltinOntologyGuide({
+    ontologySupported: ontologySupported.value,
+    agentId: selectedAgentId.value,
+    effectiveDbIds: effectiveOntologyBinding.value.ids,
+    isSharedAgent: isSharedAgentSelected.value,
+  }),
+);
+
+const loadOntologyDatabases = async (force = false) => {
+  if (props.embeddedMode) return;
+  await deploymentCapabilities.ensureLoaded();
+  if (!deploymentCapabilities.isSupported('ontology')) {
+    ontologyDatabases.value = [];
+    return;
+  }
+  if (ontologyDatabasesLoaded.value && !force) return;
+  ontologyDatabasesLoading.value = true;
+  try {
+    const res = await listOntologyDatabases();
+    ontologyDatabases.value = Array.isArray(res.data) ? res.data : [];
+    ontologyDatabasesLoaded.value = true;
+  } catch {
+    ontologyDatabases.value = [];
+  } finally {
+    ontologyDatabasesLoading.value = false;
+  }
+};
+
+const toggleOntologyDbSelector = () => {
+  if (!showOntologyDbButton.value) {
+    showOntologyDbSelector.value = false;
+    return;
+  }
+  showMention.value = false;
+  showModelSelector.value = false;
+  showAgentModeSelector.value = false;
+  showOntologyDbSelector.value = !showOntologyDbSelector.value;
+  if (showOntologyDbSelector.value) {
+    void loadOntologyDatabases();
+  }
+};
+
+const handleToggleOntologyDatabase = (dbId: string) => {
+  const next = toggleEffectiveOntologyDatabase(
+    settingsStore.getSelectedOntologyDatabases(),
+    currentAgentConfig.value?.ontology_database_ids,
+    isSharedAgentSelected.value,
+    dbId,
+  );
+  settingsStore.selectOntologyDatabases(next);
+};
+
+const handleClearOntologyDatabases = () => {
+  settingsStore.clearOntologyDatabases();
+};
+
+const handleGoToOntologyManage = () => {
+  showOntologyDbSelector.value = false;
+  void router.push('/platform/ontology');
+};
+
 const triggerMention = () => {
   // 如果当前没有任何可提及资源，不允许打开选择器
   if (isMentionDisabled.value) {
@@ -1962,6 +2090,7 @@ const triggerMention = () => {
   // 关闭其他选择器
   showAgentModeSelector.value = false;
   showModelSelector.value = false;
+  showOntologyDbSelector.value = false;
 
   textarea.focus();
 
@@ -2077,6 +2206,7 @@ const toggleModelSelector = () => {
   // 互斥：关闭其他
   showMention.value = false;
   showAgentModeSelector.value = false;
+  showOntologyDbSelector.value = false;
 
   showModelSelector.value = !showModelSelector.value;
   if (showModelSelector.value) {
@@ -2107,6 +2237,7 @@ const handleReasoningVisibleChange = (visible: boolean) => {
   closeModelSelector();
   showMention.value = false;
   showAgentModeSelector.value = false;
+  showOntologyDbSelector.value = false;
 };
 
 // 关闭 Agent 模式选择器（点击外部）
@@ -2151,6 +2282,7 @@ onMounted(() => {
     loadChatModels(),
     loadAgents(),
     loadMCPServices(),
+    loadOntologyDatabases(),
   ]);
   window.addEventListener(CHAT_FILE_DROP_EVENT, handleChatFileDrop as EventListener);
 
@@ -2501,6 +2633,7 @@ const toggleAgentModeSelector = () => {
   // 互斥
   showMention.value = false;
   showModelSelector.value = false;
+  showOntologyDbSelector.value = false;
 
   showAgentModeSelector.value = !showAgentModeSelector.value;
   if (showAgentModeSelector.value) {
@@ -2854,6 +2987,7 @@ const toggleWebSearch = () => {
   showMention.value = false;
   showModelSelector.value = false;
   showAgentModeSelector.value = false;
+  showOntologyDbSelector.value = false;
 
   // 如果智能体禁用了网络搜索，不允许开启
   if (isWebSearchDisabledByAgent.value) {
@@ -3001,8 +3135,8 @@ defineExpose({
         :agent-source-tenant-id="settingsStore.selectedAgentSourceTenantId ?? undefined"
         @update:files="uploadedAttachments = $event" />
 
-      <!-- 选中的知识库和文件标签（显示在输入框内顶部） -->
-      <div v-if="$slots.chips || (!embeddedMode && allSelectedItems.length > 0)" class="selected-tags-inline">
+      <!-- 选中的知识库、文件与业务数据库标签（显示在输入框内顶部） -->
+      <div v-if="$slots.chips || (!embeddedMode && (allSelectedItems.length > 0 || selectedOntologyDatabaseChips.length > 0))" class="selected-tags-inline">
         <slot name="chips" />
         <span v-for="item in (embeddedMode ? [] : allSelectedItems)" :key="`${item.type}:${item.id}`" class="mention-chip" :class="[
           getMentionChipClass(item),
@@ -3022,6 +3156,45 @@ defineExpose({
           <span class="mention-chip__remove" @click.stop="removeSelectedItem(item)"
             :aria-label="$t('common.remove')">×</span>
         </span>
+        <span
+          v-for="db in (embeddedMode ? [] : selectedOntologyDatabaseChips)"
+          :key="`ontdb:${db.id}`"
+          class="mention-chip mention-chip--ontology-db"
+          :class="{ 'mention-chip--agent': db.inherited }"
+        >
+          <span class="mention-chip__icon-wrap">
+            <span class="mention-chip__icon">
+              <t-icon name="data-base" />
+            </span>
+          </span>
+          <span class="mention-chip__name" :title="db.name">{{ db.name }}</span>
+          <span class="ontology-chip-dialect">{{ db.dialect }}</span>
+          <span
+            v-if="!db.inherited"
+            class="mention-chip__remove"
+            :aria-label="$t('common.remove')"
+            @click.stop="handleToggleOntologyDatabase(db.id)"
+          >×</span>
+        </span>
+      </div>
+
+      <div v-if="showBuiltinOntologyGuideBanner" class="builtin-ontology-guide">
+        <t-icon name="info-circle" size="14px" class="builtin-ontology-guide__icon" />
+        <span class="builtin-ontology-guide__text">{{ $t('input.ontology.builtinGuide') }}</span>
+        <button
+          type="button"
+          class="builtin-ontology-guide__action"
+          @click.stop="toggleOntologyDbSelector"
+        >
+          {{ $t('input.ontology.selectDbAction') }}
+        </button>
+        <button
+          type="button"
+          class="builtin-ontology-guide__action"
+          @click.stop="handleGoToOntologyManage"
+        >
+          {{ $t('input.ontology.goConfigureAction') }}
+        </button>
       </div>
 
       <!-- 实际输入框 -->
@@ -3203,6 +3376,31 @@ defineExpose({
               </svg>
             </div>
           </t-tooltip>
+
+          <!-- 业务数据库选择按钮（智能问数 / 混合问答） -->
+          <t-tooltip v-if="showOntologyDbButton" placement="top" theme="light"
+            :popupProps="{ overlayClassName: 'input-field-tooltip' }">
+            <template #content>
+              <span>{{
+                effectiveOntologyBinding.ids.length > 0
+                  ? $t('input.ontology.tooltipWithCount', { count: effectiveOntologyBinding.ids.length })
+                  : $t('input.ontology.tooltip')
+              }}</span>
+            </template>
+            <button
+              ref="ontologyDbButtonRef"
+              type="button"
+              class="control-btn ontology-db-btn"
+              :class="{ active: effectiveOntologyBinding.ids.length > 0 }"
+              :aria-label="$t('input.ontology.tooltip')"
+              @click.stop="toggleOntologyDbSelector"
+            >
+              <t-icon name="data-base" size="16px" class="control-icon" />
+              <span v-if="effectiveOntologyBinding.ids.length > 0" class="ontology-db-count">
+                {{ effectiveOntologyBinding.ids.length }}
+              </span>
+            </button>
+          </t-tooltip>
           <slot name="background-work" />
           </template>
           <slot v-if="embeddedMode" name="background-work" />
@@ -3346,6 +3544,20 @@ defineExpose({
     <Teleport to="body">
       <KnowledgeBaseSelector v-model:visible="showKbSelector" :anchorEl="atButtonRef" @close="showKbSelector = false" />
     </Teleport>
+
+    <!-- 业务数据库选择下拉 -->
+    <OntologyDatabaseSelector
+      :visible="showOntologyDbSelector && showOntologyDbButton"
+      :anchor-el="ontologyDbButtonRef"
+      :databases="ontologyDatabases"
+      :selected-ids="effectiveOntologyBinding.ids"
+      :inherited-from-agent="effectiveOntologyBinding.source === 'agent'"
+      :loading="ontologyDatabasesLoading"
+      @close="showOntologyDbSelector = false"
+      @toggle="handleToggleOntologyDatabase"
+      @clear="handleClearOntologyDatabases"
+      @manage="handleGoToOntologyManage"
+    />
   </div>
 </template>
 <script lang="ts">
@@ -3619,6 +3831,58 @@ const getImgSrc = (url: string) => {
   color: #b7791f;
 }
 
+.mention-chip--ontology-db .mention-chip__icon-wrap {
+  color: var(--td-brand-color);
+}
+
+.ontology-chip-dialect {
+  font-size: var(--app-text-2xs);
+  padding: 0 4px;
+  border-radius: var(--app-radius-xs);
+  background: var(--td-bg-color-container);
+  color: var(--td-text-color-secondary);
+  flex-shrink: 0;
+}
+
+.builtin-ontology-guide {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 14px 0;
+  padding: 7px 10px;
+  border-radius: var(--app-radius-sm);
+  background: color-mix(in srgb, var(--td-brand-color) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--td-brand-color) 24%, transparent);
+  font-size: var(--app-text-xs);
+  color: var(--td-text-color-secondary);
+}
+
+.builtin-ontology-guide__icon {
+  color: var(--td-brand-color);
+  flex-shrink: 0;
+}
+
+.builtin-ontology-guide__text {
+  flex: 1;
+  min-width: 160px;
+}
+
+.builtin-ontology-guide__action {
+  border: 0;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: var(--app-radius-xs);
+  font-size: var(--app-text-xs);
+  font-weight: 500;
+  color: var(--td-brand-color);
+  cursor: pointer;
+
+  &:hover {
+    background: color-mix(in srgb, var(--td-brand-color) 12%, transparent);
+  }
+}
+
 /* 智能体预配置：虚线边框区分 */
 .mention-chip--agent {
   border-style: dashed;
@@ -3838,6 +4102,43 @@ const getImgSrc = (url: string) => {
 
 .kb-btn.active .kb-btn-text {
   color: var(--td-brand-color);
+}
+
+.ontology-db-btn {
+  height: 28px;
+  width: 28px;
+  padding: 0;
+  min-width: auto;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--td-text-color-secondary);
+
+  &:hover:not(.active) {
+    color: var(--td-text-color-primary);
+  }
+
+  &.active {
+    background: var(--td-bg-color-secondarycontainer);
+    color: var(--td-brand-color);
+  }
+
+  .ontology-db-count {
+    position: absolute;
+    top: -3px;
+    right: -3px;
+    background: var(--td-brand-color);
+    color: var(--td-text-color-anti);
+    font-size: var(--app-text-2xs);
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+  }
 }
 
 /* Image upload */

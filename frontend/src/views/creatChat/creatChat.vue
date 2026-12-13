@@ -247,6 +247,9 @@ const sendMsg = (value: string, modelId: string, mentionedItems: any[], imageFil
 
 async function createNewSession(value: string, modelId: string, mentionedItems: any[] = [], imageFiles: any[] = [], attachmentFiles: any[] = [], options: SendMessageOptions = {}) {
     const selectedKbs = settingsStore.settings.selectedKnowledgeBases || [];
+    const selectedOntologyDbs = settingsStore.selectedAgentSourceTenantId
+        ? []
+        : settingsStore.getSelectedOntologyDatabases();
     const selectedFiles = settingsStore.settings.selectedFiles || [];
 
     // 构建 session 数据，包含 Agent 配置
@@ -258,6 +261,7 @@ async function createNewSession(value: string, modelId: string, mentionedItems: 
         max_iterations: settingsStore.agentConfig.maxIterations,
         temperature: settingsStore.agentConfig.temperature,
         knowledge_bases: selectedKbs,  // 所有选中的知识库
+        ontology_database_ids: selectedOntologyDbs,
         knowledge_ids: selectedFiles,  // 所有选中的普通知识/文件
         allowed_tools: settingsStore.agentConfig.allowedTools
     };

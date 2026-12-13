@@ -15,6 +15,7 @@ export function isStoredSettingsRecord(
 }
 
 type ReconcilableSettings = {
+  selectedOntologyDatabases?: unknown;
   selectedTags?: unknown;
   selectedMCPServices?: unknown;
   selectedSkills?: unknown;
@@ -26,6 +27,7 @@ type ReconcilableSettings = {
 };
 
 function reconcileLoadedSettings<T extends ReconcilableSettings>(loaded: T): T {
+  loaded.selectedOntologyDatabases ||= [];
   loaded.selectedTags ||= [];
   loaded.selectedMCPServices ||= [];
   loaded.selectedSkills ||= (loaded.selectedTools as string[] | undefined) || [];

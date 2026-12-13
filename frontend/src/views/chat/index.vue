@@ -1823,6 +1823,9 @@ const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = []
 
     const requestMcpServiceIds = agentEnabled ? mcpServiceIds : [];
     const requestSkillNames = agentEnabled ? skillNames : [];
+    const ontologyDatabaseIds = (!props.embeddedMode && agentEnabled && !selectedAgentSourceTenantId)
+        ? [...new Set((useSettingsStoreInstance.getSelectedOntologyDatabases() || []).filter(Boolean))]
+        : [];
 
     const suggestionAttribution = pendingSuggestionAttribution;
     pendingSuggestionAttribution = null;
@@ -1830,6 +1833,7 @@ const sendMsg = async (value, modelId = '', mentionedItems = [], imageFiles = []
     await startStream({
         session_id: session_id.value,
         knowledge_base_ids: kbIds,
+        ontology_database_ids: ontologyDatabaseIds.length > 0 ? ontologyDatabaseIds : undefined,
         knowledge_ids: knowledgeIds,
         agent_enabled: agentEnabled,
         agent_id: selectedAgentId,

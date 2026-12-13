@@ -423,6 +423,20 @@ export default {
     voiceTranscribeFailed: '음성 인식에 실패했습니다. 에이전트의 ASR 모델 설정을 확인하세요',
     voiceEmptyResult: '인식된 음성이 없습니다',
     goToAgentSettings: '에이전트 설정으로 이동',
+    ontology: {
+      tooltip: '업무 데이터베이스 선택',
+      tooltipWithCount: '업무 DB {count}개 연결됨',
+      selectorTitle: '업무 데이터베이스 연결',
+      searchPlaceholder: '이름, 호스트 또는 방언 검색',
+      empty: '선택 가능한 업무 데이터베이스가 없습니다',
+      manageLink: '데이터 소스 관리',
+      clearSelection: '선택 해제',
+      inheritedTag: '에이전트 기본값',
+      builtinGuide: '데이터 온톨로지 도우미를 사용하려면 먼저 하나 이상의 업무 데이터베이스를 선택하세요.',
+      selectDbAction: '데이터베이스 선택',
+      goConfigureAction: '데이터 소스 설정',
+      notCompiledTag: '미컴파일'
+    },
     messages: {
       enterContent: '먼저 내용을 입력해주세요!',
       replying: '응답 중입니다. 잠시 후 다시 시도해주세요!',

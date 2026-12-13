@@ -1615,6 +1615,50 @@
             </div>
           </div>
 
+          <!-- 绑定业务数据库（仅 Agent 模式且后端支持数据本体能力时显示） -->
+          <div v-if="isAgentMode && deploymentCapabilities.isSupported('ontology')" class="setting-row">
+            <div class="setting-info">
+              <label>{{ $t('agentEditor.ontology.label') }}</label>
+              <p class="desc">{{ $t('agentEditor.ontology.desc') }}</p>
+            </div>
+            <div class="setting-control">
+              <t-select
+                v-model="formData.config.ontology_database_ids"
+                multiple
+                filterable
+                clearable
+                :min-collapsed-num="3"
+                :placeholder="$t('agentEditor.ontology.placeholder')"
+              >
+                <t-option
+                  v-for="db in ontologyDatabaseOptions"
+                  :key="db.value"
+                  :value="db.value"
+                  :label="db.label"
+                >
+                  <div class="ontology-db-option">
+                    <t-icon name="data-base" size="14px" />
+                    <span class="ontology-db-option__name">{{ db.label }}</span>
+                    <t-tag size="small" variant="light">{{ db.dialectLabel }}</t-tag>
+                    <t-tag
+                      size="small"
+                      variant="light"
+                      :theme="db.compiled ? 'success' : 'warning'"
+                    >
+                      {{ db.statusLabel }}
+                    </t-tag>
+                  </div>
+                </t-option>
+              </t-select>
+              <div class="ontology-db-hint">
+                <span v-if="ontologyDatabaseOptions.length === 0">{{ $t('agentEditor.ontology.emptyHint') }}</span>
+                <a href="#" class="ontology-manage-link" @click.prevent="handleGoToOntologyManage">
+                  {{ $t('agentEditor.ontology.manageLink') }}
+                </a>
+              </div>
+            </div>
+          </div>
+
         </div>
       </div>
 
@@ -1917,6 +1961,7 @@ import {
   type AgentTypeKBFilter,
   type KBCapabilities,
 } from '@/api/agent';
+import { listOntologyDatabases, type OntologyDatabase } from '@/api/ontology';
 import { type ModelConfig } from '@/api/model';
 import { type AgentNotReadyReasonKey, agentRequiresRerankModel } from '@/utils/agent-readiness';
 import { normalizeLegacyToolNames } from '@/utils/legacy-tool-names';
@@ -2567,6 +2612,9 @@ const toolTexts = computed<Record<string, ToolText>>(() => ({
   wiki_update_issue: { label: t('agentEditor.tools.wikiUpdateIssue'), description: t('agentEditor.tools.wikiUpdateIssueDesc') },
   data_analysis: { label: t('agentEditor.tools.dataAnalysis'), description: t('agentEditor.tools.dataAnalysisDesc') },
   data_schema: { label: t('agentEditor.tools.dataSchema'), description: t('agentEditor.tools.dataSchemaDesc') },
+  ontology_retrieve: { label: t('agentEditor.tools.ontologyRetrieve'), description: t('agentEditor.tools.ontologyRetrieveDesc') },
+  ontology_run_sql: { label: t('agentEditor.tools.ontologyRunSql'), description: t('agentEditor.tools.ontologyRunSqlDesc') },
+  ontology_submit: { label: t('agentEditor.tools.ontologySubmit'), description: t('agentEditor.tools.ontologySubmitDesc') },
 }));
 
 // 工具分组元信息
@@ -2577,7 +2625,19 @@ const toolGroups = computed(() => [
   { key: 'wiki_edit', label: t('agentEditor.tools.groupWikiEdit') },
   { key: 'wiki_issue', label: t('agentEditor.tools.groupWikiIssue') },
   { key: 'data', label: t('agentEditor.tools.groupData') },
+  { key: 'ontology', label: t('agentEditor.tools.groupOntology') },
 ]);
+
+const ontologyDatabases = ref<OntologyDatabase[]>([]);
+const ontologyDatabaseOptions = computed(() =>
+  ontologyDatabases.value.map((db) => ({
+    value: db.id,
+    label: db.name,
+    dialectLabel: db.dialect === 'mysql' ? 'MySQL' : 'PostgreSQL',
+    compiled: db.compile_status === 'succeeded',
+    statusLabel: t(`ontology.status.${db.compile_status || 'idle'}`),
+  })),
+);
 
 // 知识库分组：我的 vs 共享的
 const myKbOptions = computed(() => kbOptions.value.filter(kb => !kb.shared));
@@ -2695,9 +2755,11 @@ const storedExtras = computed(() => storedExtraTools(
 
 // 按分组切片后的工具列表，用于模板分组渲染
 const groupedAvailableTools = computed(() => {
+  const ontologySupported = deploymentCapabilities.isSupported('ontology');
   const map: Record<string, typeof availableTools.value> = {};
   for (const tool of availableTools.value) {
     const g = tool.group || 'base';
+    if (g === 'ontology' && !ontologySupported) continue;
     if (!map[g]) map[g] = [];
     map[g].push(tool);
   }
@@ -2943,6 +3005,7 @@ const defaultFormData = {
     // 让用户无需先去勾选 KB 即可上手；如有需要可改为 "selected" / "none"。
     kb_selection_mode: 'all' as 'all' | 'selected' | 'none',
     knowledge_bases: [] as string[],
+    ontology_database_ids: [] as string[],
     retrieve_kb_only_when_mentioned: false,
     // 智能推理下的类型预设：新建 agent 时默认给 RAG 问答（最常用场景）。
     // 编辑既有 agent 时会被 agent 自己保存的 agent_type 覆盖。
@@ -3679,6 +3742,9 @@ watch(() => props.visible, async (val) => {
       };
       // 确保数组字段存在
       if (!agentData.config.knowledge_bases) agentData.config.knowledge_bases = [];
+      agentData.config.ontology_database_ids = Array.isArray(agentData.config.ontology_database_ids)
+        ? [...new Set(agentData.config.ontology_database_ids.filter((id: unknown) => typeof id === 'string' && id.trim()))]
+        : [];
       // 旧配置里可能还带着已合并的工具名（knowledge_search / grep_chunks /
       // list_knowledge_chunks / get_document_info / wiki_read_source_doc），
       // 映射到新名字并去重，否则复选框对不上工具目录。
@@ -4185,12 +4251,24 @@ const notifyAllowedToolsWarnings = (warnings?: AllowedToolsWarnings) => {
 const loadDependencies = async () => {
   try {
     await Promise.all([
+      deploymentCapabilities.ensureLoaded(),
       chatResources.ensureModels(),
       chatResources.ensureKnowledgeBases(),
       chatResources.ensureWebSearchProviders(),
       chatResources.ensureSandboxConfigs(),
       editorResources.prefetchAgentEditorDeps(),
     ]);
+
+    if (deploymentCapabilities.isSupported('ontology')) {
+      try {
+        const ontRes = await listOntologyDatabases();
+        ontologyDatabases.value = Array.isArray(ontRes.data) ? ontRes.data : [];
+      } catch {
+        ontologyDatabases.value = [];
+      }
+    } else {
+      ontologyDatabases.value = [];
+    }
 
     if (chatResources.allModels.length > 0) {
       allModels.value = chatResources.allModels;
@@ -4229,6 +4307,11 @@ const loadDependencies = async () => {
 // 跳转到模型管理页面添加模型
 const handleAddModel = (subSection: string) => {
   uiStore.openSettings('models', subSection);
+};
+
+const handleGoToOntologyManage = () => {
+  handleClose();
+  void router.push('/platform/ontology');
 };
 
 const handleClose = () => {
@@ -5132,7 +5215,10 @@ const handleSave = async () => {
 
   if (hostOnly.value) formData.value.config.sandbox_config_id = ''
 
-  const payload = { ...formData.value, config: serializeAgentPrompts({ ...formData.value.config, allowed_tools: allowedToolsToSave() }, promptTemplates.value) };
+  const normalizedOntologyDbIds = [
+    ...new Set((formData.value.config.ontology_database_ids || []).map((id: string) => id.trim()).filter(Boolean)),
+  ];
+    const payload = { ...formData.value, config: serializeAgentPrompts({ ...formData.value.config, ontology_database_ids: normalizedOntologyDbIds, allowed_tools: allowedToolsToSave() }, promptTemplates.value) };
   saving.value = true;
   try {
     if (editorMode.value === 'create') {
@@ -6035,6 +6121,44 @@ const handleSave = async () => {
 
 .tool-group--data .tool-group-bar {
   background: var(--td-cyan-6, #09a3b7);
+}
+
+.tool-group--ontology .tool-group-bar {
+  background: var(--td-success-color);
+}
+
+.ontology-db-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ontology-db-option__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ontology-db-hint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: var(--app-text-xs);
+  color: var(--td-text-color-placeholder);
+}
+
+.ontology-manage-link {
+  color: var(--td-brand-color);
+  text-decoration: none;
+
+  &:hover {
+    text-decoration: underline;
+  }
 }
 
 // 统一两列网格；小屏退化单列

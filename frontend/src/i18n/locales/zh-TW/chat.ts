@@ -423,6 +423,20 @@ export default {
     voiceTranscribeFailed: '語音辨識失敗，請檢查智慧代理的 ASR 模型設定',
     voiceEmptyResult: '未辨識到語音內容',
     goToAgentSettings: '去設定智慧代理',
+    ontology: {
+      tooltip: '選擇業務資料庫',
+      tooltipWithCount: '已綁定 {count} 個業務資料庫',
+      selectorTitle: '綁定業務資料庫',
+      searchPlaceholder: '搜尋名稱、主機或方言',
+      empty: '暫無可選業務資料庫',
+      manageLink: '管理資料來源',
+      clearSelection: '清空選擇',
+      inheritedTag: '沿用智慧代理預設',
+      builtinGuide: '目前使用的是智慧問數助手，請先選擇至少一個已編譯的業務資料庫再提問。',
+      selectDbAction: '選擇資料庫',
+      goConfigureAction: '前往設定資料來源',
+      notCompiledTag: '未編譯'
+    },
     messages: {
       enterContent: '請先輸入內容!',
       replying: '正在回覆中，請稍後再試!',

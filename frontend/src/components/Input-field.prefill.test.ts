@@ -105,7 +105,7 @@ async function fixture(path = '/platform/creatChat', initial = '') {
         clearvalue: () => { state.query.value = '' }, clearPendingUploads: noop,
         window: { addEventListener: noop }, document: { addEventListener: noop },
         browserConnection: { watchStatus: noop }, initChatModelSelection: noop,
-        loadKnowledgeBases: noop, loadWebSearchConfig: noop, loadChatModels: noop, loadAgents: noop, loadMCPServices: noop,
+        loadKnowledgeBases: noop, loadOntologyDatabases: noop, loadWebSearchConfig: noop, loadChatModels: noop, loadAgents: noop, loadMCPServices: noop,
         onVoiceKeydown: noop, onVoiceKeyup: noop, onVoiceWindowBlur: noop, onVoiceVisibilityChange: noop,
         CHAT_FILE_DROP_EVENT: '', handleChatFileDrop: noop, fileIdToKbId: ref({}),
         closeAgentModeSelector: noop, closeModelSelector: noop, closeMentionSelector: noop,

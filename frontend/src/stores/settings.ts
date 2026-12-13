@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { nextTick } from "vue";
-import { BUILTIN_QUICK_ANSWER_ID, BUILTIN_SMART_REASONING_ID } from "@/api/agent";
+import { BUILTIN_DATA_ONTOLOGY_ID, BUILTIN_QUICK_ANSWER_ID, BUILTIN_SMART_REASONING_ID } from "@/api/agent";
 import { getApiBaseUrl } from "@/utils/api-base";
 import { isAgentStreamAgentId } from "@/utils/agent-mode";
 import { loadAndReconcileSettings } from "@/stores/settingsStorage";
@@ -14,6 +14,7 @@ interface Settings {
   isAgentEnabled: boolean;
   agentConfig: AgentConfig;
   selectedKnowledgeBases: string[];  // 当前选中的知识库ID列表
+  selectedOntologyDatabases: string[]; // 当前选中的业务数据库ID列表
   selectedFiles: string[]; // 当前选中的文件ID列表
   selectedFileKbMap: Record<string, string>; // 文件ID -> 知识库ID，用于刷新后带 kb_id 拉取共享知识库文件
   selectedTags: Array<{ id: string; name: string; kbId: string; kbName?: string }>;
@@ -84,6 +85,7 @@ const defaultSettings: Settings = {
     system_prompt: "",
   },
   selectedKnowledgeBases: [],  // 默认为空数组
+  selectedOntologyDatabases: [], // 默认为空数组
   selectedFiles: [], // 默认为空数组
   selectedFileKbMap: {},  // 文件ID -> 知识库ID
   selectedTags: [],
@@ -329,6 +331,52 @@ export const useSettingsStore = defineStore("settings", {
     getSelectedKnowledgeBases(): string[] {
       return this.settings.selectedKnowledgeBases || [];
     },
+
+    // 选择业务数据库（替换整个列表）；共享智能体严禁绑定业务数据库
+    selectOntologyDatabases(dbIds: string[]) {
+      if (this.settings.selectedAgentSourceTenantId) {
+        this.settings.selectedOntologyDatabases = [];
+        localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+        return;
+      }
+      this.settings.selectedOntologyDatabases = [...new Set(dbIds.filter(Boolean))];
+      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+    },
+
+    // 切换单个业务数据库选中态；共享智能体严禁绑定业务数据库
+    toggleOntologyDatabase(dbId: string) {
+      if (this.settings.selectedAgentSourceTenantId) {
+        this.settings.selectedOntologyDatabases = [];
+        localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+        return;
+      }
+      if (!dbId) return;
+      const current = this.settings.selectedOntologyDatabases || [];
+      if (current.includes(dbId)) {
+        this.settings.selectedOntologyDatabases = current.filter((id: string) => id !== dbId);
+      } else {
+        this.settings.selectedOntologyDatabases = [...current, dbId];
+      }
+      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+    },
+
+    // 移除单个业务数据库
+    removeOntologyDatabase(dbId: string) {
+      this.settings.selectedOntologyDatabases =
+        (this.settings.selectedOntologyDatabases || []).filter((id: string) => id !== dbId);
+      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+    },
+
+    // 清空业务数据库选择
+    clearOntologyDatabases() {
+      this.settings.selectedOntologyDatabases = [];
+      localStorage.setItem("WeKnora_settings", JSON.stringify(this.settings));
+    },
+
+    // 获取选中的业务数据库列表
+    getSelectedOntologyDatabases(): string[] {
+      return this.settings.selectedOntologyDatabases || [];
+    },
     
     // 本机浏览器与联网搜索可独立选择。
     toggleLocalBrowser(enabled: boolean) {
@@ -372,6 +420,7 @@ export const useSettingsStore = defineStore("settings", {
     // 新对话从空的 @ 引用开始，避免上一个会话的检索范围成为新会话默认值。
     clearChatReferences() {
       this.settings.selectedKnowledgeBases = [];
+      this.settings.selectedOntologyDatabases = [];
       this.settings.selectedFiles = [];
       this.settings.selectedFileKbMap = {};
       this.settings.selectedTags = [];
@@ -499,14 +548,15 @@ export const useSettingsStore = defineStore("settings", {
       // 根据智能体类型自动切换 Agent 模式
       if (agentId === BUILTIN_QUICK_ANSWER_ID) {
         this.settings.isAgentEnabled = false;
-      } else if (agentId === BUILTIN_SMART_REASONING_ID) {
+      } else if (agentId === BUILTIN_SMART_REASONING_ID || agentId === BUILTIN_DATA_ONTOLOGY_ID) {
         this.settings.isAgentEnabled = true;
       }
       // 自定义智能体需要根据其配置来决定
       
-      // 切换智能体时重置知识库和文件选择状态
-      // 因为不同智能体关联的知识库不同，需要清空用户之前的选择
+      // 切换智能体时重置知识库、业务数据库和文件选择状态
+      // 因为不同智能体关联的知识库与数据源不同，需要清空用户之前的选择
       this.settings.selectedKnowledgeBases = [];
+      this.settings.selectedOntologyDatabases = [];
       this.settings.selectedFiles = [];
       this.settings.selectedFileKbMap = {};
       this.settings.selectedTags = [];
@@ -580,6 +630,10 @@ export const useSettingsStore = defineStore("settings", {
         this.settings.selectedKnowledgeBases = Array.isArray(state.knowledge_base_ids)
           ? [...state.knowledge_base_ids]
           : [];
+        this.settings.selectedOntologyDatabases =
+          !this.settings.selectedAgentSourceTenantId && Array.isArray(state.ontology_database_ids)
+            ? [...state.ontology_database_ids]
+            : [];
         // 服务端省略空的选择项列表；保留现值会把其它会话或全局默认的
         // 文件、标签和工具选择带入本会话。
         this.settings.selectedFiles = Array.isArray(state.knowledge_ids) ? [...state.knowledge_ids] : [];
@@ -654,6 +708,7 @@ export interface SessionLastRequestStatePayload {
   agent_enabled?: boolean;
   model_id?: string;
   knowledge_base_ids?: string[];
+  ontology_database_ids?: string[];
   knowledge_ids?: string[];
   tag_ids?: string[];
   mcp_service_ids?: string[];

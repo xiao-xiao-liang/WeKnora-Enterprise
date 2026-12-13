@@ -329,6 +329,20 @@ export default {
     voiceTranscribeFailed: '音声認識に失敗しました。エージェントの ASR モデル設定を確認してください',
     voiceEmptyResult: '音声が認識されませんでした',
     goToAgentSettings: 'エージェント設定に移動',
+    ontology: {
+      tooltip: '業務データベースを選択',
+      tooltipWithCount: '{count} 件の業務DBを連携中',
+      selectorTitle: '業務データベース連携',
+      searchPlaceholder: '名前、ホスト、または方言で検索',
+      empty: '利用可能な業務データベースがありません',
+      manageLink: 'データソース管理',
+      clearSelection: '選択解除',
+      inheritedTag: 'エージェント既定',
+      builtinGuide: 'データオントロジーアシスタントを利用するには、少なくとも1つの業務データベースを選択してください。',
+      selectDbAction: 'DBを選択',
+      goConfigureAction: 'データソース設定へ',
+      notCompiledTag: '未コンパイル'
+    },
     hostApprovalMode: {
       ask: '承認を求める',
       askHint: '削除とワークスペース外への書き込みは確認します',

@@ -83,7 +83,7 @@
 | **Phase 4** | `P4.5` | 接入 `AgentEngine`、内置问数 Agent 与对话绑定 | [x] | `config/builtin_agents.yaml`, `types/agent.go`, `types/custom_agent.go`, `agent_service.go`, `session_agent_qa.go`, `custom_agent.go`, `handler/session/qa.go`, `agent/prompts.go`, `agent/observe.go`, `container.go`（2026-12-12 已完成：注册内置 `builtin-data-ontology`、补全对话/恢复链路 `ontology_database_ids` 透传、保存期/运行期强租户隔离与共享作用域拦截、Prompt 极简引导与 `<bound_ontology_databases>` 元信息注入、混合问答双工具共存与 Lite 安全降级） |
 | **Phase 5** | `P5.1` | 部署能力开关、前端 API 层、路由与一级菜单 | [x] | `handler/deployment_capabilities.go`, `router/deployment_capabilities.go`, `frontend/src/config/deploymentCapabilities.ts`, `frontend/src/types/ontology.ts`, `frontend/src/api/ontology/index.ts`, `router/index.ts`, `stores/menu.ts`, `components/menu.vue`, `i18n`（2026-12-13 已完成：后端 `ontology` 部署能力在标准版按 `OntologyHandler.IsAvailable()` 开启、Lite 模式返回 `not_supported_in_lite`；前端配置 fail-closed 并在 Lite 隐藏路由与一级菜单，补全 12 个 REST API 封装与 6 语种国际化，`DeploymentCapabilities`/`Ontology` Go 测试、`check-i18n`、`deploymentCapabilities.test.ts` 与 `pnpm type-check` 全过） |
 | **Phase 5** | `P5.2` | 数据连接管理与语义本体概览页 | [x] | `frontend/src/views/ontology/OntologyList.vue`, `DatabaseFormModal.vue`, `OntologyDetail.vue`, `CompilationProgress.vue`, `ontologyState.ts`, `ontologyState.test.ts`, `router/index.ts`, `i18n`（2026-12-13 已完成：实现连接管理列表与增删改弹窗（留空保密码/已存与未存连通性测试/远端 Schema 拉取/Chat 与 Embedding 模型绑定）、增量与全量编译控制台及 2.5s 状态轮询、左侧 Schema/Table 树与列画像/样本/日期格式/语义外键/Terms 只读浏览器，`check-i18n` 17/17、`ontologyState.test.ts` + `deploymentCapabilities.test.ts` 21/21、`pnpm type-check` 与 `pnpm build` 全过） |
-| **Phase 5** | `P5.3` | Agent 编辑器与聊天输入栏绑定业务数据库 | [ ] | `frontend/src/views/agent/AgentEditorModal.vue`, 聊天页选库组件 |
+| **Phase 5** | `P5.3` | Agent 编辑器与聊天输入栏绑定业务数据库 | [x] | `frontend/src/api/agent/index.ts`, `utils/agent-mode.ts`, `utils/tool-capabilities.ts`, `views/agent/AgentEditorModal.vue`, `components/OntologyDatabaseSelector.vue`, `components/Input-field.vue`, `components/ontologyChatBinding.ts`, `stores/settings.ts`, `stores/settingsStorage.ts`, `stores/auth.ts`, `api/chat/streame.ts`, `views/chat/index.vue`, `views/creatChat/creatChat.vue`, `i18n`（2026-12-13 已完成：Agent 编辑器按部署能力展示 `ontology` 工具组并支持多选 `config.ontology_database_ids`；聊天输入栏新增独立业务数据库选择器与芯片及 `builtin-data-ontology` 引导提示并全链路透传/恢复 `ontology_database_ids`，并在 UI/Store/发包链路对跨租户共享 Agent 彻底隐藏与屏蔽选库/透传；`check-i18n` 17/17、9 组定向单测 81/81、`pnpm type-check` 与 `pnpm build` 通过，全量 `pnpm test` 仅剩 `AgentStreamDisplay.vue`/`botmsg.vue`（commit `d93d10ae2`）等 35 项与本次无关的既有基线失败） |
 | **Phase 5** | `P5.4` | 引入 ECharts 与问数结果卡片 `OntologyQueryResult.vue` | [ ] | `frontend/package.json`, `ToolResultRenderer.vue`, `OntologyQueryResult.vue` |
 | **Phase 6** | `P6.1` | 多租户、凭据脱敏、SSRF 与 Lite 降级安全回归 | [ ] | 安全与隔离专项集成测试 |
 | **Phase 6** | `P6.2` | 真实 PG + MySQL 端到端智能问数验收套件 | [ ] | 端到端业务库编排测试套件 |
@@ -439,7 +439,7 @@
 - **独立验收标准与验证命令**：
   - `cd frontend && pnpm type-check && pnpm build` 通过；手动验证（或单测验证）列表、弹窗校验、状态轮询逻辑正确。
 
-#### `P5.3` Agent 编辑器与聊天输入栏绑定业务数据库
+#### [x] `P5.3` Agent 编辑器与聊天输入栏绑定业务数据库（2026-12-13 已完成）
 - **前置依赖**：`P5.1`、`P4.5`。
 - **目标与涉及文件**：
   - 修改 `frontend/src/views/agent/AgentEditorModal.vue`（及对应类型/测试文件）；

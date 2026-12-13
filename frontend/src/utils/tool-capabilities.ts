@@ -91,6 +91,11 @@ export const TOOL_CAPABILITY_REQUIREMENTS: Record<string, ToolRequirement> = {
   // ---- Data analysis (reads table summary/column chunks produced by RAG ingest) ----
   data_analysis: { anyOf: ['vector', 'keyword'], consumesFiles: true },
   data_schema:   { anyOf: ['vector', 'keyword'], consumesFiles: true },
+
+  // ---- Ontology Text2SQL (bound to external business databases, no KB dependency) ----
+  ontology_retrieve: {},
+  ontology_run_sql:  {},
+  ontology_submit:   {},
 };
 
 /**

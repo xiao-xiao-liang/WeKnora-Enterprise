@@ -910,6 +910,12 @@ export default {
       dataAnalysisDesc: '理解数据文件并进行数据分析',
       dataSchema: '查看数据元信息',
       dataSchemaDesc: '获取表格文件的元信息',
+      ontologyRetrieve: '检索数据本体目录',
+      ontologyRetrieveDesc: '检索已绑定业务数据库的术语定义、物理表列与 Join 路径',
+      ontologyRunSql: '执行只读 SQL 探查',
+      ontologyRunSqlDesc: '在已绑定业务数据库上执行只读 SQL 进行探索与验证',
+      ontologySubmit: '提交问数结果',
+      ontologySubmitDesc: '校验最终 SQL、执行查询并输出结构化表格与推荐图表',
       requiresKb: '（需要配置知识库）',
       requiresRagKb: '（需要关联启用向量/关键词索引的知识库）',
       requiresWikiKb: '（需要关联启用 Wiki 能力的知识库）',
@@ -941,6 +947,7 @@ export default {
       groupWikiEdit: 'Wiki 编辑',
       groupWikiIssue: 'Wiki 巡检',
       groupData: '数据分析',
+      groupOntology: '数据本体与智能问数',
       writeWarning: '会修改 Wiki 内容',
       dangerTag: '可写',
       statusNoKb: '当前未关联任何知识库',
@@ -957,6 +964,13 @@ export default {
       effectiveLabel: '最终启用的工具',
       effectiveDesc: '根据当前配置计算，这是智能体保存后实际能调用的工具集合',
       effectiveEmpty: '当前没有可用工具，智能体将退化为纯模型问答'
+    },
+    ontology: {
+      label: '绑定业务数据库',
+      desc: '为智能体绑定已编译的业务数据源，开启精准智能问数能力（可与知识库混合使用）',
+      placeholder: '请选择绑定的业务数据库（可选）',
+      emptyHint: '当前工作空间暂未配置业务数据库。',
+      manageLink: '前往管理数据源'
     },
     desc: {
       name: '为智能体设置一个易于识别的名称',

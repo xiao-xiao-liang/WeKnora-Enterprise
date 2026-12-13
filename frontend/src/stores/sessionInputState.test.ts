@@ -225,3 +225,53 @@ test('missing session state and first-send hydration preserve the current draft 
   assert.equal(JSON.stringify(store.settings), draft)
   assert.equal(store._defaultsSnapshot, null)
 })
+
+test('ontology database selections hydrate, clear on new chat, and support builtin-data-ontology mode', () => {
+  const store = useSettingsStore(createPinia())
+  store.selectOntologyDatabases(['db-1', 'db-2', 'db-1'])
+  assert.deepEqual(store.getSelectedOntologyDatabases(), ['db-1', 'db-2'])
+
+  store.hydrateSessionInputState({
+    agent_id: 'builtin-data-ontology',
+    agent_enabled: true,
+    ontology_database_ids: ['db-session'],
+  })
+  assert.deepEqual(store.getSelectedOntologyDatabases(), ['db-session'])
+  assert.equal(store.isAgentStreamMode, true)
+
+  store.restoreDefaultsIfSnapshotted()
+  assert.deepEqual(store.getSelectedOntologyDatabases(), ['db-1', 'db-2'])
+
+  store.clearChatReferences()
+  assert.deepEqual(store.getSelectedOntologyDatabases(), [])
+
+  store.selectAgent('builtin-data-ontology')
+  assert.equal(store.isAgentStreamMode, true)
+  assert.equal(store.settings.isAgentEnabled, true)
+})
+
+test('shared agents cannot retain, select, or hydrate ontology databases', () => {
+  const store = useSettingsStore(createPinia())
+  store.selectOntologyDatabases(['db-1'])
+  assert.deepEqual(store.getSelectedOntologyDatabases(), ['db-1'])
+
+  store.selectAgent('shared-agent-1', 'tenant-99')
+  assert.deepEqual(store.getSelectedOntologyDatabases(), [])
+
+  store.selectOntologyDatabases(['db-1'])
+  assert.deepEqual(store.getSelectedOntologyDatabases(), [])
+
+  store.toggleOntologyDatabase('db-2')
+  assert.deepEqual(store.getSelectedOntologyDatabases(), [])
+
+  store.hydrateSessionInputState({
+    agent_id: 'shared-agent-1',
+    agent_enabled: true,
+    ontology_database_ids: ['db-1'],
+  })
+  assert.deepEqual(store.getSelectedOntologyDatabases(), [])
+
+  store.selectAgent('builtin-data-ontology')
+  store.selectOntologyDatabases(['db-owned'])
+  assert.deepEqual(store.getSelectedOntologyDatabases(), ['db-owned'])
+})

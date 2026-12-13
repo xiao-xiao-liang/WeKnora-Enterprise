@@ -397,7 +397,7 @@ defineExpose({
   height: 16px;
   border-radius: 50%;
   background: color-mix(in srgb, currentColor 14%, transparent);
-  font-size: 11px;
+  font-size: var(--app-text-2xs);
   font-weight: 600;
 }
 

@@ -423,6 +423,20 @@ export default {
     voiceTranscribeFailed: '语音识别失败，请检查智能体的 ASR 模型配置',
     voiceEmptyResult: '未识别到语音内容',
     goToAgentSettings: '去设置智能体',
+    ontology: {
+      tooltip: '选择业务数据库',
+      tooltipWithCount: '已绑定 {count} 个业务数据库',
+      selectorTitle: '绑定业务数据库',
+      searchPlaceholder: '搜索名称、主机或方言',
+      empty: '暂无可选业务数据库',
+      manageLink: '管理数据源',
+      clearSelection: '清空选择',
+      inheritedTag: '沿用智能体默认',
+      builtinGuide: '当前使用的是智能问数助手，请先选择至少一个已编译的业务数据库再提问。',
+      selectDbAction: '选择数据库',
+      goConfigureAction: '去配置数据源',
+      notCompiledTag: '未编译'
+    },
     messages: {
       enterContent: '请先输入内容!',
       replying: '正在回复中，请稍后再试!',

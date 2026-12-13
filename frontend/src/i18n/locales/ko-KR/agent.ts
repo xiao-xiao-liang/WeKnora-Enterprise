@@ -910,6 +910,12 @@ export default {
       dataAnalysisDesc: '데이터 파일을 이해하고 데이터 분석 수행',
       dataSchema: '데이터 스키마 보기',
       dataSchemaDesc: '테이블 파일의 메타 정보 조회',
+      ontologyRetrieve: '온톨로지 카탈로그 검색',
+      ontologyRetrieveDesc: '연결된 업무 DB의 용어, 테이블, 컬럼 및 Join 경로를 검색합니다',
+      ontologyRunSql: '읽기 전용 SQL 실행',
+      ontologyRunSqlDesc: '연결된 업무 DB에서 탐색용 읽기 전용 SQL을 실행합니다',
+      ontologySubmit: '질의 결과 제출',
+      ontologySubmitDesc: '최종 SQL을 검증 및 실행하고 표와 차트 구조화 결과를 반환합니다',
       requiresKb: '(지식베이스 설정 필요)',
       requiresRagKb: '(벡터/키워드 인덱싱이 활성화된 지식베이스가 필요합니다)',
       requiresWikiKb: '(Wiki 기능이 활성화된 지식베이스가 필요합니다)',
@@ -941,6 +947,7 @@ export default {
       groupWikiEdit: 'Wiki 편집',
       groupWikiIssue: 'Wiki 점검',
       groupData: '데이터 분석',
+      groupOntology: '데이터 온톨로지 및 Text-to-SQL',
       writeWarning: 'Wiki 내용을 변경합니다',
       dangerTag: '쓰기',
       statusNoKb: '연결된 지식베이스가 없습니다',
@@ -957,6 +964,13 @@ export default {
       effectiveLabel: '최종 활성 도구',
       effectiveDesc: '현재 설정 기준 저장 시 에이전트가 실제 호출할 수 있는 도구 집합',
       effectiveEmpty: '사용 가능한 도구가 없어 일반 모델 대화로 동작합니다'
+    },
+    ontology: {
+      label: '업무 데이터베이스 연결',
+      desc: '컴파일된 업무 데이터 소스를 연결하여 정확한 Text-to-SQL 질의응답을 지원합니다',
+      placeholder: '연결할 업무 데이터베이스 선택 (선택 사항)',
+      emptyHint: '현재 워크스페이스에 설정된 업무 데이터베이스가 없습니다.',
+      manageLink: '데이터 소스 관리'
     },
     desc: {
       name: '에이전트를 쉽게 식별할 수 있는 이름을 설정하세요',
