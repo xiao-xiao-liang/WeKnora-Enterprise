@@ -1,13 +1,18 @@
 package middleware
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/gin-gonic/gin"
 )
 
@@ -271,6 +276,9 @@ func TestSkipsBodyLoggingForSecretRoutes(t *testing.T) {
 		"/api/v1/me/credential-vault/abc",
 		"/api/v1/local-browser/x",
 		"/api/v1/me/browser",
+		"/api/v1/ontology/databases",
+		"/api/v1/ontology/databases/test",
+		"/api/v1/ontology/databases/db-1",
 	} {
 		if !skipsBodyLogging(p) {
 			t.Errorf("%s must not have its body logged", p)
@@ -279,6 +287,112 @@ func TestSkipsBodyLoggingForSecretRoutes(t *testing.T) {
 	for _, p := range []string{"/api/v1/agent/prompts/p1", "/api/v1/me/env-vars"} {
 		if skipsBodyLogging(p) {
 			t.Errorf("%s keeps its body log", p)
+		}
+	}
+}
+
+type testLoggerBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *testLoggerBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *testLoggerBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestLoggerMiddlewareSkipsOntologyCredentialBodies(t *testing.T) {
+	var logBuf testLoggerBuffer
+	logger.SetOutput(&logBuf)
+	t.Cleanup(func() {
+		logger.SetOutput(os.Stdout)
+	})
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(RequestID())
+	r.Use(Logger())
+
+	secret := `Head"TailSecret_99`
+	var receivedPasswords []string
+	handleSecretReq := func(c *gin.Context) {
+		var payload map[string]any
+		if err := c.ShouldBindJSON(&payload); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if pw, ok := payload["password"].(string); ok {
+			receivedPasswords = append(receivedPasswords, pw)
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "echo_guard": "safe-response-marker"})
+	}
+
+	r.POST("/api/v1/ontology/databases", handleSecretReq)
+	r.PUT("/api/v1/ontology/databases/db-1", handleSecretReq)
+	r.POST("/api/v1/ontology/databases/test", handleSecretReq)
+
+	bodyBytes, err := json.Marshal(map[string]any{
+		"name":          "prod-pg",
+		"dialect":       "postgres",
+		"host":          "db.example.com",
+		"database_name": "analytics",
+		"username":      "ro",
+		"password":      secret,
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	requests := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/ontology/databases"},
+		{http.MethodPut, "/api/v1/ontology/databases/db-1"},
+		{http.MethodPost, "/api/v1/ontology/databases/test"},
+	}
+	for _, tc := range requests {
+		req := httptest.NewRequest(tc.method, tc.path, bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s %s returned %d: %s", tc.method, tc.path, w.Code, w.Body.String())
+		}
+	}
+
+	if len(receivedPasswords) != len(requests) {
+		t.Fatalf("expected %d passwords read by handlers, got %d", len(requests), len(receivedPasswords))
+	}
+	for i, got := range receivedPasswords {
+		if got != secret {
+			t.Fatalf("handler %d read password %q, want %q", i, got, secret)
+		}
+	}
+
+	logs := logBuf.String()
+	for _, tc := range requests {
+		if !strings.Contains(logs, tc.path) {
+			t.Fatalf("expected access log metadata to contain path %s, got:\n%s", tc.path, logs)
+		}
+	}
+	for _, forbidden := range []string{
+		"request_body",
+		"response_body",
+		"safe-response-marker",
+		"Head",
+		"TailSecret_99",
+		secret,
+	} {
+		if strings.Contains(logs, forbidden) {
+			t.Fatalf("logs unexpectedly contained %q:\n%s", forbidden, logs)
 		}
 	}
 }

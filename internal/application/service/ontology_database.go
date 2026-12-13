@@ -3,7 +3,10 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -333,11 +336,15 @@ func (s *ontologyDatabaseService) OpenConnector(ctx context.Context, tenantID ui
 	if tenantID == 0 {
 		return nil, apperrors.NewUnauthorizedError("workspace context is required")
 	}
-	dialect, connCfg, err := s.loadDecryptedConfig(ctx, tenantID, strings.TrimSpace(id))
+	dialect, connCfg, ciphertext, err := s.loadDecryptedConfigWithCipher(ctx, tenantID, strings.TrimSpace(id))
 	if err != nil {
 		return nil, err
 	}
-	return s.connectorFactory(ctx, dialect, connCfg)
+	conn, err := s.connectorFactory(ctx, dialect, connCfg)
+	if err != nil {
+		return nil, sanitizeOntologyError(err, connCfg.Password, ciphertext)
+	}
+	return newRedactingConnector(conn, connCfg.Password, ciphertext), nil
 }
 
 func (s *ontologyDatabaseService) loadDecryptedConfig(
@@ -345,13 +352,22 @@ func (s *ontologyDatabaseService) loadDecryptedConfig(
 	tenantID uint64,
 	id string,
 ) (string, connector.ConnectionConfig, error) {
+	dialect, connCfg, _, err := s.loadDecryptedConfigWithCipher(ctx, tenantID, id)
+	return dialect, connCfg, err
+}
+
+func (s *ontologyDatabaseService) loadDecryptedConfigWithCipher(
+	ctx context.Context,
+	tenantID uint64,
+	id string,
+) (string, connector.ConnectionConfig, string, error) {
 	entity, err := s.repo.GetByID(ctx, tenantID, id)
 	if err != nil {
-		return "", connector.ConnectionConfig{}, err
+		return "", connector.ConnectionConfig{}, "", err
 	}
 	password, err := openOntologyPassword(entity)
 	if err != nil {
-		return "", connector.ConnectionConfig{}, err
+		return "", connector.ConnectionConfig{}, "", err
 	}
 	connCfg := connector.ConnectionConfig{
 		Host:     entity.Host,
@@ -362,9 +378,9 @@ func (s *ontologyDatabaseService) loadDecryptedConfig(
 		SSLMode:  entity.SSLMode,
 	}
 	if err := connCfg.Validate(entity.Dialect); err != nil {
-		return "", connector.ConnectionConfig{}, err
+		return "", connector.ConnectionConfig{}, "", err
 	}
-	return entity.Dialect, connCfg, nil
+	return entity.Dialect, connCfg, entity.ConnectionCiphertext, nil
 }
 
 func (s *ontologyDatabaseService) runConnectionTest(
@@ -378,7 +394,7 @@ func (s *ontologyDatabaseService) runConnectionTest(
 		return &interfaces.OntologyConnectionTestResult{
 			OK:        false,
 			LatencyMS: time.Since(start).Milliseconds(),
-			Message:   err.Error(),
+			Message:   redactOntologySecrets(err.Error(), connCfg.Password),
 		}
 	}
 	defer func() { _ = conn.Close() }()
@@ -387,7 +403,7 @@ func (s *ontologyDatabaseService) runConnectionTest(
 		return &interfaces.OntologyConnectionTestResult{
 			OK:        false,
 			LatencyMS: time.Since(start).Milliseconds(),
-			Message:   err.Error(),
+			Message:   redactOntologySecrets(err.Error(), connCfg.Password),
 		}
 	}
 	schemas, err := conn.ListSchemas(ctx)
@@ -395,7 +411,7 @@ func (s *ontologyDatabaseService) runConnectionTest(
 		return &interfaces.OntologyConnectionTestResult{
 			OK:        false,
 			LatencyMS: time.Since(start).Milliseconds(),
-			Message:   err.Error(),
+			Message:   redactOntologySecrets(err.Error(), connCfg.Password),
 		}
 	}
 	return &interfaces.OntologyConnectionTestResult{
@@ -476,7 +492,7 @@ func openOntologyPassword(db *types.OntologyDatabase) (string, error) {
 	}
 	raw, err := utils.DecryptAESGCM(db.ConnectionCiphertext, key)
 	if err != nil {
-		return "", fmt.Errorf("decrypt ontology database credentials: %w", err)
+		return "", sanitizeOntologyError(fmt.Errorf("decrypt ontology database credentials: %w", err), db.ConnectionCiphertext)
 	}
 	var sealed sealedOntologyCredential
 	if err := json.Unmarshal([]byte(raw), &sealed); err != nil {
@@ -486,6 +502,136 @@ func openOntologyPassword(db *types.OntologyDatabase) (string, error) {
 		return "", types.ErrOntologyEncryptionUnavailable
 	}
 	return sealed.Password, nil
+}
+
+type redactingConnector struct {
+	inner   connector.Connector
+	secrets []string
+}
+
+func newRedactingConnector(inner connector.Connector, secrets ...string) connector.Connector {
+	if inner == nil {
+		return nil
+	}
+	filtered := make([]string, 0, len(secrets))
+	for _, s := range secrets {
+		if s != "" {
+			filtered = append(filtered, s)
+		}
+	}
+	return &redactingConnector{
+		inner:   inner,
+		secrets: filtered,
+	}
+}
+
+func (c *redactingConnector) Dialect() string {
+	return c.inner.Dialect()
+}
+
+func (c *redactingConnector) Close() error {
+	return sanitizeOntologyError(c.inner.Close(), c.secrets...)
+}
+
+func (c *redactingConnector) Ping(ctx context.Context) error {
+	return sanitizeOntologyError(c.inner.Ping(ctx), c.secrets...)
+}
+
+func (c *redactingConnector) ListSchemas(ctx context.Context) ([]string, error) {
+	res, err := c.inner.ListSchemas(ctx)
+	if err != nil {
+		return nil, sanitizeOntologyError(err, c.secrets...)
+	}
+	return res, nil
+}
+
+func (c *redactingConnector) ExtractCatalog(ctx context.Context, schemaWhitelist []string) (*connector.CatalogSnapshot, error) {
+	res, err := c.inner.ExtractCatalog(ctx, schemaWhitelist)
+	if err != nil {
+		return nil, sanitizeOntologyError(err, c.secrets...)
+	}
+	return res, nil
+}
+
+func (c *redactingConnector) SampleTable(ctx context.Context, schema, table string, columns []string, limit int) (*connector.QueryResult, error) {
+	res, err := c.inner.SampleTable(ctx, schema, table, columns, limit)
+	if err != nil {
+		return nil, sanitizeOntologyError(err, c.secrets...)
+	}
+	return res, nil
+}
+
+func (c *redactingConnector) ProbeDistinctValues(ctx context.Context, schema, table, column string, limit int, orderAsc bool) ([]any, error) {
+	res, err := c.inner.ProbeDistinctValues(ctx, schema, table, column, limit, orderAsc)
+	if err != nil {
+		return nil, sanitizeOntologyError(err, c.secrets...)
+	}
+	return res, nil
+}
+
+func (c *redactingConnector) CountNonNullBatch(ctx context.Context, schema, table string, columns []string) (map[string]int64, error) {
+	res, err := c.inner.CountNonNullBatch(ctx, schema, table, columns)
+	if err != nil {
+		return nil, sanitizeOntologyError(err, c.secrets...)
+	}
+	return res, nil
+}
+
+func (c *redactingConnector) VerifyJoin(ctx context.Context, leftSchema, leftTable, leftCol, rightSchema, rightTable, rightCol string) (bool, error) {
+	ok, err := c.inner.VerifyJoin(ctx, leftSchema, leftTable, leftCol, rightSchema, rightTable, rightCol)
+	if err != nil {
+		return false, sanitizeOntologyError(err, c.secrets...)
+	}
+	return ok, nil
+}
+
+func (c *redactingConnector) ExecuteReadOnly(ctx context.Context, query string, timeout time.Duration, maxRows int) (*connector.QueryResult, error) {
+	res, err := c.inner.ExecuteReadOnly(ctx, query, timeout, maxRows)
+	if err != nil {
+		return nil, sanitizeOntologyError(err, c.secrets...)
+	}
+	return res, nil
+}
+
+var ontologyEncTokenRE = regexp.MustCompile(regexp.QuoteMeta(utils.EncPrefix) + `[A-Za-z0-9_-]+`)
+
+// redactOntologySecrets 脱敏错误信息或日志中的加密凭据片段与明文/URL/JSON 转义密码。
+func redactOntologySecrets(msg string, secrets ...string) string {
+	if msg == "" {
+		return ""
+	}
+	out := ontologyEncTokenRE.ReplaceAllString(msg, "[REDACTED]")
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		out = strings.ReplaceAll(out, secret, "[REDACTED]")
+		if q := url.QueryEscape(secret); q != "" && q != secret {
+			out = strings.ReplaceAll(out, q, "[REDACTED]")
+		}
+		if p := url.PathEscape(secret); p != "" && p != secret {
+			out = strings.ReplaceAll(out, p, "[REDACTED]")
+		}
+		if rawJSON, err := json.Marshal(secret); err == nil && len(rawJSON) >= 2 {
+			escaped := string(rawJSON[1 : len(rawJSON)-1])
+			if escaped != "" && escaped != secret {
+				out = strings.ReplaceAll(out, escaped, "[REDACTED]")
+			}
+		}
+	}
+	return out
+}
+
+func sanitizeOntologyError(err error, secrets ...string) error {
+	if err == nil {
+		return nil
+	}
+	orig := err.Error()
+	clean := redactOntologySecrets(orig, secrets...)
+	if clean == orig {
+		return err
+	}
+	return errors.New(clean)
 }
 
 func normalizeSchemaWhitelistInput(schemas []string) []string {

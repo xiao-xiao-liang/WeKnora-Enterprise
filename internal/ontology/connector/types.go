@@ -38,6 +38,39 @@ type ConnectionConfig struct {
 	QueryTimeout   time.Duration     `json:"query_timeout,omitempty"`
 }
 
+func (c ConnectionConfig) redactedPassword() string {
+	if c.Password != "" {
+		return "[REDACTED]"
+	}
+	return ""
+}
+
+// String 实现 fmt.Stringer，确保任意日志或格式化打印均不会泄漏明文密码。
+func (c ConnectionConfig) String() string {
+	return fmt.Sprintf(
+		"ConnectionConfig{Host:%q Port:%d Database:%q Username:%q Password:%q SSLMode:%q}",
+		c.Host,
+		c.Port,
+		c.Database,
+		c.Username,
+		c.redactedPassword(),
+		c.SSLMode,
+	)
+}
+
+// GoString 实现 fmt.GoStringer，避免 %#v 打印出明文密码。
+func (c ConnectionConfig) GoString() string {
+	return fmt.Sprintf(
+		"connector.ConnectionConfig{Host:%q, Port:%d, Database:%q, Username:%q, Password:%q, SSLMode:%q}",
+		c.Host,
+		c.Port,
+		c.Database,
+		c.Username,
+		c.redactedPassword(),
+		c.SSLMode,
+	)
+}
+
 // Validate 校验并补全默认连接参数（例如默认端口与超时）。
 func (c *ConnectionConfig) Validate(dialect string) error {
 	if c == nil {

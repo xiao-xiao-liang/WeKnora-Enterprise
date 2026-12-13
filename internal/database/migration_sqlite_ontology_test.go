@@ -1,0 +1,72 @@
+package database
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+var postgresOntologyTables = []string{
+	"ont_databases",
+	"ont_schemas",
+	"ont_tables",
+	"ont_columns",
+	"ont_foreign_keys",
+	"ont_terms",
+	"ont_table_terms",
+	"ont_term_families",
+	"ont_column_attributes",
+	"ont_semantic_fks",
+	"ont_sql_attributes",
+	"ont_compilation_runs",
+	"ont_embeddings",
+}
+
+func TestSQLiteMigrationsExcludeOntologyTables(t *testing.T) {
+	repoRoot := sqliteRepoRoot(t)
+	chdirAndRestore(t, repoRoot)
+
+	dbPath := filepath.Join(t.TempDir(), "lite-ontology.db")
+	require.NoError(t, RunMigrationsWithOptions("sqlite3://unused", MigrationOptions{SQLiteDBPath: dbPath}))
+	// 重复执行验证迁移幂等性
+	require.NoError(t, RunMigrationsWithOptions("sqlite3://unused", MigrationOptions{SQLiteDBPath: dbPath}))
+
+	db := openSQLiteDB(t, dbPath)
+	version, dirty := sqliteMigrationState(t, db)
+	require.Equal(t, expectedSQLiteMigrationVersion, version)
+	require.False(t, dirty)
+
+	for _, table := range postgresOntologyTables {
+		require.Falsef(t, sqliteTableExists(t, db, table), "SQLite Lite database must not create ontology table %s", table)
+	}
+
+	var ontTableCount int
+	require.NoError(t, db.QueryRow(
+		"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'ont\\_%' ESCAPE '\\'",
+	).Scan(&ontTableCount))
+	require.Zero(t, ontTableCount, "SQLite Lite database must contain zero ont_* tables")
+
+	// 确认 migrations/sqlite/*.sql 中没有任何 ont_* 引用
+	sqliteDir := filepath.Join(repoRoot, "migrations", "sqlite")
+	entries, err := os.ReadDir(sqliteDir)
+	require.NoError(t, err)
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
+			continue
+		}
+		raw, readErr := os.ReadFile(filepath.Join(sqliteDir, entry.Name()))
+		require.NoError(t, readErr)
+		require.NotContains(t, strings.ToLower(string(raw)), "ont_", "SQLite migration %s must not reference ont_*", entry.Name())
+	}
+
+	// 确认标准版 PostgreSQL 迁移 000139_ontology_core.up.sql 完整包含全部 13 张表定义
+	pgMigration, err := os.ReadFile(filepath.Join(repoRoot, "migrations", "versioned", "000139_ontology_core.up.sql"))
+	require.NoError(t, err)
+	pgSQL := string(pgMigration)
+	for _, table := range postgresOntologyTables {
+		require.Contains(t, pgSQL, table, "PostgreSQL migration 000139 must define %s", table)
+	}
+}

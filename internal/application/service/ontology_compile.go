@@ -741,8 +741,10 @@ func (s *ontologyCompileService) Handle(ctx context.Context, t *asynq.Task) erro
 		Mode:     mode,
 	}, reporter)
 	if execErr != nil {
-		s.finalizeFailure(ctx, run, execErr)
-		return execErr
+		plainPassword, _ := openOntologyPassword(db)
+		safeErr := sanitizeOntologyError(execErr, db.ConnectionCiphertext, plainPassword)
+		s.finalizeFailure(ctx, run, safeErr)
+		return safeErr
 	}
 
 	finishedAt := time.Now().UTC()
@@ -803,11 +805,11 @@ func (s *ontologyCompileService) rollbackEnqueueFailure(ctx context.Context, run
 func (s *ontologyCompileService) failRunBestEffort(ctx context.Context, run *types.OntologyCompilationRun, errMsg string) {
 	finishedAt := time.Now().UTC()
 	run.Status = types.OntologyCompileStatusFailed
-	run.ErrorMessage = truncateOntologyCompileError(errMsg)
+	run.ErrorMessage = truncateOntologyCompileError(redactOntologySecrets(errMsg))
 	run.FinishedAt = &finishedAt
 	run.UpdatedAt = finishedAt
 	if err := s.catalogRepo.UpdateCompilationRun(ctx, run); err != nil {
-		logger.Warnf(ctx, "[OntologyCompile] failed to mark compilation run %s as failed: %v", run.ID, err)
+		logger.Warnf(ctx, "[OntologyCompile] failed to mark compilation run %s as failed: %s", run.ID, redactOntologySecrets(err.Error()))
 	}
 }
 
