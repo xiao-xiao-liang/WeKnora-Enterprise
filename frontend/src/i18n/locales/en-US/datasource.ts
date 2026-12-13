@@ -1089,5 +1089,154 @@ export default {
       installCtaHint: 'Install WeKnora Skill · opens in a new tab',
       hubMeta: 'ClawHub · {\'@\'}lyingbug/weknora · MIT-0'
     }
+  },
+  ontology: {
+    title: 'Data Ontology',
+    subtitle: 'Connect business databases and compile semantic ontologies for accurate Text-to-SQL Q&A and charting',
+    createDatabase: 'New Data Source',
+    editDatabase: 'Edit Data Source',
+    searchPlaceholder: 'Search name, host, database, or dialect',
+    emptyTitle: 'No business data sources yet',
+    emptyDesc: 'Add a PostgreSQL or MySQL business database connection and compile its catalog and business terms for intelligent data Q&A.',
+    noDescription: 'No description',
+    allSchemas: 'All visible schemas',
+    schemaWhitelistCount: '{count} schemas',
+    lastCompiledAt: 'Last compiled: {time}',
+    neverCompiled: 'Never compiled',
+    dialects: {
+      postgres: 'PostgreSQL',
+      mysql: 'MySQL'
+    },
+    status: {
+      idle: 'Not Compiled',
+      pending: 'Queued',
+      running: 'Compiling',
+      succeeded: 'Compiled',
+      failed: 'Failed',
+      canceled: 'Canceled'
+    },
+    stages: {
+      ingest: 'Catalog Ingestion',
+      per_table: 'Table Profiling & Semantics',
+      cross_table: 'Cross-Table Semantic FKs'
+    },
+    actions: {
+      viewDetail: 'View Ontology',
+      testConnection: 'Test Connection',
+      edit: 'Edit Config',
+      delete: 'Delete',
+      backToList: 'Back to Data Sources',
+      refresh: 'Refresh',
+      fetchSchemas: 'Fetch Schemas',
+      incrementalCompile: 'Incremental Compile',
+      fullCompile: 'Full Recompile'
+    },
+    confirm: {
+      deleteTitle: 'Delete Data Source',
+      deleteBody: 'Delete data source "{name}"? Its compiled catalog, business terms, and semantic FKs will also be removed.',
+      fullCompileTitle: 'Confirm Full Recompile',
+      fullCompileBody: 'Full recompile resets uncertified terms and semantic mappings and re-profiles all tables. Continue?'
+    },
+    messages: {
+      createSuccess: 'Data source created',
+      updateSuccess: 'Data source updated',
+      deleteSuccess: 'Data source deleted',
+      deleteFailed: 'Failed to delete data source',
+      loadFailed: 'Failed to load data source',
+      saveFailed: 'Failed to save data source',
+      testSuccess: 'Connection succeeded ({ms} ms)',
+      testFailed: 'Connection test failed',
+      fetchSchemasSuccess: 'Fetched {count} schemas',
+      fetchSchemasFailed: 'Failed to fetch schemas',
+      compileTriggered: 'Triggered {mode}',
+      compileFailed: 'Failed to trigger compilation'
+    },
+    form: {
+      name: 'Connection Name',
+      namePlaceholder: 'e.g., Production Orders DB',
+      dialect: 'Dialect',
+      host: 'Host',
+      hostPlaceholder: 'e.g., db.example.com or 10.0.1.12',
+      port: 'Port',
+      databaseName: 'Database Name',
+      databaseNamePlaceholder: 'e.g., orders_prod',
+      sslMode: 'SSL Mode',
+      username: 'Username',
+      usernamePlaceholder: 'Read-only account recommended',
+      password: 'Password',
+      passwordPlaceholder: 'Enter database password',
+      passwordKeepHint: 'Password is stored encrypted; leave blank to keep existing credentials',
+      schemaWhitelist: 'Schema Whitelist',
+      schemaWhitelistPlaceholder: 'Leave empty to compile all visible schemas, or fetch and select',
+      chatModel: 'Ontology Chat Model',
+      chatModelHint: 'Used for per-table semantic extraction and FK reasoning',
+      embeddingModel: 'Embedding Model',
+      embeddingModelHint: 'Used for table, column, and business term vector retrieval',
+      description: 'Description',
+      descriptionPlaceholder: 'Briefly describe the business domain of this database',
+      errors: {
+        nameRequired: 'Please enter a connection name',
+        hostRequired: 'Please enter a host address',
+        portInvalid: 'Port must be between 1 and 65535',
+        databaseRequired: 'Please enter a database name',
+        usernameRequired: 'Please enter a username'
+      }
+    },
+    compile: {
+      title: 'Offline Semantic Ontology Compilation',
+      modeIncremental: 'Incremental Compile',
+      modeFull: 'Full Recompile',
+      progressLabel: 'Progress',
+      errorTitle: 'Compilation Error',
+      lastRunStats: 'Last Run Summary'
+    },
+    detail: {
+      tabs: {
+        catalog: 'Physical Catalog',
+        terms: 'Business Terms & Relations'
+      },
+      catalogSearchPlaceholder: 'Search schema, table, or column',
+      termsSearchPlaceholder: 'Search term, synonym, or attribute',
+      schemasCount: '{count} schemas',
+      tablesCount: '{count} tables',
+      rowsEstimate: '~{count} rows',
+      junctionTable: 'Junction Table',
+      certified: 'Certified',
+      fallback: 'Fallback',
+      primaryKey: 'PK',
+      unique: 'Unique',
+      notUseful: 'Low Value',
+      nullable: 'Nullable',
+      selectTableHint: 'Select a table on the left to inspect columns and profile statistics',
+      noCatalogTitle: 'No physical catalog data yet',
+      noCatalogDesc: 'Run an ontology compilation first to extract tables and column statistics.',
+      noTermsTitle: 'No business terms yet',
+      noTermsDesc: 'Run an ontology compilation to extract business terms and semantic foreign keys.',
+      columns: {
+        name: 'Column',
+        type: 'Type',
+        distinctRatio: 'Distinct Ratio',
+        format: 'Date Format',
+        samples: 'Sample Values',
+        description: 'Description'
+      },
+      tableSemanticFKs: 'Semantic Foreign Keys for This Table',
+      allSemanticFKs: 'Semantic Foreign Keys',
+      termFamilies: 'Term Families',
+      fkSource: 'Source Column',
+      fkTarget: 'Target Column',
+      fkType: 'Origin',
+      fkTypeDeclared: 'Declared FK',
+      fkTypeInferred: 'Inferred FK',
+      fkDataBacked: 'Data Verified',
+      fkDefaultJoin: 'Default Join',
+      synonyms: 'Synonyms',
+      linkedTables: 'Mapped Tables',
+      attributes: 'Column Attributes',
+      attrName: 'Attribute',
+      attrColumn: 'Physical Column',
+      attrDesc: 'Description',
+      familyPattern: 'Pattern'
+    }
   }
 }

@@ -1089,5 +1089,154 @@ export default {
       installCtaHint: 'WeKnora Skillをインストール · 新しいタブで開きます',
       hubMeta: 'ClawHub · {\'@\'}lyingbug/weknora · MIT-0'
     }
+  },
+  ontology: {
+    title: 'データオントロジー',
+    subtitle: '業務データベースを接続して意味オントロジーをコンパイルし、高精度な Text-to-SQL Q&A と可視化を実現します',
+    createDatabase: 'データソース新規作成',
+    editDatabase: 'データソース編集',
+    searchPlaceholder: '名前、ホスト、DB名、または方言で検索',
+    emptyTitle: '業務データソースがありません',
+    emptyDesc: 'PostgreSQL または MySQL の接続を追加し、テーブル構造と業務用語をコンパイルすると対話で質問できます。',
+    noDescription: '説明なし',
+    allSchemas: 'すべての表示可能な Schema',
+    schemaWhitelistCount: '{count} 件の Schema',
+    lastCompiledAt: '最終コンパイル: {time}',
+    neverCompiled: '未コンパイル',
+    dialects: {
+      postgres: 'PostgreSQL',
+      mysql: 'MySQL'
+    },
+    status: {
+      idle: '未コンパイル',
+      pending: '待機中',
+      running: 'コンパイル中',
+      succeeded: '完了',
+      failed: '失敗',
+      canceled: 'キャンセル'
+    },
+    stages: {
+      ingest: 'カタログ取込',
+      per_table: 'テーブル分析・意味抽出',
+      cross_table: 'テーブル間意味FK検証'
+    },
+    actions: {
+      viewDetail: '詳細を表示',
+      testConnection: '接続テスト',
+      edit: '設定を編集',
+      delete: '削除',
+      backToList: 'データソース一覧へ',
+      refresh: '更新',
+      fetchSchemas: 'Schema取得',
+      incrementalCompile: '差分コンパイル',
+      fullCompile: '全量再コンパイル'
+    },
+    confirm: {
+      deleteTitle: 'データソースの削除',
+      deleteBody: 'データソース「{name}」を削除しますか？コンパイル済みのカタログ、業務用語、意味FKも削除されます。',
+      fullCompileTitle: '全量再コンパイルの確認',
+      fullCompileBody: '未認証の用語や意味マッピングをリセットし、全テーブルを再プロファイリングします。続行しますか？'
+    },
+    messages: {
+      createSuccess: 'データソースを作成しました',
+      updateSuccess: 'データソースを更新しました',
+      deleteSuccess: 'データソースを削除しました',
+      deleteFailed: 'データソースの削除に失敗しました',
+      loadFailed: 'データソースの読み込みに失敗しました',
+      saveFailed: 'データソースの保存に失敗しました',
+      testSuccess: '接続テストに成功しました（{ms} ms）',
+      testFailed: '接続テストに失敗しました',
+      fetchSchemasSuccess: '{count} 件の Schema を取得しました',
+      fetchSchemasFailed: 'Schema の取得に失敗しました',
+      compileTriggered: '{mode}を開始しました',
+      compileFailed: 'コンパイルの開始に失敗しました'
+    },
+    form: {
+      name: '接続名',
+      namePlaceholder: '例：本番注文 DB',
+      dialect: 'データベース方言',
+      host: 'ホスト',
+      hostPlaceholder: '例：db.example.com または 10.0.1.12',
+      port: 'ポート',
+      databaseName: 'データベース名',
+      databaseNamePlaceholder: '例：orders_prod',
+      sslMode: 'SSL モード',
+      username: 'ユーザー名',
+      usernamePlaceholder: '読み取り専用アカウント推奨',
+      password: 'パスワード',
+      passwordPlaceholder: 'パスワードを入力',
+      passwordKeepHint: 'パスワードは暗号化保存されています。空欄のままにすると既存の認証情報を維持します',
+      schemaWhitelist: 'Schema ホワイトリスト',
+      schemaWhitelistPlaceholder: '空欄の場合は全表示 Schema を対象とします',
+      chatModel: '意味コンパイル用チャットモデル',
+      chatModelHint: 'テーブル意味抽出とFK推論に使用',
+      embeddingModel: '埋め込みモデル',
+      embeddingModelHint: 'テーブル・列・用語のベクトル検索に使用',
+      description: '説明',
+      descriptionPlaceholder: 'このデータベースのデータ領域を簡潔に説明してください',
+      errors: {
+        nameRequired: '接続名を入力してください',
+        hostRequired: 'ホストを入力してください',
+        portInvalid: 'ポートは 1 から 65535 の間で指定してください',
+        databaseRequired: 'データベース名を入力してください',
+        usernameRequired: 'ユーザー名を入力してください'
+      }
+    },
+    compile: {
+      title: 'オフライン意味オントロジーコンパイル',
+      modeIncremental: '差分コンパイル',
+      modeFull: '全量再コンパイル',
+      progressLabel: '進捗',
+      errorTitle: 'コンパイルエラー',
+      lastRunStats: '前回の実行概要'
+    },
+    detail: {
+      tabs: {
+        catalog: '物理カタログ',
+        terms: '業務用語・意味関係'
+      },
+      catalogSearchPlaceholder: 'Schema、テーブル、または列名を検索',
+      termsSearchPlaceholder: '用語、同義語、または列属性を検索',
+      schemasCount: '{count} Schema',
+      tablesCount: '{count} テーブル',
+      rowsEstimate: '約 {count} 行',
+      junctionTable: '中間テーブル',
+      certified: '認証済み',
+      fallback: 'フォールバック',
+      primaryKey: '主キー',
+      unique: '一意',
+      notUseful: '非業務列',
+      nullable: 'NULL可',
+      selectTableHint: '左側からテーブルを選択して列と統計情報を確認してください',
+      noCatalogTitle: '物理カタログデータがありません',
+      noCatalogDesc: '先にオントロジーコンパイルを実行してテーブルと列統計を抽出してください。',
+      noTermsTitle: '業務用語がありません',
+      noTermsDesc: 'オントロジーコンパイルを実行すると業務用語と意味FKが自動抽出されます。',
+      columns: {
+        name: '列名',
+        type: 'データ型',
+        distinctRatio: '一意率',
+        format: '日付形式',
+        samples: 'サンプル値',
+        description: '説明'
+      },
+      tableSemanticFKs: 'このテーブルの意味外部キー',
+      allSemanticFKs: '意味外部キー関係',
+      termFamilies: '同構造テーブル群',
+      fkSource: '参照元列',
+      fkTarget: '参照先列',
+      fkType: '由来',
+      fkTypeDeclared: '物理FK',
+      fkTypeInferred: '意味推論',
+      fkDataBacked: 'データ検証済み',
+      fkDefaultJoin: 'デフォルト Join',
+      synonyms: '同義語',
+      linkedTables: '対応物理テーブル',
+      attributes: '列属性マッピング',
+      attrName: '属性名',
+      attrColumn: '物理列',
+      attrDesc: '説明',
+      familyPattern: 'パターン'
+    }
   }
 }

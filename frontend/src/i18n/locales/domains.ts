@@ -91,6 +91,7 @@ export const DOMAIN_BY_NAMESPACE: Readonly<Record<string, LocaleDomain>> = {
   imagePipeline: 'knowledge',
 
   // external connectors, integrations, embed channels & MCP
+  ontology: 'datasource',
   datasource: 'datasource',
   integrations: 'datasource',
   embedPublish: 'datasource',
