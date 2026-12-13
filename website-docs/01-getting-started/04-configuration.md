@@ -228,7 +228,7 @@ AWS S3 的 `S3_ACCESS_KEY` / `S3_SECRET_KEY` 可以**同时留空**，此时走 
 | 名称 | 默认值 | 说明 |
 | --- | --- | --- |
 | `JWT_SECRET` | 空 | JWT 签名密钥（必填，可用 `openssl rand -hex 32` 生成）。留空或使用示例值时每次启动随机生成，重启后已登录用户需重新登录；多副本必须配置相同的值 |
-| `SYSTEM_AES_KEY` | 空 | 敏感字段落盘加密的 AES-256 主密钥，**必须 32 字节**（可用 `openssl rand -hex 16` 生成）；丢失则已加密数据（租户 API Key、模型 key、向量库凭证等）不可恢复，升级时沿用原值。v0.4.0 起取代 `TENANT_AES_KEY`/`CRYPTO_MASTER_KEY`/`CRYPTO_SALT` |
+| `SYSTEM_AES_KEY` | 空 | 敏感字段落盘加密的 AES-256 主密钥，**必须 32 字节**（可用 `openssl rand -hex 16` 生成）；丢失则已加密数据（租户 API Key、模型 key、向量库凭证、智能问数 `ont_databases` 外部业务库凭据等）不可恢复，缺失或长度非 32 字节时智能问数将拒绝保存或连接业务库并返回 503，升级时沿用原值。v0.4.0 起取代 `TENANT_AES_KEY`/`CRYPTO_MASTER_KEY`/`CRYPTO_SALT` |
 | `SYSTEM_SIGNING_KEY` | 空（回退到 `SYSTEM_AES_KEY`） | 嵌入会话与预签名文件链接的签名密钥（可用 `openssl rand -hex 32` 生成）。未设置时使用 `SYSTEM_AES_KEY`；两者都缺失、长度不足 16 或为示例值时无法签发签名链接与嵌入会话。更换后已签发的链接失效；多副本须使用同一个值 |
 | `DISABLE_REGISTRATION` | false | true 时启动配置使用 `invite_only`（禁止密码注册，包括邀请注册）；数据库运行时设置仍优先 |
 | `WEKNORA_AUTH_DEFAULT_TENANT_MODE` | create_personal | 注册后建空间策略（`create_personal` / `tenantless`） |
@@ -247,6 +247,7 @@ AWS S3 的 `S3_ACCESS_KEY` / `S3_SECRET_KEY` 可以**同时留空**，此时走 
 | `WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_EMAIL` | 空 | 引导第一个系统管理员。**不会创建用户**：部署尚无系统管理员时，该邮箱在注册时立即提升（无需重启）；若账号先于变量配置注册，则在下次启动时提升；已有管理员后本变量不再生效。详见[租户、用户与认证授权](../03-features/01-tenant-auth.md) |
 | `OIDC_AUTH_ENABLE` 及 `OIDC_AUTH_*` / `OIDC_USER_INFO_MAPPING_*` | false / 空 | OIDC 单点登录全套配置 |
 | `SSRF_WHITELIST` / `SSRF_WHITELIST_EXTRA` | 空 / `searxng,qdrant,milvus,weaviate,doris-fe,doris-be,minio`（仅 app） | 出站请求 SSRF 白名单。`SSRF_WHITELIST` 为 app 与 docreader 共用；compose 只给 app 的 `SSRF_WHITELIST_EXTRA` 设了默认值，docreader 的同名变量默认为空 |
+| `WEKNORA_ONTOLOGY_DB_ALLOWLIST` | 空 | 智能问数外部业务库（PostgreSQL/MySQL）SSRF 拨号白名单，与全局 `SSRF_WHITELIST`（含 `SSRF_WHITELIST_EXTRA`）取**并集**（任一命中即放行私网/受限主机名校验）。支持精确域名、通配域名（如 `*.corp.local`）、IP 与 CIDR；PG 与 MySQL 连接器均按原始主机名（或解析 IP）匹配并钉死解析 IP 拨号防 DNS 重绑定。端口校验采用非数据库高危端口黑名单：即使命中白名单仍拦截 `22/23/25/445/3389/6379/27017/9200/2379/2380/4001/8500`，放行 `5432/3306` 及其他自定义数据库端口 |
 | `SSRF_DNS_WHITELIST_ONLY` | false | 仅允许白名单出站（app 与 docreader 均读取）。开启后，不在白名单的主机在 **DNS 查询前**即被拒绝，URL 校验处不在白名单的 IP 直连也一并拒绝；域名只按名字匹配，写在白名单里的 CIDR 不再对域名生效。取值按布尔解析（`1/t/true` 开、`0/f/false` 关），**非空且无法解析的取值按「开」处理**。开启前的准备见下文 |
 | `IMAGE_HOST_KEEP_URL` | 空 | 保留原始 URL 的图片域名白名单 |
 
@@ -264,6 +265,13 @@ AWS S3 的 `S3_ACCESS_KEY` / `S3_SECRET_KEY` 可以**同时留空**，此时走 
 1. **gRPC 向量库的运行时解析**：qdrant / milvus 客户端由 gRPC 自己的 resolver 解析 target，拨号器拿到的已是地址，因此这类主机是在**建客户端之前按名字**判断的（环境变量配置在启动时判断，控制台保存的配置走 URL 校验），而不是每次连接前。
 2. **Langfuse 的 OTLP 导出器**自带 HTTP 客户端，完全不走本机制。`LANGFUSE_HOST` 默认是 SaaS 地址，离线部署请关闭追踪或改成内网地址。
 3. **`HTTP(S)_PROXY`**：拨号器对代理主机的放行条件是「拨号地址与代理 URL 的 host 完全相等」。相等时代理主机即使不在白名单也会被解析和连接；不相等时（例如代理 URL 没写端口）会被当成非白名单直接拒绝。离线部署请 unset 代理，或把代理主机一并写进白名单。
+
+#### 智能问数（外部业务数据库）部署与模型要求
+
+- **部署模式要求**：智能问数（Text-to-SQL）依赖 PostgreSQL + `pgvector` 存储元数据与 `halfvec` 向量索引；`DB_DRIVER=sqlite`（Lite 模式）下会自动跳过迁移、隐藏前端入口并对相关接口返回 `503`。
+- **凭据加密必填**：必须在服务端配置精确 32 字节的 `SYSTEM_AES_KEY`，外部业务库密码在落盘前会以 AES-256-GCM 加密保存，所有查询/列表/状态接口和异常日志均只返回脱敏视图或 `has_password`。
+- **内网连接与最小权限**：默认严格阻止环回/私网/云元数据 IP，且即使在白名单内也强制拦截 `22/23/25/445/3389/6379/27017/9200/2379/2380/4001/8500` 等非数据库高危端口（支持 `5432`、`3306` 及自定义数据库端口）。若外部 PostgreSQL 或 MySQL 位于内网或本机，请优先在 `WEKNORA_ONTOLOGY_DB_ALLOWLIST` 精确放行目标域名/IP/CIDR（注意 `WEKNORA_ONTOLOGY_DB_ALLOWLIST` 与全局 `SSRF_WHITELIST`/`SSRF_WHITELIST_EXTRA` 取并集生效，任一命中即放行，请勿过度放宽全局白名单以免弱化网络隔离）；同时在业务库侧仅授予最小只读（`SELECT`）权限，配合数据源 `schema_whitelist` 缩小暴露范围。
+- **离线编译与问数模型要求**：触发本体编译前须为数据源绑定支持**稳定结构化 JSON 输出**的 Chat 模型，以及输出维度 **≤ 4000** 的 Embedding 模型（以匹配 `pgvector halfvec` HNSW 索引上限）。首次接入建议执行 `full`（全量）编译生成业务术语、列画像与实数验证语义外键；后续表结构或数据分布变化可执行 `incremental`（增量）编译。
 
 ### 镜像构建参数（从源码构建时）
 

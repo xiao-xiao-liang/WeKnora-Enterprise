@@ -3,7 +3,9 @@ package connector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -540,4 +542,203 @@ func TestPostgresConnectorExecuteReadOnly_NumericNormalization(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(encoded), `"pos":800.00`)
 	require.Contains(t, string(encoded), `"high_prec":12345678901234567890123456.7890`)
+}
+
+func TestPostgresConnector_HostnameAllowlistPreservedBeforeDNS(t *testing.T) {
+	origLookup := dbLookupIPAddr
+	origDial := dbDialRaw
+	origDBAllowlist, hadDBAllowlist := os.LookupEnv(EnvOntologyDBAllowlist)
+	origSSRFWhitelist, hadSSRFWhitelist := os.LookupEnv("SSRF_WHITELIST")
+	t.Cleanup(func() {
+		dbLookupIPAddr = origLookup
+		dbDialRaw = origDial
+		if hadDBAllowlist {
+			_ = os.Setenv(EnvOntologyDBAllowlist, origDBAllowlist)
+		} else {
+			_ = os.Unsetenv(EnvOntologyDBAllowlist)
+		}
+		if hadSSRFWhitelist {
+			_ = os.Setenv("SSRF_WHITELIST", origSSRFWhitelist)
+		} else {
+			_ = os.Unsetenv("SSRF_WHITELIST")
+		}
+		utils.ResetSSRFWhitelistForTest()
+	})
+
+	_ = os.Unsetenv("SSRF_WHITELIST")
+	utils.ResetSSRFWhitelistForTest()
+
+	var lookedUpHosts []string
+	var dialedAddrs []string
+	dbLookupIPAddr = func(_ context.Context, host string) ([]net.IPAddr, error) {
+		lookedUpHosts = append(lookedUpHosts, host)
+		if host == "localhost" {
+			return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
+		}
+		return nil, fmt.Errorf("unexpected lookup host %s", host)
+	}
+	dbDialRaw = func(_ context.Context, _ string, addr string, _ time.Duration) (net.Conn, error) {
+		dialedAddrs = append(dialedAddrs, addr)
+		c1, c2 := net.Pipe()
+		// 立即关闭服务端端点，触发 PG 握手 EOF 而不真实启动 PG。
+		_ = c2.Close()
+		return c1, nil
+	}
+
+	// 1. 仅放行域名 localhost 时，pgx 不应提前将域名解析成 127.0.0.1，必须经白名单与固定 IP 拨号。
+	_ = os.Setenv(EnvOntologyDBAllowlist, "localhost")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := NewPostgresConnector(ctx, ConnectionConfig{
+		Host:           "localhost",
+		Port:           5432,
+		Database:       "analytics",
+		Username:       "ro",
+		SSLMode:        "disable",
+		ConnectTimeout: 2 * time.Second,
+	})
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+
+	pingErr := conn.Ping(ctx)
+	require.Error(t, pingErr)
+	require.NotContains(t, pingErr.Error(), "database connection blocked", "allowlisted hostname must pass SSRF guard")
+	require.Equal(t, []string{"localhost"}, lookedUpHosts)
+	require.Equal(t, []string{"127.0.0.1:5432"}, dialedAddrs)
+
+	// 2. 未放行 localhost 时，必须在 DNS 解析之前直接拦截，不触发 DNS 或 TCP 拨号。
+	lookedUpHosts = nil
+	dialedAddrs = nil
+	_ = os.Unsetenv(EnvOntologyDBAllowlist)
+	connBlocked, err := NewPostgresConnector(ctx, ConnectionConfig{
+		Host:           "localhost",
+		Port:           5432,
+		Database:       "analytics",
+		Username:       "ro",
+		SSLMode:        "disable",
+		ConnectTimeout: 2 * time.Second,
+	})
+	require.NoError(t, err)
+	defer func() { _ = connBlocked.Close() }()
+
+	blockedErr := connBlocked.Ping(ctx)
+	require.Error(t, blockedErr)
+	require.Contains(t, blockedErr.Error(), "database connection blocked")
+	require.Empty(t, lookedUpHosts)
+	require.Empty(t, dialedAddrs)
+}
+
+func TestPostgresConnector_DefaultPreferTLSFallbackUsesConfiguredHostAndPort(t *testing.T) {
+	origLookup := dbLookupIPAddr
+	origDial := dbDialRaw
+	t.Cleanup(func() {
+		dbLookupIPAddr = origLookup
+		dbDialRaw = origDial
+		utils.ResetSSRFWhitelistForTest()
+	})
+
+	t.Setenv("PGHOST", "wrong-env-host.invalid")
+	t.Setenv("PGPORT", "19999")
+	t.Setenv("SSRF_WHITELIST", "")
+	t.Setenv(EnvOntologyDBAllowlist, "localhost")
+	utils.ResetSSRFWhitelistForTest()
+
+	// 1. 验证默认 sslmode=prefer、allow 与 verify-full 的池配置与 Fallbacks 不受 PGHOST/PGPORT 影响。
+	preferPoolCfg, err := buildPostgresPoolConfig(ConnectionConfig{
+		Host:           "localhost",
+		Port:           55432,
+		Database:       "analytics",
+		Username:       "ro",
+		ConnectTimeout: 2 * time.Second,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "localhost", preferPoolCfg.ConnConfig.Host)
+	require.Equal(t, uint16(55432), preferPoolCfg.ConnConfig.Port)
+	require.NotNil(t, preferPoolCfg.ConnConfig.TLSConfig)
+	require.Len(t, preferPoolCfg.ConnConfig.Fallbacks, 1)
+	require.Equal(t, "localhost", preferPoolCfg.ConnConfig.Fallbacks[0].Host)
+	require.Equal(t, uint16(55432), preferPoolCfg.ConnConfig.Fallbacks[0].Port)
+	require.Nil(t, preferPoolCfg.ConnConfig.Fallbacks[0].TLSConfig)
+
+	allowPoolCfg, err := buildPostgresPoolConfig(ConnectionConfig{
+		Host:           "localhost",
+		Port:           55432,
+		Database:       "analytics",
+		Username:       "ro",
+		SSLMode:        "allow",
+		ConnectTimeout: 2 * time.Second,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "localhost", allowPoolCfg.ConnConfig.Host)
+	require.Equal(t, uint16(55432), allowPoolCfg.ConnConfig.Port)
+	require.Nil(t, allowPoolCfg.ConnConfig.TLSConfig)
+	require.Len(t, allowPoolCfg.ConnConfig.Fallbacks, 1)
+	require.Equal(t, "localhost", allowPoolCfg.ConnConfig.Fallbacks[0].Host)
+	require.Equal(t, uint16(55432), allowPoolCfg.ConnConfig.Fallbacks[0].Port)
+	require.NotNil(t, allowPoolCfg.ConnConfig.Fallbacks[0].TLSConfig)
+
+	verifyFullPoolCfg, err := buildPostgresPoolConfig(ConnectionConfig{
+		Host:           "db.example.com",
+		Port:           55432,
+		Database:       "analytics",
+		Username:       "ro",
+		SSLMode:        "verify-full",
+		ConnectTimeout: 2 * time.Second,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, verifyFullPoolCfg.ConnConfig.TLSConfig)
+	require.Equal(t, "db.example.com", verifyFullPoolCfg.ConnConfig.TLSConfig.ServerName)
+
+	// 2. 通过 net.Pipe 模拟默认 sslmode=prefer 下服务端拒绝 TLS（回复 'N'），验证二次回退拨号仍指向 127.0.0.1:55432 而非 PGPORT。
+	var lookupHosts []string
+	var dialedAddrs []string
+	sslRequestReceived := false
+	serverDone := make(chan struct{})
+	var dialCount int
+
+	dbLookupIPAddr = func(_ context.Context, host string) ([]net.IPAddr, error) {
+		lookupHosts = append(lookupHosts, host)
+		if host == "localhost" {
+			return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
+		}
+		return nil, fmt.Errorf("unexpected lookup host %s", host)
+	}
+	dbDialRaw = func(_ context.Context, _ string, addr string, _ time.Duration) (net.Conn, error) {
+		dialedAddrs = append(dialedAddrs, addr)
+		dialCount++
+		if dialCount == 1 {
+			c1, c2 := net.Pipe()
+			go func() {
+				defer close(serverDone)
+				defer func() { _ = c2.Close() }()
+				buf := make([]byte, 8)
+				if _, readErr := io.ReadFull(c2, buf); readErr == nil {
+					sslRequestReceived = true
+					_, _ = c2.Write([]byte{'N'})
+				}
+			}()
+			return c1, nil
+		}
+		return nil, errors.New("fallback-dial-observed")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := NewPostgresConnector(ctx, ConnectionConfig{
+		Host:           "localhost",
+		Port:           55432,
+		Database:       "analytics",
+		Username:       "ro",
+		ConnectTimeout: 2 * time.Second,
+	})
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+
+	pingErr := conn.Ping(ctx)
+	<-serverDone
+	require.Error(t, pingErr)
+	require.Contains(t, pingErr.Error(), "fallback-dial-observed")
+	require.True(t, sslRequestReceived, "expected pgx to send SSLRequest on first dial")
+	require.Equal(t, []string{"localhost", "localhost"}, lookupHosts)
+	require.Equal(t, []string{"127.0.0.1:55432", "127.0.0.1:55432"}, dialedAddrs)
 }

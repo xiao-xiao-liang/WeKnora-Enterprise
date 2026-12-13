@@ -8,9 +8,11 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/utils"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -92,8 +94,26 @@ var allowedPGSSLModes = map[string]bool{
 
 // NewPostgresConnector 校验连接参数并初始化带 SSRF 防护与连接池的 PostgreSQL 连接器。
 func NewPostgresConnector(ctx context.Context, cfg ConnectionConfig) (*PostgresConnector, error) {
+	poolCfg, err := buildPostgresPoolConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	if err != nil {
+		return nil, fmt.Errorf("create PostgreSQL connection pool: %w", err)
+	}
+	return newPostgresConnectorWithBackend(cfg, &poolBackend{pool: pool}), nil
+}
+
+// buildPostgresPoolConfig 构建带 SSRF 拨号与域名透传的连接池配置，并确保 TLS 回退配置锁定当前主机与端口，
+// 避免 pgxpool.ParseConfig 在未显式传入 host/port 时受宿主环境变量 PGHOST/PGPORT 影响。
+func buildPostgresPoolConfig(cfg ConnectionConfig) (*pgxpool.Config, error) {
 	if err := cfg.Validate(types.OntologyDialectPostgres); err != nil {
 		return nil, err
+	}
+	if strings.Contains(cfg.Host, ",") {
+		return nil, fmt.Errorf("invalid PostgreSQL host %q: multiple hosts are not supported", cfg.Host)
 	}
 
 	sslMode := strings.ToLower(strings.TrimSpace(cfg.SSLMode))
@@ -104,8 +124,9 @@ func NewPostgresConnector(ctx context.Context, cfg ConnectionConfig) (*PostgresC
 		return nil, fmt.Errorf("unsupported PostgreSQL ssl_mode: %q", cfg.SSLMode)
 	}
 
-	// 通过合法关键字初始化 pgxpool.Config，避免将用户名或密码拼接进 DSN 字符串。
-	poolCfg, err := pgxpool.ParseConfig("sslmode=" + sslMode)
+	// 显式传入 host/port/sslmode（不将用户名与密码拼入 DSN），防止 pgx Fallbacks 继承 PGHOST/PGPORT。
+	connStr := fmt.Sprintf("host=%s port=%d sslmode=%s", quotePGConnValue(cfg.Host), cfg.Port, sslMode)
+	poolCfg, err := pgxpool.ParseConfig(connStr)
 	if err != nil {
 		return nil, fmt.Errorf("build PostgreSQL pool config: %w", err)
 	}
@@ -115,28 +136,64 @@ func NewPostgresConnector(ctx context.Context, cfg ConnectionConfig) (*PostgresC
 	poolCfg.ConnConfig.User = cfg.Username
 	poolCfg.ConnConfig.Password = cfg.Password
 	poolCfg.ConnConfig.ConnectTimeout = cfg.ConnectTimeout
-	poolCfg.ConnConfig.DialFunc = SafeDBDialContext
-	poolCfg.ConnConfig.LookupFunc = func(ctx context.Context, host string) ([]string, error) {
-		addrs, lookupErr := net.DefaultResolver.LookupIPAddr(ctx, host)
-		if lookupErr != nil {
-			return nil, lookupErr
-		}
-		out := make([]string, 0, len(addrs))
-		for _, a := range addrs {
-			out = append(out, a.IP.String())
-		}
-		return out, nil
+	poolCfg.ConnConfig.DialFunc = newSafePGDialFunc(cfg.Host)
+	// 透传原始主机名，避免 pgx 提前解析 DNS 后以纯 IP 拨号，导致按域名配置的白名单与 DNS-only 拦截失效。
+	poolCfg.ConnConfig.LookupFunc = func(_ context.Context, host string) ([]string, error) {
+		return []string{host}, nil
 	}
+
+	isLiteralIP := net.ParseIP(cfg.Host) != nil
+	if poolCfg.ConnConfig.TLSConfig != nil && !isLiteralIP {
+		poolCfg.ConnConfig.TLSConfig.ServerName = cfg.Host
+	}
+	for _, fb := range poolCfg.ConnConfig.Fallbacks {
+		fb.Host = cfg.Host
+		fb.Port = uint16(cfg.Port)
+		if fb.TLSConfig != nil && !isLiteralIP {
+			fb.TLSConfig.ServerName = cfg.Host
+		}
+	}
+
 	poolCfg.MaxConns = 4
 	poolCfg.MinConns = 0
 	poolCfg.MaxConnIdleTime = 5 * time.Minute
 	poolCfg.MaxConnLifetime = 30 * time.Minute
+	return poolCfg, nil
+}
 
-	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
-	if err != nil {
-		return nil, fmt.Errorf("create PostgreSQL connection pool: %w", err)
+func quotePGConnValue(v string) string {
+	escaped := strings.ReplaceAll(v, `\`, `\\`)
+	escaped = strings.ReplaceAll(escaped, `'`, `\'`)
+	return "'" + escaped + "'"
+}
+
+// newSafePGDialFunc 在 SafeDBDialContext 之上记录已通过域名校验并固定拨号的对端 IP，
+// 以便 pgx CancelRequest 直接按 RemoteAddr IP 重连取消超时查询时保持域名白名单语义。
+func newSafePGDialFunc(expectedHost string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	var pinnedIPs sync.Map
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err == nil {
+			if ip := net.ParseIP(host); ip != nil {
+				if _, ok := pinnedIPs.Load(ip.String()); ok && !restrictedNonDBPorts[port] && IsOntologyDBAllowlisted(expectedHost) {
+					return dbDialRaw(ctx, network, net.JoinHostPort(ip.String(), port), utils.OutboundDialTimeout())
+				}
+			}
+		}
+
+		conn, dialErr := SafeDBDialContext(ctx, network, addr)
+		if dialErr != nil {
+			return nil, dialErr
+		}
+		if remote := conn.RemoteAddr(); remote != nil {
+			if rHost, _, splitErr := net.SplitHostPort(remote.String()); splitErr == nil {
+				if ip := net.ParseIP(rHost); ip != nil {
+					pinnedIPs.Store(ip.String(), struct{}{})
+				}
+			}
+		}
+		return conn, nil
 	}
-	return newPostgresConnectorWithBackend(cfg, &poolBackend{pool: pool}), nil
 }
 
 func newPostgresConnectorWithBackend(cfg ConnectionConfig, backend pgBackend) *PostgresConnector {

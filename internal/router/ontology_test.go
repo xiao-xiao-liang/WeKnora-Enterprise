@@ -3,6 +3,7 @@ package router
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -158,6 +159,14 @@ func TestRegisterOntologyRoutes_APIKeyAndRBAC(t *testing.T) {
 		w := httptest.NewRecorder()
 		engine.ServeHTTP(w, req)
 		require.Equal(t, tc.want, w.Code, "viewer %s %s -> %s", tc.method, tc.path, w.Body.String())
+		if tc.want == http.StatusForbidden {
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			require.Len(t, body, 1)
+			errMsg, ok := body["error"].(string)
+			require.True(t, ok)
+			require.NotEmpty(t, errMsg)
+		}
 	}
 
 	// Admin 可执行写操作、远端探测与触发编译
@@ -214,7 +223,9 @@ func (noopRouterKnowledgeService) ProcessKnowledgeListReparse(context.Context, *
 	return nil
 }
 
-type noopRouterKBService struct{ interfaces.KnowledgeBaseService }
+type noopRouterKBService struct {
+	interfaces.KnowledgeBaseService
+}
 
 func (noopRouterKBService) ProcessKBDelete(context.Context, *asynq.Task) error { return nil }
 
@@ -226,7 +237,9 @@ type noopRouterDataSourceService struct{ interfaces.DataSourceService }
 
 func (noopRouterDataSourceService) ProcessSync(context.Context, *asynq.Task) error { return nil }
 
-type noopRouterTempDocService struct{ interfaces.TemporaryDocumentService }
+type noopRouterTempDocService struct {
+	interfaces.TemporaryDocumentService
+}
 
 func (noopRouterTempDocService) Process(context.Context, *asynq.Task) error { return nil }
 

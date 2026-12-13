@@ -34,3 +34,9 @@ type MessageResponse struct {
 	Success bool   `json:"success" example:"true" extensions:"x-agent"`
 	Message string `json:"message"`
 }
+
+// ErrorMessageResponse is the {"error": ...} body written by RBAC and API-key
+// gate middleware on authorization rejection (HTTP 403).
+type ErrorMessageResponse struct {
+	Error string `json:"error" example:"Forbidden: insufficient workspace role"`
+}

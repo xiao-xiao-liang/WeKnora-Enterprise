@@ -20,11 +20,11 @@ import (
 )
 
 type stubOntologyCompileService struct {
-	available        bool
-	triggerFn        func(ctx context.Context, tenantID uint64, databaseID, mode string) (*types.OntologyCompilationRun, error)
-	getStatusFn      func(ctx context.Context, tenantID uint64, databaseID string) (*interfaces.OntologyCompileStatusDTO, error)
-	getCatalogFn     func(ctx context.Context, tenantID uint64, databaseID string, query *interfaces.OntologyCatalogQuery) (*interfaces.OntologyCatalogDTO, error)
-	getTermsFn       func(ctx context.Context, tenantID uint64, databaseID string, query *interfaces.OntologyTermsQuery) (*interfaces.OntologyTermsDTO, error)
+	available    bool
+	triggerFn    func(ctx context.Context, tenantID uint64, databaseID, mode string) (*types.OntologyCompilationRun, error)
+	getStatusFn  func(ctx context.Context, tenantID uint64, databaseID string) (*interfaces.OntologyCompileStatusDTO, error)
+	getCatalogFn func(ctx context.Context, tenantID uint64, databaseID string, query *interfaces.OntologyCatalogQuery) (*interfaces.OntologyCatalogDTO, error)
+	getTermsFn   func(ctx context.Context, tenantID uint64, databaseID string, query *interfaces.OntologyTermsQuery) (*interfaces.OntologyTermsDTO, error)
 }
 
 func (s *stubOntologyCompileService) IsAvailable() bool { return s.available }
@@ -40,21 +40,21 @@ func (s *stubOntologyCompileService) GetCatalog(ctx context.Context, tenantID ui
 func (s *stubOntologyCompileService) GetTerms(ctx context.Context, tenantID uint64, databaseID string, query *interfaces.OntologyTermsQuery) (*interfaces.OntologyTermsDTO, error) {
 	return s.getTermsFn(ctx, tenantID, databaseID, query)
 }
-func (s *stubOntologyCompileService) Handle(context.Context, *asynq.Task) error { return nil }
+func (s *stubOntologyCompileService) Handle(context.Context, *asynq.Task) error      { return nil }
 func (s *stubOntologyCompileService) SetPipeline(interfaces.OntologyCompilePipeline) {}
 func (s *stubOntologyCompileService) SetSemanticRepository(interfaces.OntologySemanticRepository) {
 }
 
 type stubOntologyDBService struct {
-	available        bool
-	createFn         func(ctx context.Context, tenantID uint64, input *interfaces.OntologyDatabaseCreateInput) (*interfaces.OntologyDatabaseDTO, error)
-	getFn            func(ctx context.Context, tenantID uint64, id string) (*interfaces.OntologyDatabaseDTO, error)
-	listFn           func(ctx context.Context, tenantID uint64) ([]*interfaces.OntologyDatabaseDTO, error)
-	updateFn         func(ctx context.Context, tenantID uint64, id string, input *interfaces.OntologyDatabaseUpdateInput) (*interfaces.OntologyDatabaseDTO, error)
-	deleteFn         func(ctx context.Context, tenantID uint64, id string) error
-	testConnFn       func(ctx context.Context, input *interfaces.OntologyConnectionTestInput) (*interfaces.OntologyConnectionTestResult, error)
-	testSavedConnFn  func(ctx context.Context, tenantID uint64, id string) (*interfaces.OntologyConnectionTestResult, error)
-	listSchemasFn    func(ctx context.Context, tenantID uint64, id string) ([]string, error)
+	available       bool
+	createFn        func(ctx context.Context, tenantID uint64, input *interfaces.OntologyDatabaseCreateInput) (*interfaces.OntologyDatabaseDTO, error)
+	getFn           func(ctx context.Context, tenantID uint64, id string) (*interfaces.OntologyDatabaseDTO, error)
+	listFn          func(ctx context.Context, tenantID uint64) ([]*interfaces.OntologyDatabaseDTO, error)
+	updateFn        func(ctx context.Context, tenantID uint64, id string, input *interfaces.OntologyDatabaseUpdateInput) (*interfaces.OntologyDatabaseDTO, error)
+	deleteFn        func(ctx context.Context, tenantID uint64, id string) error
+	testConnFn      func(ctx context.Context, input *interfaces.OntologyConnectionTestInput) (*interfaces.OntologyConnectionTestResult, error)
+	testSavedConnFn func(ctx context.Context, tenantID uint64, id string) (*interfaces.OntologyConnectionTestResult, error)
+	listSchemasFn   func(ctx context.Context, tenantID uint64, id string) ([]string, error)
 }
 
 func (s *stubOntologyDBService) IsAvailable() bool { return s.available }
@@ -281,7 +281,7 @@ func TestOntologyHandler_EndpointsAndErrorMapping(t *testing.T) {
 		r.ServeHTTP(w, req)
 		var env struct {
 			Success bool                   `json:"success"`
-			Data    ontologySchemasPayload `json:"data"`
+			Data    OntologySchemasPayload `json:"data"`
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &env))
 		require.True(t, env.Success)

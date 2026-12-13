@@ -417,3 +417,95 @@ func TestNotificationInboxContract(t *testing.T) {
 		})
 	}
 }
+
+func TestOntologyAPIContract(t *testing.T) {
+	requiredRoutes := []struct {
+		path   string
+		method string
+	}{
+		{path: "/ontology/databases", method: "get"},
+		{path: "/ontology/databases", method: "post"},
+		{path: "/ontology/databases/{id}", method: "get"},
+		{path: "/ontology/databases/{id}", method: "put"},
+		{path: "/ontology/databases/{id}", method: "delete"},
+		{path: "/ontology/databases/test", method: "post"},
+		{path: "/ontology/databases/{id}/test", method: "post"},
+		{path: "/ontology/databases/{id}/schemas", method: "get"},
+		{path: "/ontology/databases/{id}/compile", method: "post"},
+		{path: "/ontology/databases/{id}/compile/status", method: "get"},
+		{path: "/ontology/databases/{id}/catalog", method: "get"},
+		{path: "/ontology/databases/{id}/terms", method: "get"},
+	}
+
+	for _, tt := range swaggerDocuments() {
+		t.Run(tt.name, func(t *testing.T) {
+			var spec struct {
+				Paths map[string]map[string]struct {
+					Responses map[string]struct {
+						Schema struct {
+							Ref string `json:"$ref" yaml:"$ref"`
+						} `json:"schema" yaml:"schema"`
+					} `json:"responses" yaml:"responses"`
+				} `json:"paths" yaml:"paths"`
+				Definitions map[string]struct {
+					Properties map[string]map[string]any `json:"properties" yaml:"properties"`
+				} `json:"definitions" yaml:"definitions"`
+			}
+			if err := tt.parse(tt.loadSpec(t), &spec); err != nil {
+				t.Fatal(err)
+			}
+			const (
+				appErrorRef         = "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+				forbiddenErrorRef   = "#/definitions/internal_handler.ErrorMessageResponse"
+				forbiddenErrorDef   = "internal_handler.ErrorMessageResponse"
+				ontologyDatabaseDef = "github_com_Tencent_WeKnora_internal_types_interfaces.OntologyDatabaseDTO"
+			)
+			for _, rt := range requiredRoutes {
+				methods, ok := spec.Paths[rt.path]
+				if !ok {
+					t.Fatalf("missing ontology path %s", rt.path)
+				}
+				op, ok := methods[rt.method]
+				if !ok {
+					t.Fatalf("missing ontology operation %s %s", strings.ToUpper(rt.method), rt.path)
+				}
+				for _, code := range []string{"401", "503"} {
+					resp, hasCode := op.Responses[code]
+					if !hasCode {
+						t.Fatalf("ontology operation %s %s must document %s response", strings.ToUpper(rt.method), rt.path, code)
+					}
+					if resp.Schema.Ref != appErrorRef {
+						t.Fatalf("ontology operation %s %s %s response schema = %q, want %q", strings.ToUpper(rt.method), rt.path, code, resp.Schema.Ref, appErrorRef)
+					}
+				}
+				forbiddenResp, hasForbidden := op.Responses["403"]
+				if !hasForbidden {
+					t.Fatalf("ontology operation %s %s must document 403 response", strings.ToUpper(rt.method), rt.path)
+				}
+				if forbiddenResp.Schema.Ref != forbiddenErrorRef {
+					t.Fatalf("ontology operation %s %s 403 response schema = %q, want %q", strings.ToUpper(rt.method), rt.path, forbiddenResp.Schema.Ref, forbiddenErrorRef)
+				}
+			}
+
+			forbiddenProps := spec.Definitions[forbiddenErrorDef].Properties
+			if len(forbiddenProps) != 1 || forbiddenProps["error"]["type"] != "string" {
+				t.Fatalf("%s must expose only string field 'error', got %#v", forbiddenErrorDef, forbiddenProps)
+			}
+			for _, unwanted := range []string{"code", "message", "details"} {
+				if _, ok := forbiddenProps[unwanted]; ok {
+					t.Fatalf("%s must not expose %s", forbiddenErrorDef, unwanted)
+				}
+			}
+
+			dto := spec.Definitions[ontologyDatabaseDef].Properties
+			if _, ok := dto["has_password"]; !ok {
+				t.Fatal("OntologyDatabaseDTO must expose has_password")
+			}
+			for _, forbidden := range []string{"password", "connection_ciphertext"} {
+				if _, ok := dto[forbidden]; ok {
+					t.Fatalf("OntologyDatabaseDTO must not expose %s", forbidden)
+				}
+			}
+		})
+	}
+}

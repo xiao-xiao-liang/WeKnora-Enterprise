@@ -29,11 +29,13 @@ func NewOntologyHandler(
 	}
 }
 
-type ontologySchemasPayload struct {
+// OntologySchemasPayload 表示远端数据库 Schema 列表响应载荷。
+type OntologySchemasPayload struct {
 	Schemas []string `json:"schemas"`
 }
 
-type ontologyCompileTriggerPayload struct {
+// OntologyCompileTriggerPayload 表示触发本体编译任务的请求体参数。
+type OntologyCompileTriggerPayload struct {
 	Mode string `json:"mode"`
 }
 
@@ -99,8 +101,9 @@ func (h *OntologyHandler) handleError(c *gin.Context, err error) {
 // @Tags         Ontology
 // @Produce      json
 // @Success      200  {object}  handler.DataResponse{data=[]interfaces.OntologyDatabaseDTO}  "Database list"
-// @Failure      401  {object}  errors.AppError  "Unauthorized"
-// @Failure      503  {object}  errors.AppError  "Ontology service unavailable"
+// @Failure      401  {object}  apperrors.AppError  "Unauthorized"
+// @Failure      403  {object}  handler.ErrorMessageResponse  "Forbidden"
+// @Failure      503  {object}  apperrors.AppError  "Ontology service unavailable"
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @Router       /ontology/databases [get]
@@ -128,10 +131,11 @@ func (h *OntologyHandler) ListDatabases(c *gin.Context) {
 // @Produce      json
 // @Param        request  body      interfaces.OntologyDatabaseCreateInput  true  "Database connection config"
 // @Success      201      {object}  handler.DataResponse{data=interfaces.OntologyDatabaseDTO}  "Created database"
-// @Failure      400      {object}  errors.AppError  "Invalid request"
-// @Failure      401      {object}  errors.AppError  "Unauthorized"
-// @Failure      409      {object}  errors.AppError  "Duplicate database name"
-// @Failure      503      {object}  errors.AppError  "Ontology service or encryption unavailable"
+// @Failure      400      {object}  apperrors.AppError  "Invalid request"
+// @Failure      401      {object}  apperrors.AppError  "Unauthorized"
+// @Failure      403      {object}  handler.ErrorMessageResponse  "Forbidden"
+// @Failure      409      {object}  apperrors.AppError  "Duplicate database name"
+// @Failure      503      {object}  apperrors.AppError  "Ontology service or encryption unavailable"
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @Router       /ontology/databases [post]
@@ -165,9 +169,10 @@ func (h *OntologyHandler) CreateDatabase(c *gin.Context) {
 // @Produce      json
 // @Param        id   path      string  true  "Database ID"
 // @Success      200  {object}  handler.DataResponse{data=interfaces.OntologyDatabaseDTO}  "Database details"
-// @Failure      401  {object}  errors.AppError  "Unauthorized"
-// @Failure      404  {object}  errors.AppError  "Database not found"
-// @Failure      503  {object}  errors.AppError  "Ontology service unavailable"
+// @Failure      401  {object}  apperrors.AppError  "Unauthorized"
+// @Failure      403  {object}  handler.ErrorMessageResponse  "Forbidden"
+// @Failure      404  {object}  apperrors.AppError  "Database not found"
+// @Failure      503  {object}  apperrors.AppError  "Ontology service unavailable"
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @Router       /ontology/databases/{id} [get]
@@ -201,11 +206,12 @@ func (h *OntologyHandler) GetDatabase(c *gin.Context) {
 // @Param        id       path      string                                  true  "Database ID"
 // @Param        request  body      interfaces.OntologyDatabaseUpdateInput  true  "Updated database config"
 // @Success      200      {object}  handler.DataResponse{data=interfaces.OntologyDatabaseDTO}  "Updated database"
-// @Failure      400      {object}  errors.AppError  "Invalid request"
-// @Failure      401      {object}  errors.AppError  "Unauthorized"
-// @Failure      404      {object}  errors.AppError  "Database not found"
-// @Failure      409      {object}  errors.AppError  "Duplicate database name"
-// @Failure      503      {object}  errors.AppError  "Ontology service or encryption unavailable"
+// @Failure      400      {object}  apperrors.AppError  "Invalid request"
+// @Failure      401      {object}  apperrors.AppError  "Unauthorized"
+// @Failure      403      {object}  handler.ErrorMessageResponse  "Forbidden"
+// @Failure      404      {object}  apperrors.AppError  "Database not found"
+// @Failure      409      {object}  apperrors.AppError  "Duplicate database name"
+// @Failure      503      {object}  apperrors.AppError  "Ontology service or encryption unavailable"
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @Router       /ontology/databases/{id} [put]
@@ -242,9 +248,10 @@ func (h *OntologyHandler) UpdateDatabase(c *gin.Context) {
 // @Produce      json
 // @Param        id   path      string  true  "Database ID"
 // @Success      200  {object}  handler.MessageResponse  "Deleted"
-// @Failure      401  {object}  errors.AppError          "Unauthorized"
-// @Failure      404  {object}  errors.AppError          "Database not found"
-// @Failure      503  {object}  errors.AppError          "Ontology service unavailable"
+// @Failure      401  {object}  apperrors.AppError          "Unauthorized"
+// @Failure      403  {object}  handler.ErrorMessageResponse          "Forbidden"
+// @Failure      404  {object}  apperrors.AppError          "Database not found"
+// @Failure      503  {object}  apperrors.AppError          "Ontology service unavailable"
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @Router       /ontology/databases/{id} [delete]
@@ -276,9 +283,10 @@ func (h *OntologyHandler) DeleteDatabase(c *gin.Context) {
 // @Produce      json
 // @Param        request  body      interfaces.OntologyConnectionTestInput  true  "Connection test params"
 // @Success      200      {object}  handler.DataResponse{data=interfaces.OntologyConnectionTestResult}  "Test result"
-// @Failure      400      {object}  errors.AppError  "Invalid request"
-// @Failure      401      {object}  errors.AppError  "Unauthorized"
-// @Failure      503      {object}  errors.AppError  "Ontology service unavailable"
+// @Failure      400      {object}  apperrors.AppError  "Invalid request"
+// @Failure      401      {object}  apperrors.AppError  "Unauthorized"
+// @Failure      403      {object}  handler.ErrorMessageResponse  "Forbidden"
+// @Failure      503      {object}  apperrors.AppError  "Ontology service unavailable"
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @Router       /ontology/databases/test [post]
@@ -310,9 +318,10 @@ func (h *OntologyHandler) TestConnection(c *gin.Context) {
 // @Produce      json
 // @Param        id   path      string  true  "Database ID"
 // @Success      200  {object}  handler.DataResponse{data=interfaces.OntologyConnectionTestResult}  "Test result"
-// @Failure      401  {object}  errors.AppError  "Unauthorized"
-// @Failure      404  {object}  errors.AppError  "Database not found"
-// @Failure      503  {object}  errors.AppError  "Ontology service or encryption unavailable"
+// @Failure      401  {object}  apperrors.AppError  "Unauthorized"
+// @Failure      403  {object}  handler.ErrorMessageResponse  "Forbidden"
+// @Failure      404  {object}  apperrors.AppError  "Database not found"
+// @Failure      503  {object}  apperrors.AppError  "Ontology service or encryption unavailable"
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @Router       /ontology/databases/{id}/test [post]
@@ -343,10 +352,11 @@ func (h *OntologyHandler) TestSavedConnection(c *gin.Context) {
 // @Tags         Ontology
 // @Produce      json
 // @Param        id   path      string  true  "Database ID"
-// @Success      200  {object}  handler.DataResponse{data=ontologySchemasPayload}  "Remote schemas"
-// @Failure      401  {object}  errors.AppError  "Unauthorized"
-// @Failure      404  {object}  errors.AppError  "Database not found"
-// @Failure      503  {object}  errors.AppError  "Ontology service or encryption unavailable"
+// @Success      200  {object}  handler.DataResponse{data=handler.OntologySchemasPayload}  "Remote schemas"
+// @Failure      401  {object}  apperrors.AppError  "Unauthorized"
+// @Failure      403  {object}  handler.ErrorMessageResponse  "Forbidden"
+// @Failure      404  {object}  apperrors.AppError  "Database not found"
+// @Failure      503  {object}  apperrors.AppError  "Ontology service or encryption unavailable"
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @Router       /ontology/databases/{id}/schemas [get]
@@ -367,7 +377,7 @@ func (h *OntologyHandler) ListRemoteSchemas(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
-		"data": ontologySchemasPayload{
+		"data": OntologySchemasPayload{
 			Schemas: schemas,
 		},
 	})
@@ -380,13 +390,14 @@ func (h *OntologyHandler) ListRemoteSchemas(c *gin.Context) {
 // @Accept       json
 // @Produce      json
 // @Param        id       path      string                        true   "Database ID"
-// @Param        request  body      ontologyCompileTriggerPayload false  "Compile mode (incremental | full)"
+// @Param        request  body      handler.OntologyCompileTriggerPayload  false  "Compile mode (incremental | full)"
 // @Success      202      {object}  handler.DataResponse{data=types.OntologyCompilationRun}  "Accepted compilation run"
-// @Failure      400      {object}  errors.AppError  "Invalid request"
-// @Failure      401      {object}  errors.AppError  "Unauthorized"
-// @Failure      404      {object}  errors.AppError  "Database not found"
-// @Failure      409      {object}  errors.AppError  "Compilation already in progress"
-// @Failure      503      {object}  errors.AppError  "Ontology service unavailable"
+// @Failure      400      {object}  apperrors.AppError  "Invalid request"
+// @Failure      401      {object}  apperrors.AppError  "Unauthorized"
+// @Failure      403      {object}  handler.ErrorMessageResponse  "Forbidden"
+// @Failure      404      {object}  apperrors.AppError  "Database not found"
+// @Failure      409      {object}  apperrors.AppError  "Compilation already in progress"
+// @Failure      503      {object}  apperrors.AppError  "Ontology service unavailable"
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @Router       /ontology/databases/{id}/compile [post]
@@ -400,7 +411,7 @@ func (h *OntologyHandler) TriggerCompile(c *gin.Context) {
 		_ = c.Error(apperrors.NewBadRequestError("database id is required"))
 		return
 	}
-	var req ontologyCompileTriggerPayload
+	var req OntologyCompileTriggerPayload
 	if c.Request != nil && c.Request.Body != nil {
 		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
 			_ = c.Error(apperrors.NewBadRequestError(err.Error()))
@@ -425,9 +436,10 @@ func (h *OntologyHandler) TriggerCompile(c *gin.Context) {
 // @Produce      json
 // @Param        id   path      string  true  "Database ID"
 // @Success      200  {object}  handler.DataResponse{data=interfaces.OntologyCompileStatusDTO}  "Compilation status"
-// @Failure      401  {object}  errors.AppError  "Unauthorized"
-// @Failure      404  {object}  errors.AppError  "Database not found"
-// @Failure      503  {object}  errors.AppError  "Ontology service unavailable"
+// @Failure      401  {object}  apperrors.AppError  "Unauthorized"
+// @Failure      403  {object}  handler.ErrorMessageResponse  "Forbidden"
+// @Failure      404  {object}  apperrors.AppError  "Database not found"
+// @Failure      503  {object}  apperrors.AppError  "Ontology service unavailable"
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @Router       /ontology/databases/{id}/compile/status [get]
@@ -463,10 +475,11 @@ func (h *OntologyHandler) GetCompileStatus(c *gin.Context) {
 // @Param        page       query     int     false  "Page number (default 1)"
 // @Param        page_size  query     int     false  "Page size (default 50, max 200)"
 // @Success      200        {object}  handler.DataResponse{data=interfaces.OntologyCatalogDTO}  "Catalog tree"
-// @Failure      400        {object}  errors.AppError  "Invalid query parameters"
-// @Failure      401        {object}  errors.AppError  "Unauthorized"
-// @Failure      404        {object}  errors.AppError  "Database not found"
-// @Failure      503        {object}  errors.AppError  "Ontology service unavailable"
+// @Failure      400        {object}  apperrors.AppError  "Invalid query parameters"
+// @Failure      401        {object}  apperrors.AppError  "Unauthorized"
+// @Failure      403        {object}  handler.ErrorMessageResponse  "Forbidden"
+// @Failure      404        {object}  apperrors.AppError  "Database not found"
+// @Failure      503        {object}  apperrors.AppError  "Ontology service unavailable"
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @Router       /ontology/databases/{id}/catalog [get]
@@ -506,10 +519,11 @@ func (h *OntologyHandler) GetCatalog(c *gin.Context) {
 // @Param        page       query     int     false  "Page number (default 1)"
 // @Param        page_size  query     int     false  "Page size (default 50, max 200)"
 // @Success      200        {object}  handler.DataResponse{data=interfaces.OntologyTermsDTO}  "Semantic terms view"
-// @Failure      400        {object}  errors.AppError  "Invalid query parameters"
-// @Failure      401        {object}  errors.AppError  "Unauthorized"
-// @Failure      404        {object}  errors.AppError  "Database not found"
-// @Failure      503        {object}  errors.AppError  "Ontology service unavailable"
+// @Failure      400        {object}  apperrors.AppError  "Invalid query parameters"
+// @Failure      401        {object}  apperrors.AppError  "Unauthorized"
+// @Failure      403        {object}  handler.ErrorMessageResponse  "Forbidden"
+// @Failure      404        {object}  apperrors.AppError  "Database not found"
+// @Failure      503        {object}  apperrors.AppError  "Ontology service unavailable"
 // @Security     Bearer
 // @Security     ApiKeyAuth
 // @Router       /ontology/databases/{id}/terms [get]
