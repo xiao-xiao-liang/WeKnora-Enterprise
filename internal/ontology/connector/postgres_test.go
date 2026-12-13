@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/utils"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/require"
 )
 
@@ -383,7 +385,7 @@ func TestPostgresConnectorCountNonNullBatch(t *testing.T) {
 				}
 				return newMockRowSet(cols, [][]any{vals}), nil
 			}
-			return newMockRowSet([]string{"c_0", "c_1"}, [][]any{{int64(10), int64(0)}}) , nil
+			return newMockRowSet([]string{"c_0", "c_1"}, [][]any{{int64(10), int64(0)}}), nil
 		},
 	}
 
@@ -491,4 +493,51 @@ func TestPostgresConnectorLiveOptional(t *testing.T) {
 	schemas, err := conn.ListSchemas(context.Background())
 	require.NoError(t, err)
 	require.NotEmpty(t, schemas)
+}
+
+func mustPGNumeric(t *testing.T, s string) pgtype.Numeric {
+	t.Helper()
+	var n pgtype.Numeric
+	require.NoError(t, n.Scan(s))
+	return n
+}
+
+func TestPostgresConnectorExecuteReadOnly_NumericNormalization(t *testing.T) {
+	posNum := mustPGNumeric(t, "800.00")
+	negPtr := mustPGNumeric(t, "-12.34")
+	highPrec := mustPGNumeric(t, "12345678901234567890123456.7890")
+	nullNum := pgtype.Numeric{Valid: false}
+	nanNum := pgtype.Numeric{Valid: true, NaN: true}
+	infNum := pgtype.Numeric{Valid: true, InfinityModifier: pgtype.Infinity}
+	negInfNum := pgtype.Numeric{Valid: true, InfinityModifier: pgtype.NegativeInfinity}
+	var nilPtr *pgtype.Numeric
+
+	backend := &mockPGBackend{
+		onQuery: func(_ string, _ []any) (pgRows, error) {
+			return newMockRowSet(
+				[]string{"pos", "neg_ptr", "high_prec", "null_num", "nil_ptr", "nan_num", "inf_num", "neg_inf"},
+				[][]any{{posNum, &negPtr, highPrec, nullNum, nilPtr, nanNum, infNum, negInfNum}},
+			), nil
+		},
+	}
+
+	conn := newPostgresConnectorWithBackend(ConnectionConfig{QueryTimeout: 5 * time.Second}, backend)
+	res, err := conn.ExecuteReadOnly(context.Background(), "SELECT 1", 5*time.Second, 10)
+	require.NoError(t, err)
+	require.Len(t, res.Rows, 1)
+
+	row := res.Rows[0]
+	require.Equal(t, json.Number("800.00"), row["pos"])
+	require.Equal(t, json.Number("-12.34"), row["neg_ptr"])
+	require.Equal(t, json.Number("12345678901234567890123456.7890"), row["high_prec"])
+	require.Nil(t, row["null_num"])
+	require.Nil(t, row["nil_ptr"])
+	require.Equal(t, "NaN", row["nan_num"])
+	require.Equal(t, "Infinity", row["inf_num"])
+	require.Equal(t, "-Infinity", row["neg_inf"])
+
+	encoded, err := json.Marshal(res.Rows)
+	require.NoError(t, err)
+	require.Contains(t, string(encoded), `"pos":800.00`)
+	require.Contains(t, string(encoded), `"high_prec":12345678901234567890123456.7890`)
 }

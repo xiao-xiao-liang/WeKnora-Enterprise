@@ -86,7 +86,7 @@
 | **Phase 5** | `P5.3` | Agent 编辑器与聊天输入栏绑定业务数据库 | [x] | `frontend/src/api/agent/index.ts`, `utils/agent-mode.ts`, `utils/tool-capabilities.ts`, `views/agent/AgentEditorModal.vue`, `components/OntologyDatabaseSelector.vue`, `components/Input-field.vue`, `components/ontologyChatBinding.ts`, `stores/settings.ts`, `stores/settingsStorage.ts`, `stores/auth.ts`, `api/chat/streame.ts`, `views/chat/index.vue`, `views/creatChat/creatChat.vue`, `i18n`（2026-12-13 已完成：Agent 编辑器按部署能力展示 `ontology` 工具组并支持多选 `config.ontology_database_ids`；聊天输入栏新增独立业务数据库选择器与芯片及 `builtin-data-ontology` 引导提示并全链路透传/恢复 `ontology_database_ids`，并在 UI/Store/发包链路对跨租户共享 Agent 彻底隐藏与屏蔽选库/透传；`check-i18n` 17/17、9 组定向单测 81/81、`pnpm type-check` 与 `pnpm build` 通过，全量 `pnpm test` 仅剩 `AgentStreamDisplay.vue`/`botmsg.vue`（commit `d93d10ae2`）等 35 项与本次无关的既有基线失败） |
 | **Phase 5** | `P5.4` | 引入 ECharts 与问数结果卡片 `OntologyQueryResult.vue` | [x] | `frontend/package.json`, `package-lock.json`, `vite.config.ts`, `types/tool-results.ts`, `ToolResultRenderer.vue`, `AgentStreamDisplay.vue`, `tool-results/ontologyEcharts.ts`, `OntologyQueryResult.vue`, `ontologyQueryResultHelpers.ts`, `ontologyQueryResultHelpers.test.ts`, `i18n`（2026-12-13 已完成：按 `package-lock.json` 安装 `echarts@6.1.0` 并按需注册 Bar/Line/Pie/Scatter 与独立 `vendor-echarts` 异步分包；实现元信息栏/KPI 卡片/ECharts 自适应图表（Tooltip HTML 实体转义防 XSS）/带 UTF-8 BOM 一键导出 CSV 数据表（防电子表格公式注入）与可折叠 SQL 语法高亮复制及 `assumptions` 展示，6 语种文案、`check-i18n` 17/17、8 组相关单测 67/67、`pnpm type-check` 与 `pnpm build` 通过，无新增 `styleGuard` 违规） |
 | **Phase 6** | `P6.1` | 多租户、凭据脱敏、SSRF 与 Lite 降级安全回归 | [x] | `middleware/logger.go`, `middleware/logger_test.go`, `connector/types.go`, `dialer_security_test.go`, `service/ontology_database.go`, `service/ontology_compile.go`, `service/ontology_security_test.go`, `handler/ontology_security_test.go`, `database/migration_sqlite_ontology_test.go`（2026-12-13 已完成：补齐 `/api/v1/ontology/databases*` 跳过 HTTP 请求/响应体日志、`redactingConnector` 包装连接池后全方法错误脱敏及编译失败路径明文/URL/JSON/密文兜底脱敏，新增 12 组跨租户/脱敏/SSRF/Lite 降级专项测试；`internal/middleware`、`internal/handler`、`internal/ontology`、`internal/application/service`（Windows 需通过 `CGO_CFLAGS` 提供 `mattn/go-sqlite3` 的 `sqlite3.h` 以编译既有 `sqlite-vec-go-bindings/cgo`）、`TestSQLiteMigrationsExcludeOntologyTables` 与前端 `deploymentCapabilities.test.ts` 12/12 全过；`internal/database/...` 仅既有 `TestMigrationDirectoriesLoad` 与 `TestMigrationSourcesHaveUniqueVersions` 因 Windows `file://` URL 基线失败） |
-| **Phase 6** | `P6.2` | 真实 PG + MySQL 端到端智能问数验收套件 | [ ] | 端到端业务库编排测试套件 |
+| **Phase 6** | `P6.2` | 真实 PG + MySQL 端到端智能问数验收套件 | [x] | `internal/ontology/e2e_test.go`, `connector/postgres.go`, `connector/postgres_test.go`, `viz/planner_test.go`（2026-12-13 已完成：新增 6 表业务模型与双模态 SQLite 只读执行夹具 + 环境变量门控真库隔离测试并修复 `pgtype.Numeric` 输出边界转为保留精度 `json.Number` 及真库 LIFO 清理顺序，串联真实 `compiler`、`retrieval`、`sqlguard`、`viz`、`agent.AgentEngine` 跑通 7 大核心场景；`go test -count=1 -v ./internal/ontology/...` 离线 PG & MySQL 14/14 全过，独立临时实例真库复验 PostgreSQL 19.0 7/7 通过（残留 0 Schema）与 MySQL 8.0.36 7/7 通过（残留 0 Database），均使用确定性 LLM 桩） |
 | **Phase 6** | `P6.3` | Swagger 契约同步、运维文档与全量收口检查 | [ ] | `docs/swagger.*`, 配置部署文档, 全量验证报告 |
 
 ---
@@ -483,7 +483,7 @@
 - **独立验收标准与验证命令**：
   - `go test -v ./internal/handler/... -run Ontology`、`go test -v ./internal/database/...`、`go test -v ./internal/ontology/...` 全部通过。
 
-#### `P6.2` 真实 PostgreSQL + MySQL 端到端问数验收套件
+#### [x] `P6.2` 真实 PostgreSQL + MySQL 端到端问数验收套件（2026-12-13 已完成）
 - **前置依赖**：`P6.1`。
 - **目标与涉及文件**：
   - 新增 `internal/ontology/e2e_test.go`（使用 build tag 或环境变量控制真实 PG/MySQL 测试实例，并附带内置可离线跑通的集成验证夹具）。

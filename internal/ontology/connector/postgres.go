@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -610,7 +612,7 @@ func (c *PostgresConnector) execReadOnlyWithArgs(ctx context.Context, query stri
 		rowMap := make(map[string]any, len(columns))
 		for i, colName := range columns {
 			if i < len(vals) {
-				rowMap[colName] = NormalizeCellValue(vals[i], DefaultMaxCellChars)
+				rowMap[colName] = normalizePGCellValue(vals[i], DefaultMaxCellChars)
 			} else {
 				rowMap[colName] = nil
 			}
@@ -668,9 +670,65 @@ func toInt64(v any) int64 {
 		return int64(n)
 	case float32:
 		return int64(n)
+	case json.Number:
+		if i, err := n.Int64(); err == nil {
+			return i
+		}
+		if f, err := n.Float64(); err == nil {
+			return int64(f)
+		}
+		return 0
 	default:
 		return 0
 	}
+}
+
+// normalizePGCellValue 在 PostgreSQL 连接器输出边界统一转换单元格值，
+// 将 pgtype.Numeric 规范化为保留小数精度的 json.Number（或非有限值的可读文本），避免下游图表与 JSON 序列化失效。
+func normalizePGCellValue(val any, maxCellChars int) any {
+	switch v := val.(type) {
+	case pgtype.Numeric:
+		return normalizePGNumeric(v, maxCellChars)
+	case *pgtype.Numeric:
+		if v == nil {
+			return nil
+		}
+		return normalizePGNumeric(*v, maxCellChars)
+	default:
+		return NormalizeCellValue(val, maxCellChars)
+	}
+}
+
+func normalizePGNumeric(n pgtype.Numeric, maxCellChars int) any {
+	if !n.Valid {
+		return nil
+	}
+	if n.NaN {
+		return "NaN"
+	}
+	switch n.InfinityModifier {
+	case pgtype.Infinity:
+		return "Infinity"
+	case pgtype.NegativeInfinity:
+		return "-Infinity"
+	}
+	raw, err := n.Value()
+	if err != nil || raw == nil {
+		return nil
+	}
+	s := strings.TrimSpace(fmt.Sprint(raw))
+	if isValidJSONNumber(s) {
+		return json.Number(s)
+	}
+	return NormalizeCellValue(s, maxCellChars)
+}
+
+func isValidJSONNumber(s string) bool {
+	if s == "" || (s[0] != '-' && (s[0] < '0' || s[0] > '9')) {
+		return false
+	}
+	// JSON 数字不允许前导 '+'，且合法数字文本应满足 json.Valid 并可用于 json.Number。
+	return json.Valid([]byte(s))
 }
 
 func toBoolPtr(v any) *bool {

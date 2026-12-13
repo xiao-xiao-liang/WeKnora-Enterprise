@@ -359,3 +359,27 @@ func TestChartSpec_Validate(t *testing.T) {
 	require.Error(t, (&ChartSpec{Type: ChartTypeKPI, KPIs: nil}).Validate(cols))
 	require.NoError(t, (&ChartSpec{Type: ChartTypeKPI, YFields: []string{"gmv"}, KPIs: []KPIItem{{Label: "gmv", Value: "100"}}}).Validate(cols))
 }
+
+func TestPlanChart_PGNormalizedJSONNumber(t *testing.T) {
+	ctx := context.Background()
+	barLLM := newTwoStepStubChat(
+		`{"render_as": "chart"}`,
+		`{"type": "bar", "title": "Paid Revenue by Region", "x_field": "region_name", "y_fields": ["total_revenue"]}`,
+	)
+	spec, err := PlanChart(ctx, barLLM, PlanRequest{
+		Question: "各区域已支付订单总销售额",
+		SQL:      "SELECT r.region_name, SUM(o.order_amount) AS total_revenue FROM orders o GROUP BY r.region_name",
+		Columns:  []string{"region_name", "total_revenue"},
+		Rows: []map[string]any{
+			{"region_name": "East China", "total_revenue": json.Number("800.00")},
+			{"region_name": "North China", "total_revenue": json.Number("400.00")},
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, spec)
+	require.Equal(t, ChartTypeBar, spec.Type)
+	require.Equal(t, "region_name", spec.XField)
+	require.Equal(t, []string{"total_revenue"}, spec.YFields)
+	require.Len(t, spec.Data, 2)
+	require.Equal(t, 800.0, spec.Data[0]["total_revenue"])
+}
