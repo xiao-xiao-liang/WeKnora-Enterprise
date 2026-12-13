@@ -125,3 +125,37 @@ test('skill settings need a remote sandbox or the host sandbox', () => {
   assert.equal(skillSettingsSupported({ 'settings.sandbox': { supported: true } }), false)
   assert.equal(skillSettingsSupported({ 'settings.sandbox': { supported: false }, 'settings.sandbox.host': { supported: true } }), false)
 })
+
+test('ontology fails closed and stays hidden in lite mode', () => {
+  assert.equal(isDeploymentCapabilitySupported({}, 'ontology'), false)
+  assert.equal(
+    isDeploymentCapabilitySupported(
+      { ontology: { supported: false, reason: 'route_not_registered' } },
+      'ontology',
+    ),
+    false,
+  )
+  assert.equal(
+    isDeploymentCapabilitySupported(
+      { ontology: { supported: true } },
+      'ontology',
+    ),
+    true,
+  )
+  assert.equal(
+    isDeploymentCapabilitySupported(
+      { ontology: { supported: true } },
+      'ontology',
+      { liteMode: true },
+    ),
+    false,
+  )
+  assert.equal(
+    isDeploymentCapabilitySupported(
+      { ontology: { supported: true } },
+      'ontology',
+      { edition: 'lite' },
+    ),
+    false,
+  )
+})

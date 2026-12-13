@@ -13,6 +13,7 @@ import (
 var DeploymentCapabilityKeys = []string{
 	"organizations",
 	"agents",
+	"ontology",
 	"integrations.im",
 	"integrations.embed",
 	"integrations.api",
@@ -44,6 +45,7 @@ type DeploymentCapabilitiesData struct {
 type DeploymentFeatureAvailability struct {
 	Organizations         bool
 	Agents                bool
+	Ontology              bool
 	IM                    bool
 	Embed                 bool
 	API                   bool
@@ -75,6 +77,11 @@ func BuildDeploymentCapabilities(
 	organizations := supportedDeploymentCapability(available.Organizations && !isLite)
 	if isLite {
 		organizations.Reason = "not_supported_in_lite"
+	}
+
+	ontology := supportedDeploymentCapability(available.Ontology && !isLite)
+	if isLite {
+		ontology.Reason = "not_supported_in_lite"
 	}
 
 	sandboxDocker := DeploymentCapability{
@@ -118,6 +125,7 @@ func BuildDeploymentCapabilities(
 		Capabilities: map[string]DeploymentCapability{
 			"organizations":                    organizations,
 			"agents":                           supportedDeploymentCapability(available.Agents),
+			"ontology":                         ontology,
 			"integrations.im":                  supportedDeploymentCapability(available.IM),
 			"integrations.embed":               supportedDeploymentCapability(available.Embed),
 			"integrations.api":                 supportedDeploymentCapability(available.API),

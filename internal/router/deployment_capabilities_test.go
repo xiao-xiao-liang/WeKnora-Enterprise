@@ -17,6 +17,7 @@ func allDeploymentFeaturesAvailable() handler.DeploymentFeatureAvailability {
 	return handler.DeploymentFeatureAvailability{
 		Organizations: true,
 		Agents:        true,
+		Ontology:      true,
 		IM:            true,
 		Embed:         true,
 		API:           true,
@@ -132,5 +133,38 @@ func TestGetDeploymentCapabilitiesHandlerReturnsSnapshot(t *testing.T) {
 	}
 	if !body.Data.Capabilities["integrations.embed"].Supported {
 		t.Fatal("embed capability should be returned")
+	}
+}
+
+func TestDeploymentCapabilitiesOntologyFollowsHandlerAvailability(t *testing.T) {
+	previousEdition := handler.Edition
+	handler.Edition = "standard"
+	t.Cleanup(func() { handler.Edition = previousEdition })
+
+	nilHandlerCap := deploymentCapabilitiesFromRouter(RouterParams{}).Capabilities["ontology"]
+	if nilHandlerCap.Supported {
+		t.Fatal("ontology capability must stay off when OntologyHandler is nil")
+	}
+
+	unavailableHandlerCap := deploymentCapabilitiesFromRouter(RouterParams{
+		OntologyHandler: handler.NewOntologyHandler(nil, nil),
+	}).Capabilities["ontology"]
+	if unavailableHandlerCap.Supported {
+		t.Fatal("ontology capability must stay off when OntologyDatabaseService is unavailable")
+	}
+
+	availableHandlerCap := deploymentCapabilitiesFromRouter(RouterParams{
+		OntologyHandler: handler.NewOntologyHandler(&routerStubOntologyService{}, &routerStubOntologyCompileService{}),
+	}).Capabilities["ontology"]
+	if !availableHandlerCap.Supported {
+		t.Fatal("ontology capability must be on when OntologyHandler is available in standard edition")
+	}
+
+	handler.Edition = "lite"
+	liteHandlerCap := deploymentCapabilitiesFromRouter(RouterParams{
+		OntologyHandler: handler.NewOntologyHandler(&routerStubOntologyService{}, &routerStubOntologyCompileService{}),
+	}).Capabilities["ontology"]
+	if liteHandlerCap.Supported {
+		t.Fatal("ontology capability must stay off in lite edition")
 	}
 }

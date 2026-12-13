@@ -18,6 +18,8 @@ const LITE_LAST_PATH_KEY = 'weknora_lite_last_path'
 // the path is /platform/settings, so this route only has to own the URL.
 // Rendering Settings.vue here would mount a second, independent copy.
 const SettingsRouteOutlet = defineComponent({ name: 'SettingsRouteOutlet', render: () => null })
+// P5.2 will replace this outlet with OntologyList.vue / OntologyDetail.vue.
+const OntologyRouteOutlet = defineComponent({ name: 'OntologyRouteOutlet', render: () => null })
 
 function isLiteEdition(authStore: ReturnType<typeof useAuthStore>) {
   return authStore.isLiteMode || localStorage.getItem('weknora_lite_mode') === 'true'
@@ -33,7 +35,11 @@ function isLiteSpaDefaultEntry(to: RouteLocationNormalized) {
 }
 
 function isSafeLiteRestoreTarget(path: string) {
-  return path.startsWith('/platform/') && !path.startsWith('/platform/organizations')
+  return (
+    path.startsWith('/platform/') &&
+    !path.startsWith('/platform/organizations') &&
+    !path.startsWith('/platform/ontology')
+  )
 }
 
 function hasPendingOIDCCallback() {
@@ -120,6 +126,18 @@ const router = createRouter({
           name: "knowledgeBaseDetail",
           component: () => import("../views/knowledge/KnowledgeBase.vue"),
           meta: { requiresInit: true, requiresAuth: true }
+        },
+        {
+          path: "ontology",
+          name: "ontologyList",
+          component: OntologyRouteOutlet,
+          meta: { requiresInit: true, requiresAuth: true, requiredCapability: 'ontology' }
+        },
+        {
+          path: "ontology/:databaseId",
+          name: "ontologyDetail",
+          component: OntologyRouteOutlet,
+          meta: { requiresInit: true, requiresAuth: true, requiredCapability: 'ontology' }
         },
         {
           path: "knowledge-search",

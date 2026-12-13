@@ -81,7 +81,7 @@
 | **Phase 4** | `P4.3` | 图表推荐引擎 `internal/ontology/viz/` | [x] | `internal/ontology/viz/spec.go`, `planner.go`, `planner_test.go`（2026-12-12 已完成：实现 `ChartSpec`（`kpi`/`bar`/`line`/`pie`/`scatter`）与字段严格校验、两步轻量 `LLMPlanner`（`table` vs `chart` 决策 + 图表映射、单行数值强制 KPI、多行 60 行截断/常量拦截、超时与异常全软失败降级），`go test -count=1 -v ./internal/ontology/viz/...` 5/5 通过） |
 | **Phase 4** | `P4.4` | 三个 ReAct 问数工具与请求级状态机 | [x] | `internal/agent/tools/ontology_*.go`, `definitions.go`, `capabilities.go`, `internal/modelcontext/tool_policy.go`（2026-12-12 已完成：实现并发安全且按库隔离的 `OntologyTurnState`（`seenTables`/`sqlRuns=10`/结果缓存/按库 `FanoutTracker` 与 `EmptyResultTracker`/防重调用）、`ontology_retrieve`/`ontology_run_sql`/`ontology_submit` 三个 ReAct 工具与全套护栏/`viz.Planner` 串联、`ToolGroupOntology` 与 `modelcontext` 策略注册，`go test -count=1 -v ./internal/agent/tools/... -run "Ontology|ToolPolicy"` 9/9 及工具目录/Schema/策略覆盖测试全过） |
 | **Phase 4** | `P4.5` | 接入 `AgentEngine`、内置问数 Agent 与对话绑定 | [x] | `config/builtin_agents.yaml`, `types/agent.go`, `types/custom_agent.go`, `agent_service.go`, `session_agent_qa.go`, `custom_agent.go`, `handler/session/qa.go`, `agent/prompts.go`, `agent/observe.go`, `container.go`（2026-12-12 已完成：注册内置 `builtin-data-ontology`、补全对话/恢复链路 `ontology_database_ids` 透传、保存期/运行期强租户隔离与共享作用域拦截、Prompt 极简引导与 `<bound_ontology_databases>` 元信息注入、混合问答双工具共存与 Lite 安全降级） |
-| **Phase 5** | `P5.1` | 部署能力开关、前端 API 层、路由与一级菜单 | [ ] | `handler/deployment_capabilities.go`, `frontend/src/api/ontology/`, `router/index.ts`, `menu.vue`, `i18n` |
+| **Phase 5** | `P5.1` | 部署能力开关、前端 API 层、路由与一级菜单 | [x] | `handler/deployment_capabilities.go`, `router/deployment_capabilities.go`, `frontend/src/config/deploymentCapabilities.ts`, `frontend/src/types/ontology.ts`, `frontend/src/api/ontology/index.ts`, `router/index.ts`, `stores/menu.ts`, `components/menu.vue`, `i18n`（2026-12-13 已完成：后端 `ontology` 部署能力在标准版按 `OntologyHandler.IsAvailable()` 开启、Lite 模式返回 `not_supported_in_lite`；前端配置 fail-closed 并在 Lite 隐藏路由与一级菜单，补全 12 个 REST API 封装与 6 语种国际化，`DeploymentCapabilities`/`Ontology` Go 测试、`check-i18n`、`deploymentCapabilities.test.ts` 与 `pnpm type-check` 全过） |
 | **Phase 5** | `P5.2` | 数据连接管理与语义本体概览页 | [ ] | `frontend/src/views/ontology/*.vue` |
 | **Phase 5** | `P5.3` | Agent 编辑器与聊天输入栏绑定业务数据库 | [ ] | `frontend/src/views/agent/AgentEditorModal.vue`, 聊天页选库组件 |
 | **Phase 5** | `P5.4` | 引入 ECharts 与问数结果卡片 `OntologyQueryResult.vue` | [ ] | `frontend/package.json`, `ToolResultRenderer.vue`, `OntologyQueryResult.vue` |
@@ -414,7 +414,7 @@
 
 ### Phase 5：前端数据本体管理与对话图表可视化
 
-#### `P5.1` 部署能力开关、前端 API 层、路由与侧边栏一级菜单
+#### [x] `P5.1` 部署能力开关、前端 API 层、路由与侧边栏一级菜单（2026-12-13 已完成）
 - **前置依赖**：Phase 1（及 Phase 3 API 可用）。
 - **目标与涉及文件**：
   - 修改 `internal/handler/deployment_capabilities.go`（新增 `ontology` 能力标识：标准版 Postgres 启用、Lite 模式 `supported: false`）；

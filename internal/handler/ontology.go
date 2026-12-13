@@ -51,11 +51,16 @@ func (h *OntologyHandler) callerIdentity(c *gin.Context) (uint64, string, bool) 
 }
 
 func (h *OntologyHandler) ensureAvailable(c *gin.Context) bool {
-	if h == nil || h.dbService == nil || !h.dbService.IsAvailable() {
+	if !h.IsAvailable() {
 		_ = c.Error(apperrors.NewServiceUnavailableError(types.ErrOntologyUnavailable.Error()))
 		return false
 	}
 	return true
+}
+
+// IsAvailable 返回外部业务数据源管理能力在当前部署模式下是否可用。
+func (h *OntologyHandler) IsAvailable() bool {
+	return h != nil && h.dbService != nil && h.dbService.IsAvailable()
 }
 
 func (h *OntologyHandler) ensureCompileAvailable(c *gin.Context) bool {

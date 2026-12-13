@@ -1,6 +1,7 @@
 export const DEPLOYMENT_CAPABILITY_KEYS = [
   'organizations',
   'agents',
+  'ontology',
   'integrations.im',
   'integrations.embed',
   'integrations.api',
@@ -35,7 +36,7 @@ export function isDeploymentCapabilitySupported(
   options?: { liteMode?: boolean; edition?: string },
 ): boolean {
   if (!key) return true
-  if (key === 'organizations') {
+  if (key === 'organizations' || key === 'ontology') {
     const isLite =
       options?.liteMode === true ||
       options?.edition?.trim().toLowerCase() === 'lite'
@@ -48,8 +49,11 @@ export function isDeploymentCapabilitySupported(
   // Remote sandbox is unavailable on Lite desktop; fail closed like docker/host.
   // User allocation is a deployment gate (env opt-in plus Redis). A missed
   // probe must not show the switch.
+  // Ontology requires Standard edition (PostgreSQL + pgvector + Asynq) and must
+  // fail closed unless the backend explicitly reports supported: true.
   if (
-    key === 'settings.sandbox.docker'
+    key === 'ontology'
+    || key === 'settings.sandbox.docker'
     || key === 'settings.sandbox.host'
     || key === 'settings.sandbox.remote'
     || key === 'settings.sandbox.user_allocation'

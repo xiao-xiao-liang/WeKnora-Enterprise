@@ -28,6 +28,7 @@ func TestBuildDeploymentCapabilitiesIncludesAllKeys(t *testing.T) {
 	result := BuildDeploymentCapabilities("standard", DeploymentFeatureAvailability{
 		Organizations: true,
 		Agents:        true,
+		Ontology:      true,
 		IM:            true,
 		Embed:         true,
 		API:           true,
@@ -90,7 +91,7 @@ func readFrontendDeploymentCapabilityKeys() ([]string, error) {
 
 	var keys []string
 	for _, line := range strings.Split(string(match[1]), "\n") {
-		line = strings.TrimSpace(strings.TrimRight(line, ","))
+		line = strings.TrimRight(strings.TrimSpace(line), ",")
 		if line == "" {
 			continue
 		}
@@ -138,4 +139,18 @@ func TestBuildDeploymentCapabilitiesUserAllocation(t *testing.T) {
 		Sandbox: true, SandboxRemote: true, SandboxUserAllocation: true,
 	})
 	require.True(t, on.Capabilities["settings.sandbox.user_allocation"].Supported)
+}
+
+func TestBuildDeploymentCapabilitiesOntology(t *testing.T) {
+	on := BuildDeploymentCapabilities("standard", DeploymentFeatureAvailability{Ontology: true})
+	require.True(t, on.Capabilities["ontology"].Supported)
+	require.Empty(t, on.Capabilities["ontology"].Reason)
+
+	unregistered := BuildDeploymentCapabilities("standard", DeploymentFeatureAvailability{Ontology: false})
+	require.False(t, unregistered.Capabilities["ontology"].Supported)
+	require.Equal(t, "route_not_registered", unregistered.Capabilities["ontology"].Reason)
+
+	lite := BuildDeploymentCapabilities("lite", DeploymentFeatureAvailability{Ontology: true})
+	require.False(t, lite.Capabilities["ontology"].Supported)
+	require.Equal(t, "not_supported_in_lite", lite.Capabilities["ontology"].Reason)
 }
