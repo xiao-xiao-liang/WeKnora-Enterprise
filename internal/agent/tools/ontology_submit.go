@@ -16,16 +16,18 @@ import (
 
 // OntologySubmitInput 定义 ontology_submit 工具的输入参数。
 type OntologySubmitInput struct {
-	DatabaseID  string   `json:"database_id,omitempty" jsonschema:"Target business database ID. Optional when exactly one database is bound (or when answering a pure conceptual question after purpose='information' retrieval)."`
-	SQL         string   `json:"sql,omitempty" jsonschema:"Final verified SELECT SQL query. Leave empty ONLY when answering purely from ontology_retrieve(purpose='information')."`
-	Response    string   `json:"response" jsonschema:"Clear, accurate natural-language answer summarizing the findings for the user."`
-	Assumptions []string `json:"assumptions,omitempty" jsonschema:"Optional explicit assumptions or caveats made while interpreting the question or filters."`
+	DatabaseID  string            `json:"database_id,omitempty" jsonschema:"Target business database ID. Optional when exactly one database is bound (or when answering a pure conceptual question after purpose='information' retrieval)."`
+	SQL         string            `json:"sql,omitempty" jsonschema:"Final verified SELECT SQL query. Leave empty ONLY when answering purely from ontology_retrieve(purpose='information')."`
+	Response    string            `json:"response" jsonschema:"Summarize the findings in prose. The UI renders charts and tables separately."`
+	Chart       *viz.ChartMapping `json:"chart,omitempty" jsonschema:"For visualization requests, map SQL result columns to an ECharts chart. Omit for automatic selection."`
+	Assumptions []string          `json:"assumptions,omitempty" jsonschema:"Optional explicit assumptions or caveats made while interpreting the question or filters."`
 }
 
 var ontologySubmitBase = BaseTool{
 	name: ToolOntologySubmit,
 	description: `Submit the final answer for a business database question.
-- For data/metric queries: pass the final SQL; it runs read-only safety, catalog, join-fanout, and empty-result checks, reuses the last matching ontology_run_sql result when identical, and optionally attaches a chart spec.
+- For data/metric queries: pass the final SQL. It runs read-only safety, catalog, join-fanout, and empty-result checks and reuses the last matching ontology_run_sql result when identical.
+- For charts, pass a column mapping such as chart={"type":"line","x_field":"month","y_fields":["sales"]}. The UI plots the query results directly. Never draw ASCII charts.
 - For conceptual/definition questions answered via ontology_retrieve(purpose="information"): sql may be empty.`,
 	schema: utils.GenerateSchema[OntologySubmitInput](),
 }
@@ -190,6 +192,7 @@ func (t *OntologySubmitTool) Execute(ctx context.Context, args json.RawMessage) 
 			SQL:      rawSQL,
 			Columns:  res.Columns,
 			Rows:     res.Rows,
+			Chart:    input.Chart,
 		})
 		if planErr == nil && planned != nil {
 			chartSpec = planned
@@ -249,7 +252,9 @@ func buildSubmitSuccessResult(
 			output.WriteString(" (truncated)")
 		}
 		if chartSpec != nil {
-			fmt.Fprintf(&output, "\nChart: %s (%s)", chartSpec.Type, chartSpec.Title)
+			fmt.Fprintf(&output, "\nChart: %s (%s). The UI displays it with the answer. Summarize the findings in prose.", chartSpec.Type, chartSpec.Title)
+		} else {
+			output.WriteString("\nThe UI displays a data table only. Do not draw a text chart.")
 		}
 	}
 

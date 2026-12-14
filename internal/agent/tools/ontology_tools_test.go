@@ -144,6 +144,14 @@ func TestOntologyTools_DefinitionsCatalogAndSchemaValidity(t *testing.T) {
 		require.Equal(t, "object", parsed["type"])
 		props, _ := parsed["properties"].(map[string]any)
 		require.NotEmpty(t, props)
+		if tool.Name() == ToolOntologySubmit {
+			chart, _ := props["chart"].(map[string]any)
+			fields, _ := chart["properties"].(map[string]any)
+			require.Contains(t, fields, "type")
+			require.Contains(t, fields, "x_field")
+			require.Contains(t, fields, "y_fields")
+			require.NotContains(t, fields, "data")
+		}
 	}
 }
 

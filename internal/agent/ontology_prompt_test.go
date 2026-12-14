@@ -15,11 +15,14 @@ func TestOntologyPrompt_ToolGuidanceAndRuntimeContext(t *testing.T) {
 		assert.Contains(t, withOntology, "purpose=\"information\"")
 		assert.Contains(t, withOntology, "ontology_run_sql")
 		assert.Contains(t, withOntology, "ontology_submit")
+		assert.Contains(t, withOntology, "ECharts")
+		assert.Contains(t, withOntology, "ASCII")
 		assert.Contains(t, withOntology, "database_id")
 
 		withoutOntology := formatToolGuidance([]string{"search_knowledge", "thinking"})
 		assert.NotContains(t, withoutOntology, "ontology_retrieve")
 		assert.NotContains(t, withoutOntology, "ontology_submit")
+		assert.NotContains(t, withoutOntology, "ECharts")
 	})
 
 	t.Run("runtime_context renders escaped bound_ontology_databases", func(t *testing.T) {

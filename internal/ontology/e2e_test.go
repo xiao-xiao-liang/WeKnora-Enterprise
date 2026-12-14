@@ -542,7 +542,8 @@ func runOntologyE2ESuite(t *testing.T, dialect, schemaName string, conn e2eTrack
 
 		round := 0
 		var sawFanoutRejection bool
-		engine, toolResults, _ := newTurnHarness(t, "按区域统计已支付订单金额与明细总件数", func(_ context.Context, msgs []chat.Message) types.StreamResponse {
+		question := "按区域统计已支付订单金额与明细总件数，用饼图展示件数占比"
+		engine, toolResults, _ := newTurnHarness(t, question, func(_ context.Context, msgs []chat.Message) types.StreamResponse {
 			round++
 			switch round {
 			case 1:
@@ -564,6 +565,7 @@ func runOntologyE2ESuite(t *testing.T, dialect, schemaName string, conn e2eTrack
 				return singleToolCallResponse("call-s4-3", tools.ToolOntologySubmit, mustJSON(map[string]any{
 					"database_id": db.ID,
 					"sql":         cteSQL,
+					"chart":       map[string]any{"type": "pie", "x_field": "region_name", "y_fields": []string{"total_qty"}},
 					"response":    "使用 CTE 对订单明细预聚合后，East China 销售额 800（6 件），North China 400（4 件）。",
 				}))
 			default:
@@ -571,7 +573,7 @@ func runOntologyE2ESuite(t *testing.T, dialect, schemaName string, conn e2eTrack
 			}
 		}, nil)
 
-		state, err := engine.Execute(ctx, "sess-s4", "msg-s4", "按区域统计已支付订单金额与明细总件数", nil)
+		state, err := engine.Execute(ctx, "sess-s4", "msg-s4", question, nil)
 		require.NoError(t, err)
 		require.True(t, state.IsComplete)
 		require.True(t, sawFanoutRejection, "1:N 扇出 SUM 必须被 Fanout 护栏拦截并提示 CTE/预聚合")
@@ -586,6 +588,11 @@ func runOntologyE2ESuite(t *testing.T, dialect, schemaName string, conn e2eTrack
 		require.Equal(t, "North China", fmt.Sprint(rows[1]["region_name"]))
 		require.InDelta(t, 400.0, toFloat64(t, rows[1]["total_revenue"]), 0.01)
 		require.InDelta(t, 4.0, toFloat64(t, rows[1]["total_qty"]), 0.01)
+		chart, _ := submitEvt.Data["chart_spec"].(*viz.ChartSpec)
+		require.NotNil(t, chart)
+		require.Equal(t, viz.ChartTypePie, chart.Type)
+		require.Equal(t, []string{"total_qty"}, chart.YFields)
+		require.Equal(t, 6.0, chart.Data[0]["total_qty"])
 	})
 
 	// ------------------------------------------------------------------------

@@ -114,3 +114,33 @@ test('thinking resumes after child waiting and resolved approval', () => {
   done.value = true
   assert.equal(state.showAgentActivityIndicator.value, false)
 })
+
+test('completed answers show the submitted ontology result outside folded steps', () => {
+  const data = { display_type: 'ontology_query_result', sql: 'SELECT region, sales FROM orders',
+    chart_spec: { type: 'bar', x_field: 'region', y_fields: ['sales'] } }
+  const submit = { type: 'tool_call', tool_name: 'ontology_submit', tool_call_id: 'chart', tool_data: data, success: true }
+  const stream = ref<any[]>([
+    submit,
+    { ...submit, tool_call_id: 'failed', success: false },
+    { ...submit, tool_call_id: 'pending', pending: true },
+    { ...submit, tool_call_id: 'info', tool_data: { display_type: 'ontology_query_result', sql: '' } },
+  ])
+  const done = ref(false)
+  const answers = ref([{ type: 'answer', content: '结论' }])
+  const snippet = source.slice(source.indexOf('const pinnedAnswerEvent ='), source.indexOf('const pinnedPageLinks ='))
+  const code = ts.transpileModule(`${snippet}\n({ pinnedOntologyResults })`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText
+  const { pinnedOntologyResults } = vm.runInNewContext(code, {
+    computed, eventStream: stream, isConversationDone: done, displayEvents: answers,
+  })
+  assert.equal(pinnedOntologyResults.value.length, 0)
+  done.value = true
+  assert.deepEqual(Array.from(pinnedOntologyResults.value, (e: any) => e.tool_call_id), ['chart'])
+  const answer = source.slice(source.indexOf('<!-- Answer Event -->'), source.indexOf('class="answer-toolbar"'))
+  assert.match(answer, /event === pinnedAnswerEvent[\s\S]*ToolResultRenderer[\s\S]*in pinnedOntologyResults/)
+  stream.value[0].tool_data.chart_spec = null
+  assert.equal(pinnedOntologyResults.value.length, 1, 'table fallback stays visible')
+  answers.value = []
+  assert.equal(pinnedOntologyResults.value.length, 0)
+})

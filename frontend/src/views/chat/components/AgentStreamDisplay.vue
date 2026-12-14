@@ -510,6 +510,10 @@
                 <div v-stable-html="renderAnswerContent(event === activeAnswerEventRef ? typedAnswer : event.content)">
                 </div>
               </div>
+              <div v-if="event === pinnedAnswerEvent && pinnedOntologyResults.length" class="answer-query-results">
+                <ToolResultRenderer v-for="result in pinnedOntologyResults" :key="result.tool_call_id"
+                  display-type="ontology_query_result" :tool-data="result.tool_data" />
+              </div>
               <div v-if="event === pinnedAnswerEvent && (pinnedPageLinks.length > 0 || pinnedPageEdits.length > 0)"
                 class="answer-page-links">
                 <OpenPageCard v-for="link in pinnedPageLinks" :key="link.tool_call_id" :link="link.tool_data" />
@@ -2446,8 +2450,7 @@ const isPageLinkEvent = (event: any): boolean =>
   event?.type === 'tool_call' && (event.tool_name === 'open_page' || event.tool_name === 'view_page') && !event.pending &&
   event.success !== false && isAssistantPageLink(event.tool_data);
 
-// Once the steps fold away, the page buttons move under the final answer:
-// they are what the user acts on next.
+// Keep actionable results visible under the last answer when the steps fold.
 const pinnedAnswerEvent = computed(() => {
   if (!isConversationDone.value) return null;
   const events = displayEvents.value;
@@ -2455,6 +2458,15 @@ const pinnedAnswerEvent = computed(() => {
     if (events[i]?.type === 'answer') return events[i];
   }
   return null;
+});
+
+const pinnedOntologyResults = computed(() => {
+  if (!pinnedAnswerEvent.value) return [];
+  return eventStream.value.filter(event =>
+    event?.type === 'tool_call' && event.tool_name === 'ontology_submit' &&
+    !event.pending && event.success !== false && event.tool_data?.display_type === 'ontology_query_result' &&
+    (event.tool_data.sql || event.tool_data.chart_spec || event.tool_data.rows?.length),
+  );
 });
 
 const pinnedPageLinks = computed(() => {
@@ -2583,6 +2595,9 @@ const isReferenceDrawerTool = (toolName?: string | null): boolean =>
 
 const hasExpandableResults = (event: any): boolean => {
   if (isReferenceDrawerTool(event?.tool_name)) return false;
+  if (event?.tool_name === 'ontology_submit' && pinnedOntologyResults.value.some(
+    result => result.tool_call_id === event.tool_call_id,
+  )) return false;
   // Its card is the result.
   if ((event?.tool_name === 'open_page' || event?.tool_name === 'view_page') && event.success !== false) return false;
   if (event?.tool_name === 'fill_page' && event.success !== false) return false;
@@ -3741,6 +3756,7 @@ const handleAddToKnowledge = (answerEvent: any) => {
     margin-top: 10px;
   }
 
+  .answer-query-results,
   .answer-page-links {
     display: flex;
     flex-direction: column;

@@ -32,6 +32,7 @@ type PlanRequest struct {
 	SQL      string
 	Columns  []string
 	Rows     []map[string]any
+	Chart    *ChartMapping
 	Timeout  time.Duration
 }
 
@@ -66,18 +67,23 @@ type decisionPayload struct {
 	RenderAs string `json:"render_as"`
 }
 
+// ChartMapping 只允许指定展示方式和列名。数据始终取自本次 SQL 查询。
+type ChartMapping struct {
+	ChartType   string   `json:"type" jsonschema:"One of bar, line, pie, scatter or kpi."`
+	Title       string   `json:"title,omitempty" jsonschema:"Short chart title in the user's language."`
+	XField      string   `json:"x_field,omitempty" jsonschema:"Exact result column for categories or X values."`
+	YFields     []string `json:"y_fields,omitempty" jsonschema:"Numeric result columns. Use one for pie or grouped charts."`
+	SeriesField string   `json:"series_field,omitempty" jsonschema:"Optional result column that splits the metric into series."`
+	YFormat     string   `json:"y_format,omitempty" jsonschema:"compact, number, percent or currency."`
+}
+
 type rawPlotPayload struct {
-	Type        string   `json:"type"`
-	PlotType    string   `json:"plot_type"`
-	Title       string   `json:"title"`
-	XField      string   `json:"x_field"`
-	X           string   `json:"x"`
-	YFields     []string `json:"y_fields"`
-	YField      string   `json:"y_field"`
-	Y           string   `json:"y"`
-	SeriesField string   `json:"series_field"`
-	Hue         string   `json:"hue"`
-	YFormat     string   `json:"y_format"`
+	ChartMapping
+	PlotType string `json:"plot_type"`
+	X        string `json:"x"`
+	YField   string `json:"y_field"`
+	Y        string `json:"y"`
+	Hue      string `json:"hue"`
 }
 
 type recommendationPayload struct {
@@ -94,14 +100,25 @@ func (p *llmPlanner) PlanChart(ctx context.Context, req PlanRequest) (spec *Char
 		}
 	}()
 
-	if p == nil || p.llm == nil {
-		return nil, nil
-	}
 	if len(req.Columns) == 0 || len(req.Rows) == 0 {
 		return nil, nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+
+	// 用户指定的图表直接复用与自动推荐相同的校验与数据构建逻辑。
+	requested := req.Chart
+	if requested == nil {
+		requested = simpleChartRequest(req)
+	}
+	if requested != nil {
+		if spec := buildChartSpec(req, *requested); spec != nil {
+			return spec, nil
+		}
+	}
+	if p == nil || p.llm == nil {
+		return nil, nil
 	}
 
 	timeout := req.Timeout
@@ -126,24 +143,60 @@ func (p *llmPlanner) PlanChart(ctx context.Context, req PlanRequest) (spec *Char
 		return nil, nil
 	}
 
-	// 单行强制输出 KPI：避免模型对单行聚合结果随机推荐柱状图或折线图。
-	if len(req.Rows) == 1 {
-		built := buildSingleRowKPI(req.Columns, req.Rows[0], plot.Title, plot.YFormat)
-		if built == nil || built.Validate(req.Columns) != nil {
-			return nil, nil
-		}
-		return built, nil
-	}
+	return buildChartSpec(req, plot), nil
+}
 
-	built := buildMultiRowChartSpec(req, plot)
-	if built == nil {
-		return nil, nil
+func buildChartSpec(req PlanRequest, plot ChartMapping) *ChartSpec {
+	plot.ChartType = NormalizeChartType(plot.ChartType)
+	if plot.ChartType == "" {
+		return nil
 	}
-	if valErr := built.Validate(req.Columns); valErr != nil {
-		logger.Infof(planCtx, "[OntologyViz] chart spec validation skipped: %v", valErr)
-		return nil, nil
+	plot.YFormat = NormalizeValueFormat(plot.YFormat)
+	var spec *ChartSpec
+	if len(req.Rows) == 1 {
+		// 保持单行数值结果使用 KPI 的约定。
+		spec = buildSingleRowKPI(req.Columns, req.Rows[0], plot.Title, plot.YFormat)
+	} else {
+		spec = buildMultiRowChartSpec(req, plot)
 	}
-	return built, nil
+	if spec == nil || spec.Validate(req.Columns) != nil {
+		return nil
+	}
+	return spec
+}
+
+// 未传 chart 时，只对明确指定图型、结果为一个维度和一个指标的简单请求推断字段。
+var (
+	explicitChart  = regexp.MustCompile(`(?i)(?:用|画|绘制|生成|做)(?:一个|一张|个|张)?\s*(柱状图|条形图|折线图|饼图)|\b(bar|line|pie) chart\b`)
+	chartExclusion = regexp.MustCompile(`(?i)不要|不用|不需要|无需|别画|勿用|只要表|仅表|\b(no|not|without|instead of|don't|table only)\b`)
+)
+
+func simpleChartRequest(req PlanRequest) *ChartMapping {
+	if len(req.Columns) != 2 || len(req.Rows) < 2 || chartExclusion.MatchString(req.Question) {
+		return nil
+	}
+	matches := explicitChart.FindAllStringSubmatch(req.Question, 2)
+	if len(matches) != 1 {
+		return nil
+	}
+	x, y := req.Columns[0], req.Columns[1]
+	xNumeric, yNumeric := isNumericColumn(req.Rows, x), isNumericColumn(req.Rows, y)
+	if xNumeric == yNumeric {
+		return nil // 两列都为数值时无法确定坐标轴方向，交由模型选择。
+	}
+	if xNumeric {
+		x, y = y, x
+	}
+	kind := strings.ToLower(matches[0][2])
+	switch matches[0][1] {
+	case "柱状图", "条形图":
+		kind = ChartTypeBar
+	case "折线图":
+		kind = ChartTypeLine
+	case "饼图":
+		kind = ChartTypePie
+	}
+	return &ChartMapping{ChartType: kind, XField: x, YFields: []string{y}}
 }
 
 func (p *llmPlanner) decideRenderMode(ctx context.Context, req PlanRequest) (string, bool) {
@@ -177,7 +230,7 @@ func (p *llmPlanner) decideRenderMode(ctx context.Context, req PlanRequest) (str
 	return mode, true
 }
 
-func (p *llmPlanner) recommendPlot(ctx context.Context, req PlanRequest) (normalizedPlot, bool) {
+func (p *llmPlanner) recommendPlot(ctx context.Context, req PlanRequest) (ChartMapping, bool) {
 	messages := []chat.Message{
 		{
 			Role:    "system",
@@ -194,23 +247,17 @@ func (p *llmPlanner) recommendPlot(ctx context.Context, req PlanRequest) (normal
 	})
 	if err != nil || resp == nil {
 		logger.Infof(ctx, "[OntologyViz] plot recommendation skipped due to model error: %v", err)
-		return normalizedPlot{}, false
+		return ChartMapping{}, false
 	}
 	parsed, err := parseJSONPayload[recommendationPayload](resp.Content)
 	if err != nil {
 		logger.Infof(ctx, "[OntologyViz] plot recommendation JSON parse failed: %v", err)
-		return normalizedPlot{}, false
+		return ChartMapping{}, false
 	}
 
 	raw := parsed.rawPlotPayload
 	if len(parsed.Plots) > 0 {
 		raw = parsed.Plots[0]
-	}
-
-	rawType := firstNonEmptyStr(raw.Type, raw.PlotType)
-	normType := NormalizeChartType(rawType)
-	if normType == "" {
-		return normalizedPlot{}, false
 	}
 
 	yFields := make([]string, 0, len(raw.YFields)+1)
@@ -225,23 +272,14 @@ func (p *llmPlanner) recommendPlot(ctx context.Context, req PlanRequest) (normal
 		}
 	}
 
-	return normalizedPlot{
-		ChartType:   normType,
+	return ChartMapping{
+		ChartType:   firstNonEmptyStr(raw.ChartType, raw.PlotType),
 		Title:       strings.TrimSpace(raw.Title),
 		XField:      firstNonEmptyStr(raw.XField, raw.X),
 		YFields:     yFields,
 		SeriesField: firstNonEmptyStr(raw.SeriesField, raw.Hue),
-		YFormat:     NormalizeValueFormat(raw.YFormat),
+		YFormat:     raw.YFormat,
 	}, true
-}
-
-type normalizedPlot struct {
-	ChartType   string
-	Title       string
-	XField      string
-	YFields     []string
-	SeriesField string
-	YFormat     string
 }
 
 func buildSingleRowKPI(columns []string, row map[string]any, title, yFormat string) *ChartSpec {
@@ -292,7 +330,7 @@ func buildSingleRowKPI(columns []string, row map[string]any, title, yFormat stri
 	}
 }
 
-func buildMultiRowChartSpec(req PlanRequest, plot normalizedPlot) *ChartSpec {
+func buildMultiRowChartSpec(req PlanRequest, plot ChartMapping) *ChartSpec {
 	chartType := plot.ChartType
 	if chartType == ChartTypeKPI {
 		// 多行结果误推 KPI 时回退为柱状图，防止只展示第一行丢弃其余数据。
@@ -308,7 +346,7 @@ func buildMultiRowChartSpec(req PlanRequest, plot normalizedPlot) *ChartSpec {
 	seenY := make(map[string]struct{}, len(plot.YFields))
 	for _, yf := range plot.YFields {
 		mapped, exists := resolveColumnName(yf, req.Columns)
-		if !exists {
+		if !exists || mapped == xField {
 			return nil
 		}
 		if _, dup := seenY[mapped]; dup {
@@ -333,10 +371,11 @@ func buildMultiRowChartSpec(req PlanRequest, plot normalizedPlot) *ChartSpec {
 		seriesField = mapped
 	}
 
-	if chartType == ChartTypePie {
-		if len(yFields) != 1 || seriesField != "" {
-			return nil
-		}
+	if (seriesField != "" || chartType == ChartTypeScatter) && len(yFields) != 1 {
+		return nil
+	}
+	if chartType == ChartTypePie && (len(yFields) != 1 || seriesField != "") {
+		return nil
 	}
 
 	// 验证所有 Y 列可解析为数值且至少有一个有效数值。

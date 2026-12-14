@@ -498,6 +498,14 @@ func formatToolGuidanceWithDesktop(
 			"Never invent unretrieved table or column names; specify database_id explicitly when multiple " +
 			"databases are bound.\n")
 	}
+	if has("ontology_submit") {
+		b.WriteString("The chat UI displays ontology_submit results as interactive ECharts charts, KPIs or tables. " +
+			"For a chart request, including a follow-up, submit the verified SQL with chart.type and a short " +
+			"chart.title. Set chart.x_field and chart.y_fields to the SQL result column names. Use line for trends, bar for " +
+			"comparisons, pie for shares and scatter for correlations. Summarize the findings in prose " +
+			"in both response and the final answer. Never draw ASCII or Unicode charts or print chart code. " +
+			"If a requested chart could not be generated, refer to the table and explain the limitation.\n")
+	}
 
 	return b.String()
 }

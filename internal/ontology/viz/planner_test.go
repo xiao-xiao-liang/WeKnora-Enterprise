@@ -383,3 +383,77 @@ func TestPlanChart_PGNormalizedJSONNumber(t *testing.T) {
 	require.Len(t, spec.Data, 2)
 	require.Equal(t, 800.0, spec.Data[0]["total_revenue"])
 }
+
+func TestPlanChart_ExplicitBarRequest(t *testing.T) {
+	req := PlanRequest{
+		Question: "用柱状图展示各地区销售额",
+		Columns:  []string{"region", "sales"},
+		Rows: []map[string]any{
+			{"region": "华东", "sales": 120.0},
+			{"region": "华南", "sales": 80.0},
+		},
+	}
+	spec, err := PlanChart(context.Background(), newTwoStepStubChat(`{"render_as":"table"}`, ""), req)
+	require.NoError(t, err)
+	require.NotNil(t, spec, "显式请求柱状图时应生成 ECharts 可用的 chart_spec")
+	require.Equal(t, ChartTypeBar, spec.Type)
+	require.Equal(t, "region", spec.XField)
+	require.Equal(t, []string{"sales"}, spec.YFields)
+	require.Equal(t, req.Rows, spec.Data)
+}
+
+func TestPlanChart_RequestedMappingUsesOnlyQueryColumns(t *testing.T) {
+	req := PlanRequest{
+		Question: "改成折线图",
+		Columns:  []string{"month", "sales", "order_count"},
+		Rows: []map[string]any{
+			{"month": "2026-01", "sales": "100.50", "order_count": 5},
+			{"month": "2026-02", "sales": "300", "order_count": 8},
+		},
+		Chart: &ChartMapping{ChartType: "line", XField: "month", YFields: []string{"sales"}, Title: "月销售额"},
+	}
+	llm := newTwoStepStubChat(`{"render_as":"table"}`, "")
+	spec, err := PlanChart(context.Background(), llm, req)
+	require.NoError(t, err)
+	require.NotNil(t, spec)
+	require.Zero(t, llm.calls, "explicit mappings need no additional model calls")
+	require.Equal(t, ChartTypeLine, spec.Type)
+	require.Equal(t, "月销售额", spec.Title)
+	require.Equal(t, map[string]any{"month": "2026-01", "sales": 100.5}, spec.Data[0])
+
+	for _, invalid := range []ChartMapping{
+		{ChartType: "line", XField: "month", YFields: []string{"missing"}},
+		{ChartType: "bar", XField: "sales", YFields: []string{"sales"}},
+		{ChartType: "scatter", XField: "month", YFields: []string{"sales"}},
+		{ChartType: "pie", XField: "month", YFields: []string{"sales", "order_count"}},
+		{ChartType: "radar", XField: "month", YFields: []string{"sales"}},
+	} {
+		req.Chart = &invalid
+		spec, err = PlanChart(context.Background(), nil, req)
+		require.NoError(t, err)
+		require.Nil(t, spec)
+	}
+}
+
+func TestPlanChart_SimpleRequestRespectsTableAndAmbiguousColumns(t *testing.T) {
+	req := PlanRequest{
+		Columns: []string{"sales", "region"},
+		Rows:    []map[string]any{{"sales": 120, "region": "华东"}, {"sales": 80, "region": "华南"}},
+	}
+	for _, question := range []string{"只要表格，不要用柱状图", "show the data without a pie chart", "列出销售额"} {
+		req.Question = question
+		spec, err := PlanChart(context.Background(), newTwoStepStubChat(`{"render_as":"table"}`, ""), req)
+		require.NoError(t, err)
+		require.Nil(t, spec)
+	}
+	req.Question = "Show sales by region as a pie chart"
+	spec, err := PlanChart(context.Background(), nil, req)
+	require.NoError(t, err)
+	require.NotNil(t, spec)
+	require.Equal(t, ChartTypePie, spec.Type)
+	require.Equal(t, "region", spec.XField)
+	req.Rows = []map[string]any{{"sales": 120, "region": 1}, {"sales": 80, "region": 2}}
+	spec, err = PlanChart(context.Background(), nil, req)
+	require.NoError(t, err)
+	require.Nil(t, spec)
+}
