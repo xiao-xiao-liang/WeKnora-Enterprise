@@ -130,7 +130,7 @@ func (r *ontologyCatalogRepository) UpsertTable(ctx context.Context, table *type
 			DoUpdates: clause.Assignments(map[string]any{
 				"table_type":        gorm.Expr("EXCLUDED.table_type"),
 				"pk":                gorm.Expr("EXCLUDED.pk"),
-				"is_junction_table": gorm.Expr("EXCLUDED.is_junction_table"),
+				"is_junction_table": gorm.Expr("CASE WHEN ont_tables.description_certified THEN ont_tables.is_junction_table ELSE EXCLUDED.is_junction_table END"),
 				"row_count_est":     gorm.Expr("EXCLUDED.row_count_est"),
 				"description":       gorm.Expr("CASE WHEN ont_tables.description_certified THEN ont_tables.description ELSE EXCLUDED.description END"),
 				"updated_at":        gorm.Expr("EXCLUDED.updated_at"),
@@ -550,4 +550,162 @@ func (r *ontologyCatalogRepository) ListCompilationRuns(ctx context.Context, ten
 		return nil, fmt.Errorf("list ontology compilation runs: %w", err)
 	}
 	return runs, nil
+}
+
+func (r *ontologyCatalogRepository) GetSchemaByID(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, schemaID string,
+) (*types.OntologySchema, error) {
+	if !r.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	id := strings.TrimSpace(schemaID)
+	if tenantID == 0 || dbID == "" || id == "" {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	var item types.OntologySchema
+	err := r.db.WithContext(ctx).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		First(&item).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get ontology schema by id: %w", err)
+	}
+	return &item, nil
+}
+
+func (r *ontologyCatalogRepository) GetColumnByID(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, columnID string,
+) (*types.OntologyColumn, error) {
+	if !r.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	id := strings.TrimSpace(columnID)
+	if tenantID == 0 || dbID == "" || id == "" {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	var item types.OntologyColumn
+	err := r.db.WithContext(ctx).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		First(&item).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get ontology column by id: %w", err)
+	}
+	return &item, nil
+}
+
+func (r *ontologyCatalogRepository) UpdateTableGovernance(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, tableID string,
+	description *string,
+	descriptionCertified *bool,
+	isJunctionTable *bool,
+) (*types.OntologyTable, error) {
+	if !r.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	id := strings.TrimSpace(tableID)
+	if tenantID == 0 || dbID == "" || id == "" {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	updates := map[string]any{
+		"updated_at": time.Now().UTC(),
+	}
+	if description != nil {
+		updates["description"] = *description
+	}
+	if descriptionCertified != nil {
+		updates["description_certified"] = *descriptionCertified
+	}
+	if isJunctionTable != nil {
+		updates["is_junction_table"] = *isJunctionTable
+	}
+
+	res := r.db.WithContext(ctx).
+		Model(&types.OntologyTable{}).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		Updates(updates)
+	if res.Error != nil {
+		return nil, fmt.Errorf("update ontology table governance: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+
+	var updated types.OntologyTable
+	err := r.db.WithContext(ctx).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		First(&updated).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reload ontology table after governance update: %w", err)
+	}
+	return &updated, nil
+}
+
+func (r *ontologyCatalogRepository) UpdateColumnGovernance(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, columnID string,
+	description *string,
+	descriptionCertified *bool,
+	isNotUseful *bool,
+) (*types.OntologyColumn, error) {
+	if !r.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	id := strings.TrimSpace(columnID)
+	if tenantID == 0 || dbID == "" || id == "" {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	updates := map[string]any{
+		"updated_at": time.Now().UTC(),
+	}
+	if description != nil {
+		updates["description"] = *description
+	}
+	if descriptionCertified != nil {
+		updates["description_certified"] = *descriptionCertified
+	}
+	if isNotUseful != nil {
+		updates["is_not_useful"] = *isNotUseful
+	}
+
+	res := r.db.WithContext(ctx).
+		Model(&types.OntologyColumn{}).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		Updates(updates)
+	if res.Error != nil {
+		return nil, fmt.Errorf("update ontology column governance: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+
+	var updated types.OntologyColumn
+	err := r.db.WithContext(ctx).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		First(&updated).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reload ontology column after governance update: %w", err)
+	}
+	return &updated, nil
 }

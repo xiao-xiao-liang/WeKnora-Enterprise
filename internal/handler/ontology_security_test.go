@@ -198,6 +198,17 @@ func (r *handlerTestOntologyCatalogRepo) UpsertSchema(_ context.Context, s *type
 func (r *handlerTestOntologyCatalogRepo) DeleteSchemasNotIn(context.Context, uint64, string, []string) error {
 	return nil
 }
+func (r *handlerTestOntologyCatalogRepo) GetSchemaByID(_ context.Context, tenantID uint64, databaseID, schemaID string) (*types.OntologySchema, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, s := range r.schemas {
+		if s.TenantID == tenantID && s.DatabaseID == databaseID && s.ID == schemaID {
+			cp := *s
+			return &cp, nil
+		}
+	}
+	return nil, types.ErrOntologyObjectNotFound
+}
 func (r *handlerTestOntologyCatalogRepo) ListTables(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologyTable, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -230,6 +241,9 @@ func (r *handlerTestOntologyCatalogRepo) UpsertTable(_ context.Context, tbl *typ
 }
 func (r *handlerTestOntologyCatalogRepo) DeleteTablesNotIn(context.Context, uint64, string, []string) error {
 	return nil
+}
+func (r *handlerTestOntologyCatalogRepo) UpdateTableGovernance(context.Context, uint64, string, string, *string, *bool, *bool) (*types.OntologyTable, error) {
+	return nil, types.ErrOntologyObjectNotFound
 }
 func (r *handlerTestOntologyCatalogRepo) ListColumnsByTable(_ context.Context, tenantID uint64, tableID string) ([]*types.OntologyColumn, error) {
 	r.mu.Lock()
@@ -267,6 +281,20 @@ func (r *handlerTestOntologyCatalogRepo) UpdateColumnProfile(context.Context, *t
 }
 func (r *handlerTestOntologyCatalogRepo) DeleteColumnsNotIn(context.Context, uint64, string, []string) error {
 	return nil
+}
+func (r *handlerTestOntologyCatalogRepo) GetColumnByID(_ context.Context, tenantID uint64, databaseID, columnID string) (*types.OntologyColumn, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range r.columns {
+		if c.TenantID == tenantID && c.DatabaseID == databaseID && c.ID == columnID {
+			cp := *c
+			return &cp, nil
+		}
+	}
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *handlerTestOntologyCatalogRepo) UpdateColumnGovernance(context.Context, uint64, string, string, *string, *bool, *bool) (*types.OntologyColumn, error) {
+	return nil, types.ErrOntologyObjectNotFound
 }
 func (r *handlerTestOntologyCatalogRepo) ListForeignKeys(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologyForeignKey, error) {
 	r.mu.Lock()
@@ -469,6 +497,42 @@ func (r *handlerTestOntologySemanticRepo) ReplaceSemanticFKs(context.Context, ui
 }
 func (r *handlerTestOntologySemanticRepo) ListSQLAttributes(context.Context, uint64, string) ([]*types.OntologySQLAttribute, error) {
 	return nil, nil
+}
+func (r *handlerTestOntologySemanticRepo) GetTermByID(context.Context, uint64, string, string) (*types.OntologyTerm, error) {
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *handlerTestOntologySemanticRepo) UpdateTermGovernance(context.Context, uint64, string, string, *string, *string, *[]string, *bool) (*types.OntologyTerm, error) {
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *handlerTestOntologySemanticRepo) GetColumnAttributeByID(context.Context, uint64, string, string) (*types.OntologyColumnAttribute, error) {
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *handlerTestOntologySemanticRepo) UpdateColumnAttributeGovernance(context.Context, uint64, string, string, *string, *string, *bool) (*types.OntologyColumnAttribute, error) {
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *handlerTestOntologySemanticRepo) GetTermFamilyByID(context.Context, uint64, string, string) (*types.OntologyTermFamily, error) {
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *handlerTestOntologySemanticRepo) CreateTermFamily(context.Context, *types.OntologyTermFamily) error {
+	return nil
+}
+func (r *handlerTestOntologySemanticRepo) UpdateTermFamily(context.Context, uint64, string, string, *string, *string, *[]string, *bool) (*types.OntologyTermFamily, error) {
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *handlerTestOntologySemanticRepo) DeleteTermFamily(context.Context, uint64, string, string) error {
+	return types.ErrOntologyObjectNotFound
+}
+func (r *handlerTestOntologySemanticRepo) GetSemanticFKByID(context.Context, uint64, string, string) (*types.OntologySemanticFK, error) {
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *handlerTestOntologySemanticRepo) CreateSemanticFK(context.Context, *types.OntologySemanticFK) error {
+	return nil
+}
+func (r *handlerTestOntologySemanticRepo) UpdateSemanticFK(context.Context, uint64, string, string, *bool, *bool, *bool) (*types.OntologySemanticFK, error) {
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *handlerTestOntologySemanticRepo) DeleteSemanticFK(context.Context, uint64, string, string) (bool, *types.OntologySemanticFK, error) {
+	return false, nil, types.ErrOntologyObjectNotFound
 }
 
 type handlerTestTaskEnqueuer struct {

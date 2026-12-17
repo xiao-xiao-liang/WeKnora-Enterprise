@@ -122,6 +122,20 @@ func (r *stubIngestCatalogRepo) DeleteSchemasNotIn(_ context.Context, tenantID u
 	return nil
 }
 
+func (r *stubIngestCatalogRepo) GetSchemaByID(_ context.Context, tenantID uint64, databaseID, schemaID string) (*types.OntologySchema, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.schemas[schemaID]
+	if !ok || s.TenantID != tenantID || s.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	cp := *s
+	return &cp, nil
+}
+
 func (r *stubIngestCatalogRepo) ListTables(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologyTable, error) {
 	if !r.available {
 		return nil, types.ErrOntologyUnavailable
@@ -159,9 +173,9 @@ func (r *stubIngestCatalogRepo) UpsertTable(_ context.Context, table *types.Onto
 		if existing.SchemaID == table.SchemaID && existing.Name == table.Name {
 			existing.TableType = table.TableType
 			existing.PK = append(types.OntologyStringList{}, table.PK...)
-			existing.IsJunctionTable = table.IsJunctionTable
 			existing.RowCountEst = table.RowCountEst
 			if !existing.DescriptionCertified {
+				existing.IsJunctionTable = table.IsJunctionTable
 				existing.Description = table.Description
 			}
 			existing.UpdatedAt = table.UpdatedAt
@@ -188,6 +202,10 @@ func (r *stubIngestCatalogRepo) DeleteTablesNotIn(_ context.Context, tenantID ui
 		}
 	}
 	return nil
+}
+
+func (r *stubIngestCatalogRepo) UpdateTableGovernance(context.Context, uint64, string, string, *string, *bool, *bool) (*types.OntologyTable, error) {
+	return nil, types.ErrOntologyObjectNotFound
 }
 
 func (r *stubIngestCatalogRepo) ListColumnsByTable(_ context.Context, tenantID uint64, tableID string) ([]*types.OntologyColumn, error) {
@@ -276,6 +294,24 @@ func (r *stubIngestCatalogRepo) DeleteColumnsNotIn(_ context.Context, tenantID u
 		}
 	}
 	return nil
+}
+
+func (r *stubIngestCatalogRepo) GetColumnByID(_ context.Context, tenantID uint64, databaseID, columnID string) (*types.OntologyColumn, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.columns[columnID]
+	if !ok || c.TenantID != tenantID || c.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	cp := *c
+	return &cp, nil
+}
+
+func (r *stubIngestCatalogRepo) UpdateColumnGovernance(context.Context, uint64, string, string, *string, *bool, *bool) (*types.OntologyColumn, error) {
+	return nil, types.ErrOntologyObjectNotFound
 }
 
 func (r *stubIngestCatalogRepo) ListForeignKeys(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologyForeignKey, error) {

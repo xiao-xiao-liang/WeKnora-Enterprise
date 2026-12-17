@@ -2,7 +2,6 @@ package compiler
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -19,7 +18,6 @@ import (
 const (
 	// DefaultEmbedBatchSize 是 Stage 1 物理目录向量化的默认批大小。
 	DefaultEmbedBatchSize = 64
-	maxSampleValuesInText = 5
 )
 
 // ErrEmbeddingModelRequired 表示已启用向量存储但数据源未配置有效的 embedding_model_id。
@@ -406,13 +404,13 @@ func embedPhysicalCatalog(
 		items = append(items, physicalEmbedItem{
 			objectType: types.OntologyObjectTypeTable,
 			objectID:   tbl.ID,
-			content:    BuildTableEmbeddingText(db.Name, schemaName, tbl, cols),
+			content:    FormatTableEmbeddingText(db.Name, schemaName, tbl, cols),
 		})
 		for _, col := range cols {
 			items = append(items, physicalEmbedItem{
 				objectType: types.OntologyObjectTypeColumn,
 				objectID:   col.ID,
-				content:    BuildColumnEmbeddingText(db.Name, schemaName, tbl.Name, col),
+				content:    FormatColumnEmbeddingText(db.Name, schemaName, tbl.Name, col),
 			})
 		}
 	}
@@ -485,84 +483,19 @@ func embedPhysicalCatalog(
 	return written, nil
 }
 
-// BuildTableEmbeddingText 构造物理表用于向量化的紧凑文本描述（表名 + 列名与类型 + 描述）。
+// BuildTableEmbeddingText 委托给 FormatTableEmbeddingText，保持兼容调用。
 func BuildTableEmbeddingText(
 	databaseName, schemaName string,
 	table *types.OntologyTable,
 	columns []*types.OntologyColumn,
 ) string {
-	if table == nil {
-		return ""
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "database_name: %s, schema_name: %s, table_name: %s",
-		strings.TrimSpace(databaseName),
-		strings.TrimSpace(schemaName),
-		strings.TrimSpace(table.Name),
-	)
-	if desc := strings.TrimSpace(table.Description); desc != "" {
-		fmt.Fprintf(&b, ", table_description: %s", desc)
-	}
-	b.WriteString(", columns: ")
-	for i, col := range columns {
-		if col == nil {
-			continue
-		}
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		fmt.Fprintf(&b, "{name: %s, data_type: %s", strings.TrimSpace(col.Name), strings.TrimSpace(col.DataType))
-		if desc := strings.TrimSpace(col.Description); desc != "" {
-			fmt.Fprintf(&b, ", description: %s", desc)
-		}
-		b.WriteByte('}')
-	}
-	return b.String()
+	return FormatTableEmbeddingText(databaseName, schemaName, table, columns)
 }
 
-// BuildColumnEmbeddingText 构造物理列用于向量化的紧凑文本描述（列名 + 表名 + 类型 + 描述 + 样本值）。
+// BuildColumnEmbeddingText 委托给 FormatColumnEmbeddingText，保持兼容调用。
 func BuildColumnEmbeddingText(
 	databaseName, schemaName, tableName string,
 	column *types.OntologyColumn,
 ) string {
-	if column == nil {
-		return ""
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "database_name: %s, schema_name: %s, table_name: %s, column_name: %s, data_type: %s",
-		strings.TrimSpace(databaseName),
-		strings.TrimSpace(schemaName),
-		strings.TrimSpace(tableName),
-		strings.TrimSpace(column.Name),
-		strings.TrimSpace(column.DataType),
-	)
-	if desc := strings.TrimSpace(column.Description); desc != "" {
-		fmt.Fprintf(&b, ", column_description: %s", desc)
-	}
-	samples := parseSampleValueStrings(column.SampleValues, maxSampleValuesInText)
-	if len(samples) > 0 {
-		fmt.Fprintf(&b, ", sample_values: %s", strings.Join(samples, ", "))
-	}
-	return b.String()
-}
-
-func parseSampleValueStrings(raw types.JSON, limit int) []string {
-	if len(raw) == 0 || limit <= 0 {
-		return nil
-	}
-	var vals []any
-	if err := json.Unmarshal(raw, &vals); err != nil || len(vals) == 0 {
-		return nil
-	}
-	out := make([]string, 0, min(len(vals), limit))
-	for _, v := range vals {
-		if len(out) >= limit {
-			break
-		}
-		if v == nil {
-			continue
-		}
-		out = append(out, fmt.Sprint(v))
-	}
-	return out
+	return FormatColumnEmbeddingText(databaseName, schemaName, tableName, column)
 }

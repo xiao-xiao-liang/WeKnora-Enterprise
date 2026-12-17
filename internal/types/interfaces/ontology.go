@@ -102,16 +102,20 @@ type OntologyCatalogRepository interface {
 	IsAvailable() bool
 
 	ListSchemas(ctx context.Context, tenantID uint64, databaseID string) ([]*types.OntologySchema, error)
+	GetSchemaByID(ctx context.Context, tenantID uint64, databaseID, schemaID string) (*types.OntologySchema, error)
 	UpsertSchema(ctx context.Context, schema *types.OntologySchema) error
 	DeleteSchemasNotIn(ctx context.Context, tenantID uint64, databaseID string, keepIDs []string) error
 
 	ListTables(ctx context.Context, tenantID uint64, databaseID string) ([]*types.OntologyTable, error)
 	GetTableByID(ctx context.Context, tenantID uint64, tableID string) (*types.OntologyTable, error)
+	UpdateTableGovernance(ctx context.Context, tenantID uint64, databaseID, tableID string, description *string, descriptionCertified *bool, isJunctionTable *bool) (*types.OntologyTable, error)
 	UpsertTable(ctx context.Context, table *types.OntologyTable) error
 	DeleteTablesNotIn(ctx context.Context, tenantID uint64, databaseID string, keepIDs []string) error
 
 	ListColumnsByTable(ctx context.Context, tenantID uint64, tableID string) ([]*types.OntologyColumn, error)
 	ListColumnsByDatabase(ctx context.Context, tenantID uint64, databaseID string) ([]*types.OntologyColumn, error)
+	GetColumnByID(ctx context.Context, tenantID uint64, databaseID, columnID string) (*types.OntologyColumn, error)
+	UpdateColumnGovernance(ctx context.Context, tenantID uint64, databaseID, columnID string, description *string, descriptionCertified *bool, isNotUseful *bool) (*types.OntologyColumn, error)
 	UpsertColumn(ctx context.Context, col *types.OntologyColumn) error
 	UpdateColumnProfile(ctx context.Context, col *types.OntologyColumn) error
 	DeleteColumnsNotIn(ctx context.Context, tenantID uint64, tableID string, keepIDs []string) error
@@ -182,22 +186,35 @@ type OntologySemanticRepository interface {
 
 	// Stage 3 Cross-Table 语义产物操作与浏览查询
 	ListTerms(ctx context.Context, tenantID uint64, databaseID string) ([]*types.OntologyTerm, error)
+	GetTermByID(ctx context.Context, tenantID uint64, databaseID, termID string) (*types.OntologyTerm, error)
+	UpdateTermGovernance(ctx context.Context, tenantID uint64, databaseID, termID string, displayName *string, description *string, synonyms *[]string, certified *bool) (*types.OntologyTerm, error)
 	ListTableTerms(ctx context.Context, tenantID uint64, databaseID string) ([]*types.OntologyTableTerm, error)
 	ListColumnAttributes(ctx context.Context, tenantID uint64, databaseID string) ([]*types.OntologyColumnAttribute, error)
+	GetColumnAttributeByID(ctx context.Context, tenantID uint64, databaseID, attrID string) (*types.OntologyColumnAttribute, error)
+	UpdateColumnAttributeGovernance(ctx context.Context, tenantID uint64, databaseID, attrID string, name *string, description *string, certified *bool) (*types.OntologyColumnAttribute, error)
 	UpdateColumnAttributeDescription(ctx context.Context, tenantID uint64, attrID, description string) error
 	ListTermFamilies(ctx context.Context, tenantID uint64, databaseID string) ([]*types.OntologyTermFamily, error)
+	GetTermFamilyByID(ctx context.Context, tenantID uint64, databaseID, familyID string) (*types.OntologyTermFamily, error)
+	CreateTermFamily(ctx context.Context, family *types.OntologyTermFamily) error
+	UpdateTermFamily(ctx context.Context, tenantID uint64, databaseID, familyID string, name *string, pattern *string, termIDs *[]string, certified *bool) (*types.OntologyTermFamily, error)
+	DeleteTermFamily(ctx context.Context, tenantID uint64, databaseID, familyID string) error
 	ReplaceTermFamilies(ctx context.Context, tenantID uint64, databaseID string, families []*types.OntologyTermFamily) error
 	ListSemanticFKs(ctx context.Context, tenantID uint64, databaseID string) ([]*types.OntologySemanticFK, error)
+	GetSemanticFKByID(ctx context.Context, tenantID uint64, databaseID, fkID string) (*types.OntologySemanticFK, error)
+	CreateSemanticFK(ctx context.Context, fk *types.OntologySemanticFK) error
+	UpdateSemanticFK(ctx context.Context, tenantID uint64, databaseID, fkID string, isDefaultJoin *bool, certified *bool, isRejected *bool) (*types.OntologySemanticFK, error)
+	DeleteSemanticFK(ctx context.Context, tenantID uint64, databaseID, fkID string) (hardDeleted bool, updated *types.OntologySemanticFK, err error)
 	ReplaceSemanticFKs(ctx context.Context, tenantID uint64, databaseID string, fks []*types.OntologySemanticFK) error
 	ListSQLAttributes(ctx context.Context, tenantID uint64, databaseID string) ([]*types.OntologySQLAttribute, error)
 }
 
 // OntologyCatalogQuery 描述物理目录树浏览与过滤分页参数。
 type OntologyCatalogQuery struct {
-	Schema   string `form:"schema" json:"schema"`
-	Search   string `form:"search" json:"search"`
-	Page     int    `form:"page" json:"page"`
-	PageSize int    `form:"page_size" json:"page_size"`
+	Schema    string `form:"schema" json:"schema"`
+	Search    string `form:"search" json:"search"`
+	Certified string `form:"certified" json:"certified"`
+	Page      int    `form:"page" json:"page"`
+	PageSize  int    `form:"page_size" json:"page_size"`
 }
 
 // OntologyCatalogTableDTO 描述物理目录树中的单张表及其列和画像统计。
@@ -236,9 +253,10 @@ type OntologyCatalogDTO struct {
 
 // OntologyTermsQuery 描述语义本体浏览的搜索与分页参数。
 type OntologyTermsQuery struct {
-	Search   string `form:"search" json:"search"`
-	Page     int    `form:"page" json:"page"`
-	PageSize int    `form:"page_size" json:"page_size"`
+	Search    string `form:"search" json:"search"`
+	Certified string `form:"certified" json:"certified"`
+	Page      int    `form:"page" json:"page"`
+	PageSize  int    `form:"page_size" json:"page_size"`
 }
 
 // OntologyTermTableRefDTO 描述绑定到术语的物理表简要引用。
@@ -291,6 +309,8 @@ type OntologySemanticFKDTO struct {
 	SourceType     string `json:"source_type"`
 	IsDataBacked   bool   `json:"is_data_backed"`
 	IsDefaultJoin  bool   `json:"is_default_join"`
+	Certified      bool   `json:"certified"`
+	IsRejected     bool   `json:"is_rejected"`
 }
 
 // OntologyTermsDTO 描述数据源编译产出的业务术语、同构表族与语义外键视图。
@@ -314,4 +334,181 @@ type OntologyCompileService interface {
 	Handle(ctx context.Context, t *asynq.Task) error
 	SetPipeline(pipeline OntologyCompilePipeline)
 	SetSemanticRepository(repo OntologySemanticRepository)
+}
+
+// OntologySyncResult 描述治理写操作后单对象即时重向量化的同步状态与软降级告警。
+type OntologySyncResult struct {
+	EmbeddingSynced  bool   `json:"embedding_synced"`
+	EmbeddingWarning string `json:"embedding_warning,omitempty"`
+}
+
+// OntologyTableGovernanceInput 描述人工编辑或认证物理表语义的参数。
+type OntologyTableGovernanceInput struct {
+	Description          *string `json:"description"`
+	DescriptionCertified *bool   `json:"description_certified"`
+	IsJunctionTable      *bool   `json:"is_junction_table"`
+}
+
+// OntologyTableGovernanceResult 返回更新后的物理表及即时重向量化结果。
+type OntologyTableGovernanceResult struct {
+	Table            *types.OntologyTable `json:"table"`
+	EmbeddingSynced  bool                 `json:"embedding_synced"`
+	EmbeddingWarning string               `json:"embedding_warning,omitempty"`
+}
+
+// OntologyColumnGovernanceInput 描述人工编辑或认证物理列语义的参数。
+type OntologyColumnGovernanceInput struct {
+	Description          *string `json:"description"`
+	DescriptionCertified *bool   `json:"description_certified"`
+	IsNotUseful          *bool   `json:"is_not_useful"`
+}
+
+// OntologyColumnGovernanceResult 返回更新后的物理列及即时重向量化结果。
+type OntologyColumnGovernanceResult struct {
+	Column           *types.OntologyColumn `json:"column"`
+	EmbeddingSynced  bool                  `json:"embedding_synced"`
+	EmbeddingWarning string                `json:"embedding_warning,omitempty"`
+}
+
+// OntologyTermGovernanceInput 描述人工编辑或认证业务术语与同义词的参数。
+type OntologyTermGovernanceInput struct {
+	DisplayName *string   `json:"display_name"`
+	Description *string   `json:"description"`
+	Synonyms    *[]string `json:"synonyms"`
+	Certified   *bool     `json:"certified"`
+}
+
+// OntologyTermGovernanceResult 返回更新后的业务术语及即时重向量化结果。
+type OntologyTermGovernanceResult struct {
+	Term             *types.OntologyTerm `json:"term"`
+	EmbeddingSynced  bool                `json:"embedding_synced"`
+	EmbeddingWarning string              `json:"embedding_warning,omitempty"`
+}
+
+// OntologyColumnAttributeGovernanceInput 描述人工编辑或认证列属性语义的参数。
+type OntologyColumnAttributeGovernanceInput struct {
+	Name        *string `json:"name"`
+	Description *string `json:"description"`
+	Certified   *bool   `json:"certified"`
+}
+
+// OntologyColumnAttributeGovernanceResult 返回更新后的列属性及即时重向量化结果。
+type OntologyColumnAttributeGovernanceResult struct {
+	Attribute        *types.OntologyColumnAttribute `json:"attribute"`
+	EmbeddingSynced  bool                           `json:"embedding_synced"`
+	EmbeddingWarning string                         `json:"embedding_warning,omitempty"`
+}
+
+// OntologySemanticFKCreateInput 描述人工创建跨表语义外键的入参。
+type OntologySemanticFKCreateInput struct {
+	SourceColumnID string `json:"source_column_id"`
+	TargetColumnID string `json:"target_column_id"`
+	IsDefaultJoin  bool   `json:"is_default_join"`
+	Certified      *bool  `json:"certified"`
+	VerifyJoin     bool   `json:"verify_join"`
+}
+
+// OntologySemanticFKUpdateInput 描述更新语义外键（默认 Join / 认证 / 拒绝或恢复）的入参。
+type OntologySemanticFKUpdateInput struct {
+	IsDefaultJoin *bool `json:"is_default_join"`
+	Certified     *bool `json:"certified"`
+	IsRejected    *bool `json:"is_rejected"`
+}
+
+// OntologySemanticFKDeleteResult 描述删除语义外键的结果（人工边物理删除，声明/推断边软拒绝）。
+type OntologySemanticFKDeleteResult struct {
+	Deleted      bool                   `json:"deleted"`
+	SoftRejected bool                   `json:"soft_rejected"`
+	SemanticFK   *OntologySemanticFKDTO `json:"semantic_fk,omitempty"`
+}
+
+// OntologyTermFamilyCreateInput 描述人工创建同构表族的入参。
+type OntologyTermFamilyCreateInput struct {
+	Name      string   `json:"name"`
+	Pattern   string   `json:"pattern"`
+	TermIDs   []string `json:"term_ids"`
+	Certified *bool    `json:"certified"`
+}
+
+// OntologyTermFamilyUpdateInput 描述更新同构表族的入参。
+type OntologyTermFamilyUpdateInput struct {
+	Name      *string   `json:"name"`
+	Pattern   *string   `json:"pattern"`
+	TermIDs   *[]string `json:"term_ids"`
+	Certified *bool     `json:"certified"`
+}
+
+// OntologyGraphTermRef 描述关系图谱表节点挂载的业务术语摘要。
+type OntologyGraphTermRef struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name"`
+	Certified   bool   `json:"certified"`
+}
+
+// OntologyGraphNodeDTO 描述实体关系图谱中的物理表节点。
+type OntologyGraphNodeDTO struct {
+	ID                   string                 `json:"id"`
+	Schema               string                 `json:"schema"`
+	Name                 string                 `json:"name"`
+	TableType            string                 `json:"table_type"`
+	IsJunctionTable      bool                   `json:"is_junction_table"`
+	RowCountEst          int64                  `json:"row_count_est"`
+	Description          string                 `json:"description"`
+	DescriptionCertified bool                   `json:"description_certified"`
+	ColumnCount          int                    `json:"column_count"`
+	LinkedTerms          []OntologyGraphTermRef `json:"linked_terms"`
+	FamilyIDs            []string               `json:"family_ids"`
+}
+
+// OntologyGraphEdgeDTO 描述实体关系图谱中的跨表语义外键边。
+type OntologyGraphEdgeDTO struct {
+	ID             string `json:"id"`
+	SourceTableID  string `json:"source_table_id"`
+	SourceColumnID string `json:"source_column_id"`
+	SourceColumn   string `json:"source_column"`
+	TargetTableID  string `json:"target_table_id"`
+	TargetColumnID string `json:"target_column_id"`
+	TargetColumn   string `json:"target_column"`
+	SourceType     string `json:"source_type"`
+	IsDataBacked   bool   `json:"is_data_backed"`
+	IsDefaultJoin  bool   `json:"is_default_join"`
+	Certified      bool   `json:"certified"`
+	IsRejected     bool   `json:"is_rejected"`
+}
+
+// OntologyGraphStatsDTO 描述关系图谱与治理覆盖度的聚合统计指标。
+type OntologyGraphStatsDTO struct {
+	TotalTables        int `json:"total_tables"`
+	CertifiedTables    int `json:"certified_tables"`
+	TotalTerms         int `json:"total_terms"`
+	CertifiedTerms     int `json:"certified_terms"`
+	ManualFKs          int `json:"manual_fks"`
+	RejectedFKs        int `json:"rejected_fks"`
+	SQLAttributesCount int `json:"sql_attributes_count"`
+}
+
+// OntologyGraphDTO 描述数据源的实体关系图谱完整视图。
+type OntologyGraphDTO struct {
+	DatabaseID string                      `json:"database_id"`
+	Nodes      []OntologyGraphNodeDTO      `json:"nodes"`
+	Edges      []OntologyGraphEdgeDTO      `json:"edges"`
+	Families   []*types.OntologyTermFamily `json:"families"`
+	Stats      OntologyGraphStatsDTO       `json:"stats"`
+}
+
+// OntologyGovernanceService 定义人机协同语义治理、单对象重向量化与关系图谱服务接口。
+type OntologyGovernanceService interface {
+	IsAvailable() bool
+	UpdateTable(ctx context.Context, tenantID uint64, databaseID, tableID string, input *OntologyTableGovernanceInput) (*OntologyTableGovernanceResult, error)
+	UpdateColumn(ctx context.Context, tenantID uint64, databaseID, columnID string, input *OntologyColumnGovernanceInput) (*OntologyColumnGovernanceResult, error)
+	UpdateTerm(ctx context.Context, tenantID uint64, databaseID, termID string, input *OntologyTermGovernanceInput) (*OntologyTermGovernanceResult, error)
+	UpdateColumnAttribute(ctx context.Context, tenantID uint64, databaseID, attrID string, input *OntologyColumnAttributeGovernanceInput) (*OntologyColumnAttributeGovernanceResult, error)
+	CreateManualSemanticFK(ctx context.Context, tenantID uint64, databaseID string, input *OntologySemanticFKCreateInput) (*OntologySemanticFKDTO, error)
+	UpdateSemanticFK(ctx context.Context, tenantID uint64, databaseID, fkID string, input *OntologySemanticFKUpdateInput) (*OntologySemanticFKDTO, error)
+	DeleteSemanticFK(ctx context.Context, tenantID uint64, databaseID, fkID string) (*OntologySemanticFKDeleteResult, error)
+	CreateTermFamily(ctx context.Context, tenantID uint64, databaseID string, input *OntologyTermFamilyCreateInput) (*types.OntologyTermFamily, error)
+	UpdateTermFamily(ctx context.Context, tenantID uint64, databaseID, familyID string, input *OntologyTermFamilyUpdateInput) (*types.OntologyTermFamily, error)
+	DeleteTermFamily(ctx context.Context, tenantID uint64, databaseID, familyID string) error
+	GetGraph(ctx context.Context, tenantID uint64, databaseID string) (*OntologyGraphDTO, error)
 }

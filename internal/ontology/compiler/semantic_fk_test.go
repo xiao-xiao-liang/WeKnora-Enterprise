@@ -555,6 +555,43 @@ func (r *stubFullSemanticRepo) ListSQLAttributes(_ context.Context, tenantID uin
 	return out, nil
 }
 
+func (r *stubFullSemanticRepo) GetTermByID(context.Context, uint64, string, string) (*types.OntologyTerm, error) {
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *stubFullSemanticRepo) UpdateTermGovernance(context.Context, uint64, string, string, *string, *string, *[]string, *bool) (*types.OntologyTerm, error) {
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *stubFullSemanticRepo) GetColumnAttributeByID(context.Context, uint64, string, string) (*types.OntologyColumnAttribute, error) {
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *stubFullSemanticRepo) UpdateColumnAttributeGovernance(context.Context, uint64, string, string, *string, *string, *bool) (*types.OntologyColumnAttribute, error) {
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *stubFullSemanticRepo) GetTermFamilyByID(context.Context, uint64, string, string) (*types.OntologyTermFamily, error) {
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *stubFullSemanticRepo) CreateTermFamily(context.Context, *types.OntologyTermFamily) error {
+	return nil
+}
+func (r *stubFullSemanticRepo) UpdateTermFamily(context.Context, uint64, string, string, *string, *string, *[]string, *bool) (*types.OntologyTermFamily, error) {
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *stubFullSemanticRepo) DeleteTermFamily(context.Context, uint64, string, string) error {
+	return types.ErrOntologyObjectNotFound
+}
+func (r *stubFullSemanticRepo) GetSemanticFKByID(context.Context, uint64, string, string) (*types.OntologySemanticFK, error) {
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *stubFullSemanticRepo) CreateSemanticFK(context.Context, *types.OntologySemanticFK) error {
+	return nil
+}
+func (r *stubFullSemanticRepo) UpdateSemanticFK(context.Context, uint64, string, string, *bool, *bool, *bool) (*types.OntologySemanticFK, error) {
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *stubFullSemanticRepo) DeleteSemanticFK(context.Context, uint64, string, string) (bool, *types.OntologySemanticFK, error) {
+	return false, nil, types.ErrOntologyObjectNotFound
+}
+
 var _ json.Marshaler = (*types.JSON)(nil)
 
 func TestResolveSemanticFKs_IncrementalPreservesSkippedTableInferredFKs(t *testing.T) {

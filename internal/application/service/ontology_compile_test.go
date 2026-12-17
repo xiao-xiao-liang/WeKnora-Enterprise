@@ -97,6 +97,19 @@ func (r *stubOntologyCatalogRepo) DeleteSchemasNotIn(_ context.Context, tenantID
 	}
 	return nil
 }
+func (r *stubOntologyCatalogRepo) GetSchemaByID(_ context.Context, tenantID uint64, databaseID, schemaID string) (*types.OntologySchema, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sc := r.schemas[schemaID]
+	if sc == nil || sc.TenantID != tenantID || sc.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	cp := *sc
+	return &cp, nil
+}
 func (r *stubOntologyCatalogRepo) ListTables(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologyTable, error) {
 	if !r.available {
 		return nil, types.ErrOntologyUnavailable
@@ -158,6 +171,36 @@ func (r *stubOntologyCatalogRepo) DeleteTablesNotIn(_ context.Context, tenantID 
 		}
 	}
 	return nil
+}
+func (r *stubOntologyCatalogRepo) UpdateTableGovernance(
+	_ context.Context,
+	tenantID uint64,
+	databaseID, tableID string,
+	description *string,
+	descriptionCertified *bool,
+	isJunctionTable *bool,
+) (*types.OntologyTable, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tbl := r.tables[tableID]
+	if tbl == nil || tbl.TenantID != tenantID || tbl.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if description != nil {
+		tbl.Description = *description
+	}
+	if descriptionCertified != nil {
+		tbl.DescriptionCertified = *descriptionCertified
+	}
+	if isJunctionTable != nil {
+		tbl.IsJunctionTable = *isJunctionTable
+	}
+	cp := *tbl
+	cp.PK = append(types.OntologyStringList{}, tbl.PK...)
+	return &cp, nil
 }
 func (r *stubOntologyCatalogRepo) ListColumnsByTable(_ context.Context, tenantID uint64, tableID string) ([]*types.OntologyColumn, error) {
 	r.mu.Lock()
@@ -235,6 +278,48 @@ func (r *stubOntologyCatalogRepo) DeleteColumnsNotIn(_ context.Context, tenantID
 		}
 	}
 	return nil
+}
+func (r *stubOntologyCatalogRepo) GetColumnByID(_ context.Context, tenantID uint64, databaseID, columnID string) (*types.OntologyColumn, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	col := r.columns[columnID]
+	if col == nil || col.TenantID != tenantID || col.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	cp := *col
+	return &cp, nil
+}
+func (r *stubOntologyCatalogRepo) UpdateColumnGovernance(
+	_ context.Context,
+	tenantID uint64,
+	databaseID, columnID string,
+	description *string,
+	descriptionCertified *bool,
+	isNotUseful *bool,
+) (*types.OntologyColumn, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	col := r.columns[columnID]
+	if col == nil || col.TenantID != tenantID || col.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if description != nil {
+		col.Description = *description
+	}
+	if descriptionCertified != nil {
+		col.DescriptionCertified = *descriptionCertified
+	}
+	if isNotUseful != nil {
+		col.IsNotUseful = *isNotUseful
+	}
+	cp := *col
+	return &cp, nil
 }
 func (r *stubOntologyCatalogRepo) ListForeignKeys(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologyForeignKey, error) {
 	r.mu.Lock()
@@ -787,6 +872,7 @@ type stubServiceSemanticRepo struct {
 	colAttrs    map[string]*types.OntologyColumnAttribute
 	families    []*types.OntologyTermFamily
 	semanticFKs []*types.OntologySemanticFK
+	sqlAttrs    []*types.OntologySQLAttribute
 }
 
 func newStubServiceSemanticRepo(available bool, catalog *stubOntologyCatalogRepo) *stubServiceSemanticRepo {
@@ -841,7 +927,9 @@ func (r *stubServiceSemanticRepo) SetTableJunctionFlag(_ context.Context, tenant
 	r.catalog.mu.Lock()
 	defer r.catalog.mu.Unlock()
 	if tbl := r.catalog.tables[tableID]; tbl != nil && tbl.TenantID == tenantID {
-		tbl.IsJunctionTable = isJunction
+		if !tbl.DescriptionCertified {
+			tbl.IsJunctionTable = isJunction
+		}
 	}
 	return nil
 }
@@ -852,8 +940,8 @@ func (r *stubServiceSemanticRepo) UpdateColumnSemantics(_ context.Context, tenan
 	if col := r.catalog.columns[columnID]; col != nil && col.TenantID == tenantID {
 		if !col.DescriptionCertified {
 			col.Description = description
+			col.IsNotUseful = isNotUseful
 		}
-		col.IsNotUseful = isNotUseful
 	}
 	return nil
 }
@@ -1051,7 +1139,290 @@ func (r *stubServiceSemanticRepo) ListSQLAttributes(_ context.Context, tenantID 
 	if !r.available {
 		return nil, types.ErrOntologyUnavailable
 	}
-	return []*types.OntologySQLAttribute{}, nil
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*types.OntologySQLAttribute
+	for _, sa := range r.sqlAttrs {
+		if sa != nil && sa.TenantID == tenantID && sa.DatabaseID == databaseID {
+			cp := *sa
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
+func (r *stubServiceSemanticRepo) GetTermByID(_ context.Context, tenantID uint64, databaseID, termID string) (*types.OntologyTerm, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t := r.terms[termID]
+	if t == nil || t.TenantID != tenantID || t.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	cp := *t
+	cp.Synonyms = append(types.OntologyStringList{}, t.Synonyms...)
+	return &cp, nil
+}
+
+func (r *stubServiceSemanticRepo) UpdateTermGovernance(
+	_ context.Context,
+	tenantID uint64,
+	databaseID, termID string,
+	displayName *string,
+	description *string,
+	synonyms *[]string,
+	certified *bool,
+) (*types.OntologyTerm, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t := r.terms[termID]
+	if t == nil || t.TenantID != tenantID || t.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if displayName != nil {
+		t.DisplayName = *displayName
+	}
+	if description != nil {
+		t.Description = *description
+	}
+	if synonyms != nil {
+		t.Synonyms = append(types.OntologyStringList{}, (*synonyms)...)
+	}
+	if certified != nil {
+		t.Certified = *certified
+	}
+	cp := *t
+	cp.Synonyms = append(types.OntologyStringList{}, t.Synonyms...)
+	return &cp, nil
+}
+
+func (r *stubServiceSemanticRepo) GetColumnAttributeByID(_ context.Context, tenantID uint64, databaseID, attrID string) (*types.OntologyColumnAttribute, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a := r.colAttrs[attrID]
+	if a == nil || a.TenantID != tenantID || a.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	cp := *a
+	return &cp, nil
+}
+
+func (r *stubServiceSemanticRepo) UpdateColumnAttributeGovernance(
+	_ context.Context,
+	tenantID uint64,
+	databaseID, attrID string,
+	name *string,
+	description *string,
+	certified *bool,
+) (*types.OntologyColumnAttribute, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a := r.colAttrs[attrID]
+	if a == nil || a.TenantID != tenantID || a.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if name != nil {
+		a.Name = *name
+	}
+	if description != nil {
+		a.Description = *description
+	}
+	if certified != nil {
+		a.Certified = *certified
+	}
+	cp := *a
+	return &cp, nil
+}
+
+func (r *stubServiceSemanticRepo) GetTermFamilyByID(_ context.Context, tenantID uint64, databaseID, familyID string) (*types.OntologyTermFamily, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, f := range r.families {
+		if f.TenantID == tenantID && f.DatabaseID == databaseID && f.ID == familyID {
+			cp := *f
+			cp.TermIDs = append(types.OntologyStringList{}, f.TermIDs...)
+			return &cp, nil
+		}
+	}
+	return nil, types.ErrOntologyObjectNotFound
+}
+
+func (r *stubServiceSemanticRepo) CreateTermFamily(_ context.Context, family *types.OntologyTermFamily) error {
+	if !r.available {
+		return types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, f := range r.families {
+		if f.DatabaseID == family.DatabaseID && f.Name == family.Name {
+			return types.ErrOntologyTermFamilyConflict
+		}
+	}
+	cp := *family
+	cp.TermIDs = append(types.OntologyStringList{}, family.TermIDs...)
+	r.families = append(r.families, &cp)
+	return nil
+}
+
+func (r *stubServiceSemanticRepo) UpdateTermFamily(
+	_ context.Context,
+	tenantID uint64,
+	databaseID, familyID string,
+	name *string,
+	pattern *string,
+	termIDs *[]string,
+	certified *bool,
+) (*types.OntologyTermFamily, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var target *types.OntologyTermFamily
+	for _, f := range r.families {
+		if f.TenantID == tenantID && f.DatabaseID == databaseID && f.ID == familyID {
+			target = f
+			break
+		}
+	}
+	if target == nil {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if name != nil {
+		for _, f := range r.families {
+			if f.ID != familyID && f.DatabaseID == databaseID && f.Name == *name {
+				return nil, types.ErrOntologyTermFamilyConflict
+			}
+		}
+		target.Name = *name
+	}
+	if pattern != nil {
+		target.Pattern = *pattern
+	}
+	if termIDs != nil {
+		target.TermIDs = append(types.OntologyStringList{}, (*termIDs)...)
+	}
+	if certified != nil {
+		target.Certified = *certified
+	}
+	cp := *target
+	cp.TermIDs = append(types.OntologyStringList{}, target.TermIDs...)
+	return &cp, nil
+}
+
+func (r *stubServiceSemanticRepo) DeleteTermFamily(_ context.Context, tenantID uint64, databaseID, familyID string) error {
+	if !r.available {
+		return types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, f := range r.families {
+		if f.TenantID == tenantID && f.DatabaseID == databaseID && f.ID == familyID {
+			r.families = append(r.families[:i], r.families[i+1:]...)
+			return nil
+		}
+	}
+	return types.ErrOntologyObjectNotFound
+}
+
+func (r *stubServiceSemanticRepo) GetSemanticFKByID(_ context.Context, tenantID uint64, databaseID, fkID string) (*types.OntologySemanticFK, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, fk := range r.semanticFKs {
+		if fk.TenantID == tenantID && fk.DatabaseID == databaseID && fk.ID == fkID {
+			cp := *fk
+			return &cp, nil
+		}
+	}
+	return nil, types.ErrOntologyObjectNotFound
+}
+
+func (r *stubServiceSemanticRepo) CreateSemanticFK(_ context.Context, fk *types.OntologySemanticFK) error {
+	if !r.available {
+		return types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, existing := range r.semanticFKs {
+		if existing.SourceColumnID == fk.SourceColumnID && existing.TargetColumnID == fk.TargetColumnID {
+			return types.ErrOntologySemanticFKConflict
+		}
+	}
+	cp := *fk
+	r.semanticFKs = append(r.semanticFKs, &cp)
+	return nil
+}
+
+func (r *stubServiceSemanticRepo) UpdateSemanticFK(
+	_ context.Context,
+	tenantID uint64,
+	databaseID, fkID string,
+	isDefaultJoin *bool,
+	certified *bool,
+	isRejected *bool,
+) (*types.OntologySemanticFK, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, fk := range r.semanticFKs {
+		if fk.TenantID == tenantID && fk.DatabaseID == databaseID && fk.ID == fkID {
+			if isDefaultJoin != nil {
+				fk.IsDefaultJoin = *isDefaultJoin
+			}
+			if certified != nil {
+				fk.Certified = *certified
+			}
+			if isRejected != nil {
+				fk.IsRejected = *isRejected
+				if *isRejected {
+					fk.IsDefaultJoin = false
+				}
+			}
+			cp := *fk
+			return &cp, nil
+		}
+	}
+	return nil, types.ErrOntologyObjectNotFound
+}
+
+func (r *stubServiceSemanticRepo) DeleteSemanticFK(_ context.Context, tenantID uint64, databaseID, fkID string) (bool, *types.OntologySemanticFK, error) {
+	if !r.available {
+		return false, nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, fk := range r.semanticFKs {
+		if fk.TenantID == tenantID && fk.DatabaseID == databaseID && fk.ID == fkID {
+			if fk.SourceType == types.OntologyFKSourceManual {
+				r.semanticFKs = append(r.semanticFKs[:i], r.semanticFKs[i+1:]...)
+				return true, nil, nil
+			}
+			fk.IsRejected = true
+			fk.IsDefaultJoin = false
+			cp := *fk
+			return false, &cp, nil
+		}
+	}
+	return false, nil, types.ErrOntologyObjectNotFound
 }
 
 type stubServiceDBService struct {

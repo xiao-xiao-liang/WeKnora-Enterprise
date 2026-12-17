@@ -1270,6 +1270,17 @@ func (e *memOntologyEnv) DeleteSchemasNotIn(_ context.Context, tenantID uint64, 
 	return nil
 }
 
+func (e *memOntologyEnv) GetSchemaByID(_ context.Context, tenantID uint64, databaseID, schemaID string) (*types.OntologySchema, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	s, ok := e.schemas[schemaID]
+	if !ok || s.TenantID != tenantID || s.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	cp := *s
+	return &cp, nil
+}
+
 func (e *memOntologyEnv) ListTables(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologyTable, error) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -1331,6 +1342,34 @@ func (e *memOntologyEnv) DeleteTablesNotIn(_ context.Context, tenantID uint64, d
 		}
 	}
 	return nil
+}
+
+func (e *memOntologyEnv) UpdateTableGovernance(
+	_ context.Context,
+	tenantID uint64,
+	databaseID, tableID string,
+	description *string,
+	descriptionCertified *bool,
+	isJunctionTable *bool,
+) (*types.OntologyTable, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	tbl, ok := e.tables[tableID]
+	if !ok || tbl.TenantID != tenantID || tbl.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if description != nil {
+		tbl.Description = *description
+	}
+	if descriptionCertified != nil {
+		tbl.DescriptionCertified = *descriptionCertified
+	}
+	if isJunctionTable != nil {
+		tbl.IsJunctionTable = *isJunctionTable
+	}
+	cp := *tbl
+	cp.PK = append(types.OntologyStringList{}, tbl.PK...)
+	return &cp, nil
 }
 
 func (e *memOntologyEnv) ListColumnsByTable(_ context.Context, tenantID uint64, tableID string) ([]*types.OntologyColumn, error) {
@@ -1409,6 +1448,44 @@ func (e *memOntologyEnv) DeleteColumnsNotIn(_ context.Context, tenantID uint64, 
 		}
 	}
 	return nil
+}
+
+func (e *memOntologyEnv) GetColumnByID(_ context.Context, tenantID uint64, databaseID, columnID string) (*types.OntologyColumn, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	col, ok := e.columns[columnID]
+	if !ok || col.TenantID != tenantID || col.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	cp := *col
+	return &cp, nil
+}
+
+func (e *memOntologyEnv) UpdateColumnGovernance(
+	_ context.Context,
+	tenantID uint64,
+	databaseID, columnID string,
+	description *string,
+	descriptionCertified *bool,
+	isNotUseful *bool,
+) (*types.OntologyColumn, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	col, ok := e.columns[columnID]
+	if !ok || col.TenantID != tenantID || col.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if description != nil {
+		col.Description = *description
+	}
+	if descriptionCertified != nil {
+		col.DescriptionCertified = *descriptionCertified
+	}
+	if isNotUseful != nil {
+		col.IsNotUseful = *isNotUseful
+	}
+	cp := *col
+	return &cp, nil
 }
 
 func (e *memOntologyEnv) ListForeignKeys(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologyForeignKey, error) {
@@ -1530,7 +1607,9 @@ func (e *memOntologyEnv) SetTableJunctionFlag(_ context.Context, tenantID uint64
 	if !ok || tbl.TenantID != tenantID {
 		return errors.New("table not found")
 	}
-	tbl.IsJunctionTable = isJunction
+	if !tbl.DescriptionCertified {
+		tbl.IsJunctionTable = isJunction
+	}
 	return nil
 }
 
@@ -1543,8 +1622,8 @@ func (e *memOntologyEnv) UpdateColumnSemantics(_ context.Context, tenantID uint6
 	}
 	if !col.DescriptionCertified {
 		col.Description = description
+		col.IsNotUseful = isNotUseful
 	}
-	col.IsNotUseful = isNotUseful
 	return nil
 }
 
@@ -1726,6 +1805,233 @@ func (e *memOntologyEnv) ListSQLAttributes(_ context.Context, tenantID uint64, d
 		}
 	}
 	return out, nil
+}
+
+func (e *memOntologyEnv) GetTermByID(_ context.Context, tenantID uint64, databaseID, termID string) (*types.OntologyTerm, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	t, ok := e.terms[termID]
+	if !ok || t.TenantID != tenantID || t.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	cp := *t
+	cp.Synonyms = append(types.OntologyStringList{}, t.Synonyms...)
+	return &cp, nil
+}
+
+func (e *memOntologyEnv) UpdateTermGovernance(
+	_ context.Context,
+	tenantID uint64,
+	databaseID, termID string,
+	displayName *string,
+	description *string,
+	synonyms *[]string,
+	certified *bool,
+) (*types.OntologyTerm, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t, ok := e.terms[termID]
+	if !ok || t.TenantID != tenantID || t.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if displayName != nil {
+		t.DisplayName = *displayName
+	}
+	if description != nil {
+		t.Description = *description
+	}
+	if synonyms != nil {
+		t.Synonyms = append(types.OntologyStringList{}, (*synonyms)...)
+	}
+	if certified != nil {
+		t.Certified = *certified
+	}
+	cp := *t
+	cp.Synonyms = append(types.OntologyStringList{}, t.Synonyms...)
+	return &cp, nil
+}
+
+func (e *memOntologyEnv) GetColumnAttributeByID(_ context.Context, tenantID uint64, databaseID, attrID string) (*types.OntologyColumnAttribute, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	a, ok := e.colAttrs[attrID]
+	if !ok || a.TenantID != tenantID || a.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	cp := *a
+	return &cp, nil
+}
+
+func (e *memOntologyEnv) UpdateColumnAttributeGovernance(
+	_ context.Context,
+	tenantID uint64,
+	databaseID, attrID string,
+	name *string,
+	description *string,
+	certified *bool,
+) (*types.OntologyColumnAttribute, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	a, ok := e.colAttrs[attrID]
+	if !ok || a.TenantID != tenantID || a.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if name != nil {
+		a.Name = *name
+	}
+	if description != nil {
+		a.Description = *description
+	}
+	if certified != nil {
+		a.Certified = *certified
+	}
+	cp := *a
+	return &cp, nil
+}
+
+func (e *memOntologyEnv) GetTermFamilyByID(_ context.Context, tenantID uint64, databaseID, familyID string) (*types.OntologyTermFamily, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	f, ok := e.termFamilies[familyID]
+	if !ok || f.TenantID != tenantID || f.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	cp := *f
+	cp.TermIDs = append(types.OntologyStringList{}, f.TermIDs...)
+	return &cp, nil
+}
+
+func (e *memOntologyEnv) CreateTermFamily(_ context.Context, family *types.OntologyTermFamily) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, f := range e.termFamilies {
+		if f.DatabaseID == family.DatabaseID && f.Name == family.Name {
+			return types.ErrOntologyTermFamilyConflict
+		}
+	}
+	cp := *family
+	cp.TermIDs = append(types.OntologyStringList{}, family.TermIDs...)
+	e.termFamilies[cp.ID] = &cp
+	return nil
+}
+
+func (e *memOntologyEnv) UpdateTermFamily(
+	_ context.Context,
+	tenantID uint64,
+	databaseID, familyID string,
+	name *string,
+	pattern *string,
+	termIDs *[]string,
+	certified *bool,
+) (*types.OntologyTermFamily, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	f, ok := e.termFamilies[familyID]
+	if !ok || f.TenantID != tenantID || f.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if name != nil {
+		for id, other := range e.termFamilies {
+			if id != familyID && other.DatabaseID == databaseID && other.Name == *name {
+				return nil, types.ErrOntologyTermFamilyConflict
+			}
+		}
+		f.Name = *name
+	}
+	if pattern != nil {
+		f.Pattern = *pattern
+	}
+	if termIDs != nil {
+		f.TermIDs = append(types.OntologyStringList{}, (*termIDs)...)
+	}
+	if certified != nil {
+		f.Certified = *certified
+	}
+	cp := *f
+	cp.TermIDs = append(types.OntologyStringList{}, f.TermIDs...)
+	return &cp, nil
+}
+
+func (e *memOntologyEnv) DeleteTermFamily(_ context.Context, tenantID uint64, databaseID, familyID string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	f, ok := e.termFamilies[familyID]
+	if !ok || f.TenantID != tenantID || f.DatabaseID != databaseID {
+		return types.ErrOntologyObjectNotFound
+	}
+	delete(e.termFamilies, familyID)
+	return nil
+}
+
+func (e *memOntologyEnv) GetSemanticFKByID(_ context.Context, tenantID uint64, databaseID, fkID string) (*types.OntologySemanticFK, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	fk, ok := e.semanticFKs[fkID]
+	if !ok || fk.TenantID != tenantID || fk.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	cp := *fk
+	return &cp, nil
+}
+
+func (e *memOntologyEnv) CreateSemanticFK(_ context.Context, fk *types.OntologySemanticFK) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, existing := range e.semanticFKs {
+		if existing.SourceColumnID == fk.SourceColumnID && existing.TargetColumnID == fk.TargetColumnID {
+			return types.ErrOntologySemanticFKConflict
+		}
+	}
+	cp := *fk
+	e.semanticFKs[cp.ID] = &cp
+	return nil
+}
+
+func (e *memOntologyEnv) UpdateSemanticFK(
+	_ context.Context,
+	tenantID uint64,
+	databaseID, fkID string,
+	isDefaultJoin *bool,
+	certified *bool,
+	isRejected *bool,
+) (*types.OntologySemanticFK, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	fk, ok := e.semanticFKs[fkID]
+	if !ok || fk.TenantID != tenantID || fk.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if isDefaultJoin != nil {
+		fk.IsDefaultJoin = *isDefaultJoin
+	}
+	if certified != nil {
+		fk.Certified = *certified
+	}
+	if isRejected != nil {
+		fk.IsRejected = *isRejected
+		if *isRejected {
+			fk.IsDefaultJoin = false
+		}
+	}
+	cp := *fk
+	return &cp, nil
+}
+
+func (e *memOntologyEnv) DeleteSemanticFK(_ context.Context, tenantID uint64, databaseID, fkID string) (bool, *types.OntologySemanticFK, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	fk, ok := e.semanticFKs[fkID]
+	if !ok || fk.TenantID != tenantID || fk.DatabaseID != databaseID {
+		return false, nil, types.ErrOntologyObjectNotFound
+	}
+	if fk.SourceType == types.OntologyFKSourceManual {
+		delete(e.semanticFKs, fkID)
+		return true, nil, nil
+	}
+	fk.IsRejected = true
+	fk.IsDefaultJoin = false
+	cp := *fk
+	return false, &cp, nil
 }
 
 // --- vector.Store ---

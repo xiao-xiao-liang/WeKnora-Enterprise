@@ -634,3 +634,95 @@ func TestTableSemantic_FallbackOnLLMFailureDoesNotAbortBatch(t *testing.T) {
 	require.Equal(t, "Catalog Item", okTerms[0].Name)
 	require.Equal(t, types.OntologyTermStatusGenerated, okTerms[0].GenerationStatus)
 }
+
+func TestTableSemantic_FullCompilePreservesCertifiedJunctionAndNotUseful(t *testing.T) {
+	ctx := context.Background()
+	store := newStubTableSemanticStore()
+	vecStore := newStubIngestVectorStore(true)
+	embLoader := &stubEmbeddingModelLoader{embedder: &stubIngestEmbedder{}}
+
+	llm := &stubSemanticChatModel{
+		fn: func(_ context.Context, msgs []chat.Message, _ *chat.ChatOptions) (*types.ChatResponse, error) {
+			sys := msgs[0].Content
+			switch {
+			case strings.Contains(sys, "fk_suggestions"):
+				// LLM wrongly flips junction flag to false, marks certified_keep as not_useful,
+				// omits certified_hide from not_useful, and marks draft_junk as not_useful.
+				return &types.ChatResponse{
+					Content: `{"fk_suggestions":[],"pk_column_names":["id"],"is_junction_table":false,"junction_table_rationale":"not junction","not_useful_column_names":["certified_keep","draft_junk"]}`,
+				}, nil
+			case strings.Contains(sys, "documenting columns"):
+				return &types.ChatResponse{
+					Content: `{"descriptions":[{"column_name":"id","description":"Row ID"}]}`,
+				}, nil
+			case strings.Contains(sys, "propose business Terms"):
+				return &types.ChatResponse{
+					Content: `{"terms":[{"name":"Order Bridge","display_name":"Order Bridge","description":"Certified bridge","synonyms":[],"attributes":[{"source_column":"id","display_name":"ID"},{"source_column":"certified_keep","display_name":"Certified Keep"}]}]}`,
+				}, nil
+			default:
+				return &types.ChatResponse{Content: `{}`}, nil
+			}
+		},
+	}
+
+	tbl := &types.OntologyTable{
+		ID:                   "tbl-cert",
+		TenantID:             42,
+		DatabaseID:           "db-1",
+		SchemaID:             "sch-1",
+		Name:                 "order_tag_map",
+		PK:                   types.OntologyStringList{"id"},
+		IsJunctionTable:      true,
+		Description:          "Curated junction table",
+		DescriptionCertified: true,
+	}
+	cols := []*types.OntologyColumn{
+		{ID: "col-id", TenantID: 42, DatabaseID: "db-1", TableID: "tbl-cert", Name: "id", DataType: "bigint"},
+		{ID: "col-cert-keep", TenantID: 42, DatabaseID: "db-1", TableID: "tbl-cert", Name: "certified_keep", DataType: "text", Description: "Curated useful col", DescriptionCertified: true, IsNotUseful: false},
+		{ID: "col-cert-hide", TenantID: 42, DatabaseID: "db-1", TableID: "tbl-cert", Name: "certified_hide", DataType: "text", Description: "Curated noise col", DescriptionCertified: true, IsNotUseful: true},
+		{ID: "col-draft-junk", TenantID: 42, DatabaseID: "db-1", TableID: "tbl-cert", Name: "draft_junk", DataType: "text", Description: "legacy blob", DescriptionCertified: false, IsNotUseful: false},
+	}
+
+	db := &types.OntologyDatabase{
+		ID:               "db-1",
+		TenantID:         42,
+		Name:             "sales_pg",
+		ChatModelID:      "chat-1",
+		EmbeddingModelID: "emb-1",
+	}
+
+	res, err := CompileTablesSemantics(ctx, db, []TableInput{{
+		SchemaName: "public",
+		Table:      tbl,
+		Columns:    cols,
+	}}, TableSemanticConfig{
+		SemanticStore:   store,
+		VectorStore:     vecStore,
+		ChatLoader:      &stubChatModelLoader{chatModel: llm},
+		EmbeddingLoader: embLoader,
+		Mode:            types.OntologyCompileModeFull,
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Tables, 1)
+
+	tblRes := res.Tables[0]
+	require.True(t, tblRes.IsJunctionTable)
+	_, junctionOverwritten := store.junctionFlags["tbl-cert"]
+	require.False(t, junctionOverwritten, "certified table junction flag must not be overwritten")
+
+	require.Equal(t, []string{"certified_hide", "draft_junk"}, tblRes.NotUsefulColumns)
+
+	_, touchedCertKeep := store.columnNotUseful["col-cert-keep"]
+	_, touchedCertHide := store.columnNotUseful["col-cert-hide"]
+	require.False(t, touchedCertKeep, "certified useful column must not be overwritten")
+	require.False(t, touchedCertHide, "certified not_useful column must not be overwritten")
+	require.True(t, store.columnNotUseful["col-draft-junk"])
+
+	var attrColIDs []string
+	for _, a := range tblRes.ColumnAttributes {
+		attrColIDs = append(attrColIDs, a.ColumnID)
+	}
+	require.Contains(t, attrColIDs, "col-cert-keep")
+	require.NotContains(t, attrColIDs, "col-cert-hide")
+	require.NotContains(t, attrColIDs, "col-draft-junk")
+}

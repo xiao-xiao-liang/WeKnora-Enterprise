@@ -93,31 +93,9 @@ func ToHumanTermName(raw string) string {
 	return strings.Join(parts, " ")
 }
 
-// BuildTermEmbeddingText 构造业务术语写入向量库的可检索文本。
+// BuildTermEmbeddingText 委托给 FormatTermEmbeddingText，保持兼容调用。
 func BuildTermEmbeddingText(term *types.OntologyTerm) string {
-	if term == nil {
-		return ""
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "term_name: %s", strings.TrimSpace(term.Name))
-	if disp := strings.TrimSpace(term.DisplayName); disp != "" && disp != strings.TrimSpace(term.Name) {
-		fmt.Fprintf(&b, ", display_name: %s", disp)
-	}
-	if desc := strings.TrimSpace(term.Description); desc != "" {
-		fmt.Fprintf(&b, ", description: %s", desc)
-	}
-	if len(term.Synonyms) > 0 {
-		syns := make([]string, 0, len(term.Synonyms))
-		for _, s := range term.Synonyms {
-			if st := strings.TrimSpace(s); st != "" {
-				syns = append(syns, st)
-			}
-		}
-		if len(syns) > 0 {
-			fmt.Fprintf(&b, ", synonyms: %s", strings.Join(syns, ", "))
-		}
-	}
-	return b.String()
+	return FormatTermEmbeddingText(term)
 }
 
 func buildFKSuggesterUserPrompt(
@@ -504,53 +482,20 @@ func buildColumnAttributeDescriptionUserPrompt(items []columnAttributeDescPrompt
 	return b.String()
 }
 
-// BuildColumnAttributeEmbeddingText 构造列属性语义节点写入向量库的可检索文本。
+// BuildColumnAttributeEmbeddingText 委托给 FormatColumnAttributeEmbeddingText，保持兼容调用。
 func BuildColumnAttributeEmbeddingText(
 	term *types.OntologyTerm,
 	attr *types.OntologyColumnAttribute,
 	table *types.OntologyTable,
 	col *types.OntologyColumn,
 ) string {
-	if attr == nil {
-		return ""
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "attribute: %s", strings.TrimSpace(attr.Name))
-	if term != nil && strings.TrimSpace(term.Name) != "" {
-		fmt.Fprintf(&b, ", term: %s", strings.TrimSpace(term.Name))
-	}
-	if table != nil && col != nil {
-		fmt.Fprintf(&b, ", column: %s.%s", strings.TrimSpace(table.Name), strings.TrimSpace(col.Name))
-		if strings.TrimSpace(col.DataType) != "" {
-			fmt.Fprintf(&b, " (%s)", strings.TrimSpace(col.DataType))
-		}
-	}
-	if desc := strings.TrimSpace(attr.Description); desc != "" {
-		fmt.Fprintf(&b, ", description: %s", desc)
-	} else if col != nil && strings.TrimSpace(col.Description) != "" {
-		fmt.Fprintf(&b, ", description: %s", strings.TrimSpace(col.Description))
-	}
-	return b.String()
+	return FormatColumnAttributeEmbeddingText(term, attr, table, col)
 }
 
-// BuildSQLAttributeEmbeddingText 构造标准指标口径写入向量库的可检索文本。
+// BuildSQLAttributeEmbeddingText 委托给 FormatSQLAttributeEmbeddingText，保持兼容调用。
 func BuildSQLAttributeEmbeddingText(
 	term *types.OntologyTerm,
 	attr *types.OntologySQLAttribute,
 ) string {
-	if attr == nil {
-		return ""
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "sql_attribute: %s", strings.TrimSpace(attr.Name))
-	if term != nil && strings.TrimSpace(term.Name) != "" {
-		fmt.Fprintf(&b, ", term: %s", strings.TrimSpace(term.Name))
-	}
-	if desc := strings.TrimSpace(attr.Description); desc != "" {
-		fmt.Fprintf(&b, ", description: %s", desc)
-	}
-	if expr := strings.TrimSpace(attr.SQLExpression); expr != "" {
-		fmt.Fprintf(&b, ", sql: %s", expr)
-	}
-	return b.String()
+	return FormatSQLAttributeEmbeddingText(term, attr)
 }

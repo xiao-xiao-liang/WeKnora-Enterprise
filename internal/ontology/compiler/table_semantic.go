@@ -370,6 +370,22 @@ func compileSingleTableSemantics(
 	fkSuggestions, inferredPKs, isJunction, notUsefulSet := detectFKsAndTableGrain(
 		ctx, llm, llmSem, jsonRetries, input.SchemaName, tbl, cols, declaredPKs, declaredFKCols, declaredFKTargets, fkTargetColIDs,
 	)
+	if notUsefulSet == nil {
+		notUsefulSet = make(map[string]struct{})
+	}
+	if tbl.DescriptionCertified {
+		isJunction = tbl.IsJunctionTable
+	}
+	for _, col := range cols {
+		if !col.DescriptionCertified {
+			continue
+		}
+		if col.IsNotUseful {
+			notUsefulSet[col.Name] = struct{}{}
+		} else {
+			delete(notUsefulSet, col.Name)
+		}
+	}
 	res.IsJunctionTable = isJunction
 	res.InferredPKColumns = inferredPKs
 	res.FKSuggestions = fkSuggestions
@@ -404,21 +420,20 @@ func compileSingleTableSemantics(
 
 	// 4. 串行持久化本表语义产物，确保同名 Term 冲突归并有序
 	commitMu.Lock()
-	if err := store.SetTableJunctionFlag(ctx, db.TenantID, tbl.ID, isJunction); err != nil {
-		commitMu.Unlock()
-		return res, 0, fmt.Errorf("persist junction flag for table %q: %w", tbl.Name, err)
+	if !tbl.DescriptionCertified {
+		if err := store.SetTableJunctionFlag(ctx, db.TenantID, tbl.ID, isJunction); err != nil {
+			commitMu.Unlock()
+			return res, 0, fmt.Errorf("persist junction flag for table %q: %w", tbl.Name, err)
+		}
 	}
 	for _, col := range cols {
+		if col.DescriptionCertified {
+			continue
+		}
 		_, isBad := notUsefulSet[col.Name]
-		if !col.DescriptionCertified || isBad {
-			descToWrite := col.Description
-			if col.DescriptionCertified {
-				descToWrite = ""
-			}
-			if err := store.UpdateColumnSemantics(ctx, db.TenantID, col.ID, descToWrite, isBad); err != nil {
-				commitMu.Unlock()
-				return res, 0, fmt.Errorf("persist column semantics %q.%q: %w", tbl.Name, col.Name, err)
-			}
+		if err := store.UpdateColumnSemantics(ctx, db.TenantID, col.ID, col.Description, isBad); err != nil {
+			commitMu.Unlock()
+			return res, 0, fmt.Errorf("persist column semantics %q.%q: %w", tbl.Name, col.Name, err)
 		}
 	}
 
@@ -893,7 +908,7 @@ func embedTableTermsBestEffort(
 ) int {
 	texts := make([]string, len(terms))
 	for i, term := range terms {
-		texts[i] = BuildTermEmbeddingText(term)
+		texts[i] = FormatTermEmbeddingText(term)
 	}
 	vectors, err := embedder.BatchEmbed(ctx, texts)
 	if err != nil {

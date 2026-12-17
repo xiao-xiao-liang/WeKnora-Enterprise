@@ -293,10 +293,16 @@ func (s *ontologyCompileService) GetCatalog(
 
 	schemaFilter := ""
 	searchFilter := ""
+	certifiedFilter := ""
 	page, pageSize := 1, defaultOntologyBrowsePageSize
 	if query != nil {
 		schemaFilter = strings.ToLower(strings.TrimSpace(query.Schema))
 		searchFilter = strings.ToLower(strings.TrimSpace(query.Search))
+		var filterErr error
+		certifiedFilter, filterErr = normalizeOntologyCertifiedFilter(query.Certified)
+		if filterErr != nil {
+			return nil, filterErr
+		}
 		page, pageSize = normalizeOntologyBrowsePage(query.Page, query.PageSize)
 	}
 
@@ -327,6 +333,12 @@ func (s *ontologyCompileService) GetCatalog(
 			schemaName = sc.Name
 		}
 		if schemaFilter != "" && strings.ToLower(strings.TrimSpace(schemaName)) != schemaFilter {
+			continue
+		}
+		if certifiedFilter == "certified" && !tbl.DescriptionCertified {
+			continue
+		}
+		if certifiedFilter == "draft" && tbl.DescriptionCertified {
 			continue
 		}
 		if searchFilter != "" && !tableMatchesSearch(schemaName, tbl, colsByTable[tbl.ID], searchFilter) {
@@ -395,7 +407,11 @@ func (s *ontologyCompileService) GetCatalog(
 		if schemaFilter != "" && strings.ToLower(strings.TrimSpace(sc.Name)) != schemaFilter {
 			continue
 		}
-		if searchFilter != "" {
+		if certifiedFilter != "" {
+			if _, ok := matchingSchemaSet[sc.ID]; !ok {
+				continue
+			}
+		} else if searchFilter != "" {
 			if _, ok := matchingSchemaSet[sc.ID]; !ok && !strings.Contains(strings.ToLower(sc.Name), searchFilter) {
 				continue
 			}
@@ -403,7 +419,7 @@ func (s *ontologyCompileService) GetCatalog(
 		totalSchemas++
 		tblDTOs := tablesBySchemaID[sc.ID]
 		if len(tblDTOs) == 0 {
-			if searchFilter != "" || len(filteredTables) > 0 {
+			if searchFilter != "" || certifiedFilter != "" || len(filteredTables) > 0 {
 				continue
 			}
 			tblDTOs = []interfaces.OntologyCatalogTableDTO{}
@@ -557,15 +573,27 @@ func (s *ontologyCompileService) GetTerms(
 	}
 
 	searchFilter := ""
+	certifiedFilter := ""
 	page, pageSize := 1, defaultOntologyBrowsePageSize
 	if query != nil {
 		searchFilter = strings.ToLower(strings.TrimSpace(query.Search))
+		var filterErr error
+		certifiedFilter, filterErr = normalizeOntologyCertifiedFilter(query.Certified)
+		if filterErr != nil {
+			return nil, filterErr
+		}
 		page, pageSize = normalizeOntologyBrowsePage(query.Page, query.PageSize)
 	}
 
 	filteredTerms := make([]*types.OntologyTerm, 0, len(terms))
 	for _, term := range terms {
 		if term == nil {
+			continue
+		}
+		if certifiedFilter == "certified" && !term.Certified {
+			continue
+		}
+		if certifiedFilter == "draft" && term.Certified {
 			continue
 		}
 		if searchFilter != "" && !termMatchesSearch(term, attrsByTerm[term.ID], searchFilter) {
@@ -643,6 +671,8 @@ func (s *ontologyCompileService) GetTerms(
 			SourceType:     fk.SourceType,
 			IsDataBacked:   fk.IsDataBacked,
 			IsDefaultJoin:  fk.IsDefaultJoin,
+			Certified:      fk.Certified,
+			IsRejected:     fk.IsRejected,
 		})
 	}
 
@@ -969,4 +999,16 @@ func termMatchesSearch(term *types.OntologyTerm, attrs []interfaces.OntologyColu
 		}
 	}
 	return false
+}
+
+func normalizeOntologyCertifiedFilter(raw string) (string, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	switch trimmed {
+	case "", "all":
+		return "", nil
+	case "certified", "draft":
+		return trimmed, nil
+	default:
+		return "", apperrors.NewBadRequestError("certified filter must be one of: all, certified, draft")
+	}
 }

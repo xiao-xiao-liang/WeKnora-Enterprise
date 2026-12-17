@@ -1247,7 +1247,7 @@ func DescribeAndEmbedColumnAttributes(
 			if term == nil || strings.TrimSpace(term.ID) == "" {
 				continue
 			}
-			text := BuildTermEmbeddingText(term)
+			text := FormatTermEmbeddingText(term)
 			if text == "" {
 				continue
 			}
@@ -1275,7 +1275,7 @@ func DescribeAndEmbedColumnAttributes(
 			if col != nil {
 				tbl = tableByID[col.TableID]
 			}
-			text := BuildColumnAttributeEmbeddingText(termByID[attr.TermID], attr, tbl, col)
+			text := FormatColumnAttributeEmbeddingText(termByID[attr.TermID], attr, tbl, col)
 			if text == "" {
 				continue
 			}
@@ -1307,7 +1307,7 @@ func DescribeAndEmbedColumnAttributes(
 			if sa == nil || strings.TrimSpace(sa.ID) == "" {
 				continue
 			}
-			text := BuildSQLAttributeEmbeddingText(termByID[sa.TermID], sa)
+			text := FormatSQLAttributeEmbeddingText(termByID[sa.TermID], sa)
 			if text == "" {
 				continue
 			}

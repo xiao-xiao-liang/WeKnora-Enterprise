@@ -136,7 +136,7 @@ func (r *ontologySemanticRepository) SetTableJunctionFlag(
 		Model(&types.OntologyTable{}).
 		Where("tenant_id = ? AND id = ?", tenantID, tableID).
 		Updates(map[string]any{
-			"is_junction_table": isJunction,
+			"is_junction_table": gorm.Expr("CASE WHEN description_certified THEN is_junction_table ELSE ? END", isJunction),
 			"updated_at":        time.Now().UTC(),
 		}).Error
 	if err != nil {
@@ -162,7 +162,7 @@ func (r *ontologySemanticRepository) UpdateColumnSemantics(
 		Where("tenant_id = ? AND id = ?", tenantID, columnID).
 		Updates(map[string]any{
 			"description":   gorm.Expr("CASE WHEN description_certified THEN description ELSE ? END", description),
-			"is_not_useful": isNotUseful,
+			"is_not_useful": gorm.Expr("CASE WHEN description_certified THEN is_not_useful ELSE ? END", isNotUseful),
 			"updated_at":    time.Now().UTC(),
 		}).Error
 	if err != nil {
@@ -683,4 +683,495 @@ func (r *ontologySemanticRepository) ListSQLAttributes(
 		return nil, fmt.Errorf("list ontology sql attributes: %w", err)
 	}
 	return items, nil
+}
+
+func (r *ontologySemanticRepository) GetTermByID(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, termID string,
+) (*types.OntologyTerm, error) {
+	if !r.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	id := strings.TrimSpace(termID)
+	if tenantID == 0 || dbID == "" || id == "" {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	var item types.OntologyTerm
+	err := r.db.WithContext(ctx).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		First(&item).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get ontology term by id: %w", err)
+	}
+	return &item, nil
+}
+
+func (r *ontologySemanticRepository) UpdateTermGovernance(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, termID string,
+	displayName *string,
+	description *string,
+	synonyms *[]string,
+	certified *bool,
+) (*types.OntologyTerm, error) {
+	if !r.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	id := strings.TrimSpace(termID)
+	if tenantID == 0 || dbID == "" || id == "" {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	updates := map[string]any{
+		"updated_at": time.Now().UTC(),
+	}
+	if displayName != nil {
+		updates["display_name"] = *displayName
+	}
+	if description != nil {
+		updates["description"] = *description
+	}
+	if synonyms != nil {
+		list := types.OntologyStringList{}
+		if len(*synonyms) > 0 {
+			list = types.OntologyStringList(append([]string(nil), (*synonyms)...))
+		}
+		updates["synonyms"] = list
+	}
+	if certified != nil {
+		updates["certified"] = *certified
+	}
+
+	res := r.db.WithContext(ctx).
+		Model(&types.OntologyTerm{}).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		Updates(updates)
+	if res.Error != nil {
+		return nil, fmt.Errorf("update ontology term governance: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+
+	var updated types.OntologyTerm
+	err := r.db.WithContext(ctx).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		First(&updated).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reload ontology term after governance update: %w", err)
+	}
+	return &updated, nil
+}
+
+func (r *ontologySemanticRepository) GetColumnAttributeByID(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, attrID string,
+) (*types.OntologyColumnAttribute, error) {
+	if !r.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	id := strings.TrimSpace(attrID)
+	if tenantID == 0 || dbID == "" || id == "" {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	var item types.OntologyColumnAttribute
+	err := r.db.WithContext(ctx).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		First(&item).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get ontology column attribute by id: %w", err)
+	}
+	return &item, nil
+}
+
+func (r *ontologySemanticRepository) UpdateColumnAttributeGovernance(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, attrID string,
+	name *string,
+	description *string,
+	certified *bool,
+) (*types.OntologyColumnAttribute, error) {
+	if !r.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	id := strings.TrimSpace(attrID)
+	if tenantID == 0 || dbID == "" || id == "" {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	updates := map[string]any{
+		"updated_at": time.Now().UTC(),
+	}
+	if name != nil {
+		updates["name"] = *name
+	}
+	if description != nil {
+		updates["description"] = *description
+	}
+	if certified != nil {
+		updates["certified"] = *certified
+	}
+
+	res := r.db.WithContext(ctx).
+		Model(&types.OntologyColumnAttribute{}).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		Updates(updates)
+	if res.Error != nil {
+		return nil, fmt.Errorf("update ontology column attribute governance: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+
+	var updated types.OntologyColumnAttribute
+	err := r.db.WithContext(ctx).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		First(&updated).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reload ontology column attribute after governance update: %w", err)
+	}
+	return &updated, nil
+}
+
+func (r *ontologySemanticRepository) GetTermFamilyByID(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, familyID string,
+) (*types.OntologyTermFamily, error) {
+	if !r.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	id := strings.TrimSpace(familyID)
+	if tenantID == 0 || dbID == "" || id == "" {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	var item types.OntologyTermFamily
+	err := r.db.WithContext(ctx).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		First(&item).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get ontology term family by id: %w", err)
+	}
+	return &item, nil
+}
+
+func (r *ontologySemanticRepository) CreateTermFamily(
+	ctx context.Context,
+	family *types.OntologyTermFamily,
+) error {
+	if !r.IsAvailable() {
+		return types.ErrOntologyUnavailable
+	}
+	if family == nil || family.TenantID == 0 || strings.TrimSpace(family.DatabaseID) == "" || strings.TrimSpace(family.Name) == "" {
+		return errors.New("term family requires tenant_id, database_id and name")
+	}
+	now := time.Now().UTC()
+	if strings.TrimSpace(family.ID) == "" {
+		family.ID = uuid.NewString()
+	}
+	if family.TermIDs == nil {
+		family.TermIDs = types.OntologyStringList{}
+	}
+	if family.CreatedAt.IsZero() {
+		family.CreatedAt = now
+	}
+	family.UpdatedAt = now
+	if err := r.db.WithContext(ctx).Create(family).Error; err != nil {
+		if isOntologyUniqueViolation(err) {
+			return types.ErrOntologyTermFamilyConflict
+		}
+		return fmt.Errorf("create ontology term family: %w", err)
+	}
+	return nil
+}
+
+func (r *ontologySemanticRepository) UpdateTermFamily(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, familyID string,
+	name *string,
+	pattern *string,
+	termIDs *[]string,
+	certified *bool,
+) (*types.OntologyTermFamily, error) {
+	if !r.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	id := strings.TrimSpace(familyID)
+	if tenantID == 0 || dbID == "" || id == "" {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	updates := map[string]any{
+		"updated_at": time.Now().UTC(),
+	}
+	if name != nil {
+		updates["name"] = *name
+	}
+	if pattern != nil {
+		updates["pattern"] = *pattern
+	}
+	if termIDs != nil {
+		list := types.OntologyStringList{}
+		if len(*termIDs) > 0 {
+			list = types.OntologyStringList(append([]string(nil), (*termIDs)...))
+		}
+		updates["term_ids"] = list
+	}
+	if certified != nil {
+		updates["certified"] = *certified
+	}
+
+	res := r.db.WithContext(ctx).
+		Model(&types.OntologyTermFamily{}).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		Updates(updates)
+	if res.Error != nil {
+		if isOntologyUniqueViolation(res.Error) {
+			return nil, types.ErrOntologyTermFamilyConflict
+		}
+		return nil, fmt.Errorf("update ontology term family: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+
+	var updated types.OntologyTermFamily
+	err := r.db.WithContext(ctx).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		First(&updated).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reload ontology term family after update: %w", err)
+	}
+	return &updated, nil
+}
+
+func (r *ontologySemanticRepository) DeleteTermFamily(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, familyID string,
+) error {
+	if !r.IsAvailable() {
+		return types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	id := strings.TrimSpace(familyID)
+	if tenantID == 0 || dbID == "" || id == "" {
+		return types.ErrOntologyObjectNotFound
+	}
+	res := r.db.WithContext(ctx).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		Delete(&types.OntologyTermFamily{})
+	if res.Error != nil {
+		return fmt.Errorf("delete ontology term family: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return types.ErrOntologyObjectNotFound
+	}
+	return nil
+}
+
+func (r *ontologySemanticRepository) GetSemanticFKByID(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, fkID string,
+) (*types.OntologySemanticFK, error) {
+	if !r.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	id := strings.TrimSpace(fkID)
+	if tenantID == 0 || dbID == "" || id == "" {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	var item types.OntologySemanticFK
+	err := r.db.WithContext(ctx).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		First(&item).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get ontology semantic fk by id: %w", err)
+	}
+	return &item, nil
+}
+
+func (r *ontologySemanticRepository) CreateSemanticFK(
+	ctx context.Context,
+	fk *types.OntologySemanticFK,
+) error {
+	if !r.IsAvailable() {
+		return types.ErrOntologyUnavailable
+	}
+	if fk == nil || fk.TenantID == 0 || strings.TrimSpace(fk.DatabaseID) == "" ||
+		strings.TrimSpace(fk.SourceColumnID) == "" || strings.TrimSpace(fk.TargetColumnID) == "" {
+		return errors.New("semantic fk requires tenant_id, database_id, source_column_id and target_column_id")
+	}
+	now := time.Now().UTC()
+	if strings.TrimSpace(fk.ID) == "" {
+		fk.ID = uuid.NewString()
+	}
+	if strings.TrimSpace(fk.SourceType) == "" {
+		fk.SourceType = types.OntologyFKSourceManual
+	}
+	if fk.CreatedAt.IsZero() {
+		fk.CreatedAt = now
+	}
+	fk.UpdatedAt = now
+	if err := r.db.WithContext(ctx).Create(fk).Error; err != nil {
+		if isOntologyUniqueViolation(err) {
+			return types.ErrOntologySemanticFKConflict
+		}
+		return fmt.Errorf("create ontology semantic fk: %w", err)
+	}
+	return nil
+}
+
+func (r *ontologySemanticRepository) UpdateSemanticFK(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, fkID string,
+	isDefaultJoin *bool,
+	certified *bool,
+	isRejected *bool,
+) (*types.OntologySemanticFK, error) {
+	if !r.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	id := strings.TrimSpace(fkID)
+	if tenantID == 0 || dbID == "" || id == "" {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	updates := map[string]any{
+		"updated_at": time.Now().UTC(),
+	}
+	if isDefaultJoin != nil {
+		updates["is_default_join"] = *isDefaultJoin
+	}
+	if certified != nil {
+		updates["certified"] = *certified
+	}
+	if isRejected != nil {
+		updates["is_rejected"] = *isRejected
+		if *isRejected {
+			updates["is_default_join"] = false
+		}
+	}
+
+	res := r.db.WithContext(ctx).
+		Model(&types.OntologySemanticFK{}).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		Updates(updates)
+	if res.Error != nil {
+		return nil, fmt.Errorf("update ontology semantic fk: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+
+	var updated types.OntologySemanticFK
+	err := r.db.WithContext(ctx).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		First(&updated).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reload ontology semantic fk after update: %w", err)
+	}
+	return &updated, nil
+}
+
+func (r *ontologySemanticRepository) DeleteSemanticFK(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, fkID string,
+) (bool, *types.OntologySemanticFK, error) {
+	if !r.IsAvailable() {
+		return false, nil, types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	id := strings.TrimSpace(fkID)
+	if tenantID == 0 || dbID == "" || id == "" {
+		return false, nil, types.ErrOntologyObjectNotFound
+	}
+	var hardDeleted bool
+	var updated *types.OntologySemanticFK
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var existing types.OntologySemanticFK
+		findErr := tx.
+			Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+			First(&existing).Error
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			return types.ErrOntologyObjectNotFound
+		}
+		if findErr != nil {
+			return fmt.Errorf("find semantic fk for delete: %w", findErr)
+		}
+
+		if existing.SourceType == types.OntologyFKSourceManual {
+			res := tx.
+				Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+				Delete(&types.OntologySemanticFK{})
+			if res.Error != nil {
+				return fmt.Errorf("delete manual semantic fk: %w", res.Error)
+			}
+			if res.RowsAffected == 0 {
+				return types.ErrOntologyObjectNotFound
+			}
+			hardDeleted = true
+			return nil
+		}
+
+		now := time.Now().UTC()
+		res := tx.Model(&types.OntologySemanticFK{}).
+			Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+			Updates(map[string]any{
+				"is_rejected":     true,
+				"is_default_join": false,
+				"updated_at":      now,
+			})
+		if res.Error != nil {
+			return fmt.Errorf("soft reject semantic fk: %w", res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return types.ErrOntologyObjectNotFound
+		}
+		existing.IsRejected = true
+		existing.IsDefaultJoin = false
+		existing.UpdatedAt = now
+		updated = &existing
+		return nil
+	})
+	if err != nil {
+		return false, nil, err
+	}
+	return hardDeleted, updated, nil
 }
