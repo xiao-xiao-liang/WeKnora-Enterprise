@@ -47,6 +47,7 @@ const (
 const (
 	OntologyFKSourceDeclared = "declared"
 	OntologyFKSourceInferred = "inferred"
+	OntologyFKSourceManual   = "manual"
 )
 
 // 本体向量对象类型常量
@@ -70,6 +71,16 @@ var (
 	ErrOntologyCompileInProgress = errors.New("ontology compilation is already in progress")
 	// ErrOntologyEncryptionUnavailable 表示未配置系统 AES 密钥，拒绝明文落库数据库凭据。
 	ErrOntologyEncryptionUnavailable = errors.New("system AES encryption key is not configured for database credentials")
+	// ErrOntologyObjectNotFound 表示目标表、列、术语、外键、表族或指标不存在或不属于指定数据库/租户。
+	ErrOntologyObjectNotFound = errors.New("ontology object not found")
+	// ErrOntologySemanticFKConflict 表示同列对已存在语义外键。
+	ErrOntologySemanticFKConflict = errors.New("ontology semantic foreign key already exists")
+	// ErrOntologyTermFamilyConflict 表示同库下存在同名表族。
+	ErrOntologyTermFamilyConflict = errors.New("ontology term family with the same name already exists")
+	// ErrOntologySQLAttributeConflict 表示同术语下存在同名标准指标。
+	ErrOntologySQLAttributeConflict = errors.New("ontology sql attribute with the same name already exists")
+	// ErrOntologyInvalidSQLAttribute 表示标准指标 sql_expression 未通过只读或目录校验。
+	ErrOntologyInvalidSQLAttribute = errors.New("invalid ontology sql attribute")
 )
 
 // IsValidOntologyDialect 校验数据库方言是否受支持。
@@ -127,6 +138,18 @@ func IsValidOntologyObjectType(objType string) bool {
 		OntologyObjectTypeSQLAttribute,
 		OntologyObjectTypeTable,
 		OntologyObjectTypeColumn:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsValidOntologyFKSource 校验语义外键来源类型是否合法。
+func IsValidOntologyFKSource(source string) bool {
+	switch source {
+	case OntologyFKSourceDeclared,
+		OntologyFKSourceInferred,
+		OntologyFKSourceManual:
 		return true
 	default:
 		return false
@@ -308,6 +331,7 @@ type OntologyTermFamily struct {
 	Name       string             `json:"name" gorm:"type:varchar(255);not null"`
 	Pattern    string             `json:"pattern" gorm:"type:varchar(255);not null;default:''"`
 	TermIDs    OntologyStringList `json:"term_ids" gorm:"type:jsonb;not null;default:'[]'"`
+	Certified  bool               `json:"certified" gorm:"not null;default:false"`
 	CreatedAt  time.Time          `json:"created_at"`
 	UpdatedAt  time.Time          `json:"updated_at"`
 }
@@ -332,7 +356,7 @@ type OntologyColumnAttribute struct {
 // TableName 指定 OntologyColumnAttribute 对应的表名。
 func (OntologyColumnAttribute) TableName() string { return "ont_column_attributes" }
 
-// OntologySemanticFK 表示用于表关联寻路的语义外键（含声明外键与实数确认的推断外键）。
+// OntologySemanticFK 表示用于表关联寻路的语义外键（含声明外键、人工外键与实数确认的推断外键）。
 type OntologySemanticFK struct {
 	ID             string    `json:"id" gorm:"type:varchar(36);primaryKey"`
 	TenantID       uint64    `json:"tenant_id" gorm:"not null"`
@@ -342,6 +366,8 @@ type OntologySemanticFK struct {
 	SourceType     string    `json:"source_type" gorm:"type:varchar(32);not null;default:'declared'"`
 	IsDataBacked   bool      `json:"is_data_backed" gorm:"not null;default:false"`
 	IsDefaultJoin  bool      `json:"is_default_join" gorm:"not null;default:false"`
+	Certified      bool      `json:"certified" gorm:"not null;default:false"`
+	IsRejected     bool      `json:"is_rejected" gorm:"not null;default:false"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
 }

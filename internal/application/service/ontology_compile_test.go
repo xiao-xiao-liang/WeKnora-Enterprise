@@ -1220,6 +1220,14 @@ func (s *stubServiceVectorStore) DeleteByDatabase(context.Context, uint64, strin
 func (s *stubServiceVectorStore) DeleteByObjectTypeNotIn(context.Context, uint64, string, string, []string) error {
 	return nil
 }
+func (s *stubServiceVectorStore) DeleteByObjectIDs(_ context.Context, tenantID uint64, databaseID, objectType string, objectIDs []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range objectIDs {
+		delete(s.records, objectType+":"+id)
+	}
+	return nil
+}
 func (s *stubServiceVectorStore) Search(context.Context, []float32, vector.SearchFilter, int) ([]vector.SearchHit, error) {
 	return nil, nil
 }

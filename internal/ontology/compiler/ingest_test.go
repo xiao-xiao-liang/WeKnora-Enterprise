@@ -397,6 +397,26 @@ func (s *stubIngestVectorStore) DeleteByObjectTypeNotIn(_ context.Context, tenan
 	return nil
 }
 
+func (s *stubIngestVectorStore) DeleteByObjectIDs(_ context.Context, tenantID uint64, databaseID, objectType string, objectIDs []string) error {
+	if !s.available {
+		return types.ErrOntologyUnavailable
+	}
+	if len(objectIDs) == 0 {
+		return nil
+	}
+	del := toSet(objectIDs)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key, rec := range s.records {
+		if rec.TenantID == tenantID && rec.DatabaseID == databaseID && rec.ObjectType == objectType {
+			if _, ok := del[rec.ObjectID]; ok {
+				delete(s.records, key)
+			}
+		}
+	}
+	return nil
+}
+
 func (s *stubIngestVectorStore) Search(context.Context, []float32, vector.SearchFilter, int) ([]vector.SearchHit, error) {
 	return nil, nil
 }

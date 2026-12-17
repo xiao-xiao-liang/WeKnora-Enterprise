@@ -91,6 +91,16 @@ func TestOntologyEnumValidators(t *testing.T) {
 		require.True(t, IsValidOntologyObjectType(objType))
 	}
 	require.False(t, IsValidOntologyObjectType("schema"))
+
+	for _, fkSource := range []string{
+		OntologyFKSourceDeclared,
+		OntologyFKSourceInferred,
+		OntologyFKSourceManual,
+	} {
+		require.True(t, IsValidOntologyFKSource(fkSource))
+	}
+	require.False(t, IsValidOntologyFKSource("auto"))
+	require.False(t, IsValidOntologyFKSource(""))
 }
 
 func TestOntologyTableNames(t *testing.T) {
@@ -135,4 +145,57 @@ func TestOntologyDatabaseJSONOmitsCiphertext(t *testing.T) {
 	require.False(t, hasLegacyCipher)
 	require.NotContains(t, string(raw), "super-secret-ciphertext")
 	require.Equal(t, "sales_pg", decoded["name"])
+}
+
+func TestOntologyV2ErrorsAndGovernanceFields(t *testing.T) {
+	errs := []error{
+		ErrOntologyObjectNotFound,
+		ErrOntologySemanticFKConflict,
+		ErrOntologyTermFamilyConflict,
+		ErrOntologySQLAttributeConflict,
+		ErrOntologyInvalidSQLAttribute,
+	}
+	seenMsg := make(map[string]struct{}, len(errs))
+	for _, err := range errs {
+		require.NotNil(t, err)
+		require.NotEmpty(t, err.Error())
+		_, dup := seenMsg[err.Error()]
+		require.False(t, dup, "duplicate error message: %s", err.Error())
+		seenMsg[err.Error()] = struct{}{}
+	}
+
+	fk := OntologySemanticFK{
+		ID:             "sfk-1",
+		TenantID:       10,
+		DatabaseID:     "db-1",
+		SourceColumnID: "col-1",
+		TargetColumnID: "col-2",
+		SourceType:     OntologyFKSourceManual,
+		IsDataBacked:   false,
+		IsDefaultJoin:  true,
+		Certified:      true,
+		IsRejected:     true,
+	}
+	fkRaw, err := json.Marshal(fk)
+	require.NoError(t, err)
+	var fkDecoded map[string]any
+	require.NoError(t, json.Unmarshal(fkRaw, &fkDecoded))
+	require.Equal(t, OntologyFKSourceManual, fkDecoded["source_type"])
+	require.Equal(t, true, fkDecoded["certified"])
+	require.Equal(t, true, fkDecoded["is_rejected"])
+
+	fam := OntologyTermFamily{
+		ID:         "fam-1",
+		TenantID:   10,
+		DatabaseID: "db-1",
+		Name:       "orders",
+		Pattern:    "orders_*",
+		TermIDs:    OntologyStringList{"t-1", "t-2"},
+		Certified:  true,
+	}
+	famRaw, err := json.Marshal(fam)
+	require.NoError(t, err)
+	var famDecoded map[string]any
+	require.NoError(t, json.Unmarshal(famRaw, &famDecoded))
+	require.Equal(t, true, famDecoded["certified"])
 }

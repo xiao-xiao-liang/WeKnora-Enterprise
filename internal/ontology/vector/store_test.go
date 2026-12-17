@@ -64,6 +64,7 @@ func TestStore_LiteDegradation(t *testing.T) {
 
 			require.ErrorIs(t, store.DeleteByDatabase(ctx, 1, "db-1"), types.ErrOntologyUnavailable)
 			require.ErrorIs(t, store.DeleteByObjectTypeNotIn(ctx, 1, "db-1", types.OntologyObjectTypeTable, []string{"tbl-1"}), types.ErrOntologyUnavailable)
+			require.ErrorIs(t, store.DeleteByObjectIDs(ctx, 1, "db-1", types.OntologyObjectTypeSQLAttribute, []string{"attr-1"}), types.ErrOntologyUnavailable)
 
 			_, err := store.Search(ctx, []float32{0.1, 0.2}, SearchFilter{TenantID: 1}, 5)
 			require.ErrorIs(t, err, types.ErrOntologyUnavailable)
@@ -84,6 +85,12 @@ func TestStore_ValidationErrors(t *testing.T) {
 	require.Error(t, store.UpsertBatch(ctx, []Record{{TenantID: 1, DatabaseID: "db-1", ObjectType: types.OntologyObjectTypeTable, ObjectID: "t1"}}))
 
 	require.Error(t, store.DeleteByObjectTypeNotIn(ctx, 1, "db-1", "invalid", nil))
+
+	require.Error(t, store.DeleteByObjectIDs(ctx, 0, "db-1", types.OntologyObjectTypeSQLAttribute, []string{"attr-1"}))
+	require.Error(t, store.DeleteByObjectIDs(ctx, 1, "  ", types.OntologyObjectTypeSQLAttribute, []string{"attr-1"}))
+	require.Error(t, store.DeleteByObjectIDs(ctx, 1, "db-1", "invalid", []string{"attr-1"}))
+	require.NoError(t, store.DeleteByObjectIDs(ctx, 1, "db-1", types.OntologyObjectTypeSQLAttribute, nil))
+	require.NoError(t, store.DeleteByObjectIDs(ctx, 1, "db-1", types.OntologyObjectTypeSQLAttribute, []string{"", "   "}))
 
 	_, err := store.Search(ctx, []float32{1}, SearchFilter{}, 5)
 	require.Error(t, err)
@@ -214,6 +221,19 @@ func TestStore_DeleteHelpers(t *testing.T) {
 		WithArgs(uint64(10), "db-1", types.OntologyObjectTypeColumn).
 		WillReturnResult(sqlmock.NewResult(0, 2))
 	require.NoError(t, store.DeleteByObjectTypeNotIn(ctx, 10, "db-1", types.OntologyObjectTypeColumn, nil))
+
+	// DeleteByObjectIDs trims, deduplicates, enforces tenant/database/type isolation, and propagates errors.
+	mock.ExpectExec(`DELETE FROM "ont_embeddings" WHERE tenant_id = \$1 AND database_id = \$2 AND object_type = \$3 AND object_id IN \(\$4,\$5\)`).
+		WithArgs(uint64(10), "db-1", types.OntologyObjectTypeSQLAttribute, "attr-1", "attr-2").
+		WillReturnResult(sqlmock.NewResult(0, 2))
+	require.NoError(t, store.DeleteByObjectIDs(ctx, 10, " db-1 ", types.OntologyObjectTypeSQLAttribute, []string{" attr-1 ", "", "attr-2", "attr-1"}))
+
+	mock.ExpectExec(`DELETE FROM "ont_embeddings" WHERE tenant_id = \$1 AND database_id = \$2 AND object_type = \$3 AND object_id IN \(\$4\)`).
+		WithArgs(uint64(10), "db-1", types.OntologyObjectTypeTerm, "term-1").
+		WillReturnError(errors.New("db delete failure"))
+	err := store.DeleteByObjectIDs(ctx, 10, "db-1", types.OntologyObjectTypeTerm, []string{"term-1"})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "db delete failure")
 
 	require.NoError(t, mock.ExpectationsWereMet())
 }

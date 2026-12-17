@@ -1730,6 +1730,23 @@ func (e *memOntologyEnv) DeleteByObjectTypeNotIn(_ context.Context, tenantID uin
 	return nil
 }
 
+func (e *memOntologyEnv) DeleteByObjectIDs(_ context.Context, tenantID uint64, databaseID, objectType string, objectIDs []string) error {
+	if len(objectIDs) == 0 {
+		return nil
+	}
+	del := stringSet(objectIDs)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for key, rec := range e.embeddings {
+		if rec.TenantID == tenantID && rec.DatabaseID == databaseID && rec.ObjectType == objectType {
+			if _, ok := del[rec.ObjectID]; ok {
+				delete(e.embeddings, key)
+			}
+		}
+	}
+	return nil
+}
+
 func (e *memOntologyEnv) Search(_ context.Context, queryVector []float32, filter vector.SearchFilter, topK int) ([]vector.SearchHit, error) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()

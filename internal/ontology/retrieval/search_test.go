@@ -85,6 +85,9 @@ func (s *stubVectorStore) DeleteByDatabase(ctx context.Context, tenantID uint64,
 func (s *stubVectorStore) DeleteByObjectTypeNotIn(ctx context.Context, tenantID uint64, databaseID, objectType string, keepObjectIDs []string) error {
 	return nil
 }
+func (s *stubVectorStore) DeleteByObjectIDs(ctx context.Context, tenantID uint64, databaseID, objectType string, objectIDs []string) error {
+	return nil
+}
 func (s *stubVectorStore) Search(ctx context.Context, queryVector []float32, filter vector.SearchFilter, topK int) ([]vector.SearchHit, error) {
 	s.calls = append(s.calls, filter)
 	if s.searchFn != nil {

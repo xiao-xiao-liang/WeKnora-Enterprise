@@ -66,6 +66,7 @@ type Store interface {
 	UpsertBatch(ctx context.Context, records []Record) error
 	DeleteByDatabase(ctx context.Context, tenantID uint64, databaseID string, objectTypes ...string) error
 	DeleteByObjectTypeNotIn(ctx context.Context, tenantID uint64, databaseID, objectType string, keepObjectIDs []string) error
+	DeleteByObjectIDs(ctx context.Context, tenantID uint64, databaseID, objectType string, objectIDs []string) error
 	Search(ctx context.Context, queryVector []float32, filter SearchFilter, topK int) ([]SearchHit, error)
 }
 
@@ -263,6 +264,44 @@ func (s *pgStore) DeleteByObjectTypeNotIn(
 	}
 	if err := q.Delete(&ontEmbeddingRow{}).Error; err != nil {
 		return fmt.Errorf("delete stale ontology embeddings: %w", err)
+	}
+	return nil
+}
+
+func (s *pgStore) DeleteByObjectIDs(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, objectType string,
+	objectIDs []string,
+) error {
+	if !s.IsAvailable() {
+		return types.ErrOntologyUnavailable
+	}
+	if tenantID == 0 {
+		return errors.New("delete ontology embeddings: tenant_id is required")
+	}
+	dbID := strings.TrimSpace(databaseID)
+	if dbID == "" {
+		return errors.New("delete ontology embeddings: database_id is required")
+	}
+	objType := strings.TrimSpace(objectType)
+	if !types.IsValidOntologyObjectType(objType) {
+		return fmt.Errorf("invalid ontology object_type %q", objectType)
+	}
+	cleanedIDs := compactUniqueStrings(objectIDs)
+	if len(cleanedIDs) == 0 {
+		return nil
+	}
+	for start := 0; start < len(cleanedIDs); start += defaultUpsertChunkSize {
+		end := start + defaultUpsertChunkSize
+		if end > len(cleanedIDs) {
+			end = len(cleanedIDs)
+		}
+		if err := s.db.WithContext(ctx).
+			Where("tenant_id = ? AND database_id = ? AND object_type = ? AND object_id IN ?", tenantID, dbID, objType, cleanedIDs[start:end]).
+			Delete(&ontEmbeddingRow{}).Error; err != nil {
+			return fmt.Errorf("delete ontology embeddings by object ids: %w", err)
+		}
 	}
 	return nil
 }

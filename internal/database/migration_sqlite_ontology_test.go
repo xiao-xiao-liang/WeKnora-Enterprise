@@ -70,3 +70,25 @@ func TestSQLiteMigrationsExcludeOntologyTables(t *testing.T) {
 		require.Contains(t, pgSQL, table, "PostgreSQL migration 000139 must define %s", table)
 	}
 }
+
+func TestPostgresOntologyV2MigrationFiles(t *testing.T) {
+	repoRoot := sqliteRepoRoot(t)
+
+	upBytes, err := os.ReadFile(filepath.Join(repoRoot, "migrations", "versioned", "000140_ontology_v2.up.sql"))
+	require.NoError(t, err)
+	upSQL := string(upBytes)
+	require.Contains(t, upSQL, "ont_semantic_fks")
+	require.Contains(t, upSQL, "certified BOOLEAN NOT NULL DEFAULT FALSE")
+	require.Contains(t, upSQL, "is_rejected BOOLEAN NOT NULL DEFAULT FALSE")
+	require.Contains(t, upSQL, "ont_term_families")
+	require.Contains(t, upSQL, "idx_ont_semantic_fks_db_flags")
+
+	downBytes, err := os.ReadFile(filepath.Join(repoRoot, "migrations", "versioned", "000140_ontology_v2.down.sql"))
+	require.NoError(t, err)
+	downSQL := string(downBytes)
+	require.Contains(t, downSQL, "DROP INDEX IF EXISTS idx_ont_semantic_fks_db_flags")
+	require.Contains(t, downSQL, "ont_term_families")
+	require.Contains(t, downSQL, "DROP COLUMN IF EXISTS certified")
+	require.Contains(t, downSQL, "ont_semantic_fks")
+	require.Contains(t, downSQL, "DROP COLUMN IF EXISTS is_rejected")
+}
