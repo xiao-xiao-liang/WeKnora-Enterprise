@@ -206,6 +206,11 @@ type OntologySemanticRepository interface {
 	DeleteSemanticFK(ctx context.Context, tenantID uint64, databaseID, fkID string) (hardDeleted bool, updated *types.OntologySemanticFK, err error)
 	ReplaceSemanticFKs(ctx context.Context, tenantID uint64, databaseID string, fks []*types.OntologySemanticFK) error
 	ListSQLAttributes(ctx context.Context, tenantID uint64, databaseID string) ([]*types.OntologySQLAttribute, error)
+	GetSQLAttributeByID(ctx context.Context, tenantID uint64, databaseID, attrID string) (*types.OntologySQLAttribute, error)
+	ListSQLAttributesFiltered(ctx context.Context, tenantID uint64, databaseID, termID, certifiedFilter, search string, page, pageSize int) ([]*types.OntologySQLAttribute, int, error)
+	CreateSQLAttribute(ctx context.Context, attr *types.OntologySQLAttribute) error
+	UpdateSQLAttribute(ctx context.Context, tenantID uint64, databaseID, attrID string, termID, name, description, sqlExpression *string, certified *bool) (*types.OntologySQLAttribute, error)
+	DeleteSQLAttribute(ctx context.Context, tenantID uint64, databaseID, attrID string) error
 }
 
 // OntologyCatalogQuery 描述物理目录树浏览与过滤分页参数。
@@ -293,6 +298,7 @@ type OntologyTermDetailDTO struct {
 	Certified        bool                         `json:"certified"`
 	Tables           []OntologyTermTableRefDTO    `json:"tables"`
 	Attributes       []OntologyColumnAttributeDTO `json:"attributes"`
+	SQLAttributes    []OntologySQLAttributeDTO    `json:"sql_attributes"`
 }
 
 // OntologySemanticFKDTO 描述已确认的语义外键关系及源/目标表列名称。
@@ -511,4 +517,87 @@ type OntologyGovernanceService interface {
 	UpdateTermFamily(ctx context.Context, tenantID uint64, databaseID, familyID string, input *OntologyTermFamilyUpdateInput) (*types.OntologyTermFamily, error)
 	DeleteTermFamily(ctx context.Context, tenantID uint64, databaseID, familyID string) error
 	GetGraph(ctx context.Context, tenantID uint64, databaseID string) (*OntologyGraphDTO, error)
+	ListSQLAttributes(ctx context.Context, tenantID uint64, databaseID string, query *OntologySQLAttributesQuery) (*OntologySQLAttributesDTO, error)
+	CreateSQLAttribute(ctx context.Context, tenantID uint64, databaseID string, input *OntologySQLAttributeCreateInput) (*OntologySQLAttributeMutationResult, error)
+	UpdateSQLAttribute(ctx context.Context, tenantID uint64, databaseID, attrID string, input *OntologySQLAttributeUpdateInput) (*OntologySQLAttributeMutationResult, error)
+	DeleteSQLAttribute(ctx context.Context, tenantID uint64, databaseID, attrID string) (*OntologySyncResult, error)
+	ValidateSQLAttribute(ctx context.Context, tenantID uint64, databaseID string, input *OntologySQLAttributeValidateInput) (*OntologySQLAttributeValidateResult, error)
+}
+
+// OntologySQLAttributeDTO 描述业务术语下沉淀的标准指标口径及其关联术语名称。
+type OntologySQLAttributeDTO struct {
+	ID            string    `json:"id"`
+	TenantID      uint64    `json:"tenant_id,omitempty"`
+	DatabaseID    string    `json:"database_id"`
+	TermID        string    `json:"term_id"`
+	TermName      string    `json:"term_name"`
+	Name          string    `json:"name"`
+	Description   string    `json:"description"`
+	SQLExpression string    `json:"sql_expression"`
+	Certified     bool      `json:"certified"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// OntologySQLAttributeCreateInput 描述新建标准指标口径的入参。
+type OntologySQLAttributeCreateInput struct {
+	TermID        string `json:"term_id"`
+	Name          string `json:"name"`
+	Description   string `json:"description"`
+	SQLExpression string `json:"sql_expression"`
+	Certified     *bool  `json:"certified"`
+}
+
+// OntologySQLAttributeUpdateInput 描述更新或认证标准指标口径的入参。
+type OntologySQLAttributeUpdateInput struct {
+	TermID        *string `json:"term_id"`
+	Name          *string `json:"name"`
+	Description   *string `json:"description"`
+	SQLExpression *string `json:"sql_expression"`
+	Certified     *bool   `json:"certified"`
+}
+
+// OntologySQLAttributeMutationResult 返回新增或更新后的标准指标及即时重向量化结果。
+type OntologySQLAttributeMutationResult struct {
+	SQLAttribute     *OntologySQLAttributeDTO `json:"sql_attribute"`
+	EmbeddingSynced  bool                     `json:"embedding_synced"`
+	EmbeddingWarning string                   `json:"embedding_warning,omitempty"`
+}
+
+// OntologySQLAttributeValidateInput 描述标准指标静态校验与可选只读试跑的入参。
+type OntologySQLAttributeValidateInput struct {
+	TermID        string `json:"term_id"`
+	SQLExpression string `json:"sql_expression"`
+	DryRun        bool   `json:"dry_run"`
+}
+
+// OntologySQLAttributeValidateResult 返回标准指标护栏校验与只读试跑预览结果。
+type OntologySQLAttributeValidateResult struct {
+	Valid             bool             `json:"valid"`
+	Mode              string           `json:"mode"`
+	ReferencedTables  []string         `json:"referenced_tables"`
+	ReferencedColumns []string         `json:"referenced_columns"`
+	Errors            []string         `json:"errors"`
+	PreviewColumns   []string         `json:"preview_columns,omitempty"`
+	PreviewRows      []map[string]any `json:"preview_rows,omitempty"`
+	Truncated        bool             `json:"truncated"`
+	LatencyMs        int64            `json:"latency_ms"`
+}
+
+// OntologySQLAttributesQuery 描述标准指标列表筛选与分页查询参数。
+type OntologySQLAttributesQuery struct {
+	TermID    string `form:"term_id" json:"term_id"`
+	Certified string `form:"certified" json:"certified"`
+	Search    string `form:"search" json:"search"`
+	Page      int    `form:"page" json:"page"`
+	PageSize  int    `form:"page_size" json:"page_size"`
+}
+
+// OntologySQLAttributesDTO 描述分页返回的标准指标列表。
+type OntologySQLAttributesDTO struct {
+	DatabaseID string                    `json:"database_id"`
+	Total      int                       `json:"total"`
+	Page       int                       `json:"page"`
+	PageSize   int                       `json:"page_size"`
+	Items      []OntologySQLAttributeDTO `json:"items"`
 }

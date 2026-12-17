@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -1423,6 +1424,165 @@ func (r *stubServiceSemanticRepo) DeleteSemanticFK(_ context.Context, tenantID u
 		}
 	}
 	return false, nil, types.ErrOntologyObjectNotFound
+}
+
+func (r *stubServiceSemanticRepo) GetSQLAttributeByID(_ context.Context, tenantID uint64, databaseID, attrID string) (*types.OntologySQLAttribute, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, sa := range r.sqlAttrs {
+		if sa != nil && sa.ID == attrID && sa.TenantID == tenantID && sa.DatabaseID == databaseID {
+			cp := *sa
+			return &cp, nil
+		}
+	}
+	return nil, types.ErrOntologyObjectNotFound
+}
+
+func (r *stubServiceSemanticRepo) ListSQLAttributesFiltered(
+	_ context.Context,
+	tenantID uint64,
+	databaseID, termID, certifiedFilter, search string,
+	page, pageSize int,
+) ([]*types.OntologySQLAttribute, int, error) {
+	if !r.available {
+		return nil, 0, types.ErrOntologyUnavailable
+	}
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	termID = strings.TrimSpace(termID)
+	cert := strings.ToLower(strings.TrimSpace(certifiedFilter))
+	q := strings.ToLower(strings.TrimSpace(search))
+
+	var filtered []*types.OntologySQLAttribute
+	for _, sa := range r.sqlAttrs {
+		if sa == nil || sa.TenantID != tenantID || sa.DatabaseID != databaseID {
+			continue
+		}
+		if termID != "" && sa.TermID != termID {
+			continue
+		}
+		if cert == "certified" && !sa.Certified {
+			continue
+		}
+		if cert == "draft" && sa.Certified {
+			continue
+		}
+		if q != "" &&
+			!strings.Contains(strings.ToLower(sa.Name), q) &&
+			!strings.Contains(strings.ToLower(sa.Description), q) &&
+			!strings.Contains(strings.ToLower(sa.SQLExpression), q) {
+			continue
+		}
+		cp := *sa
+		filtered = append(filtered, &cp)
+	}
+	sort.Slice(filtered, func(i, j int) bool {
+		if filtered[i].Certified != filtered[j].Certified {
+			return filtered[i].Certified
+		}
+		if filtered[i].Name != filtered[j].Name {
+			return filtered[i].Name < filtered[j].Name
+		}
+		return filtered[i].ID < filtered[j].ID
+	})
+	total := len(filtered)
+	start := (page - 1) * pageSize
+	if start >= total {
+		return []*types.OntologySQLAttribute{}, total, nil
+	}
+	end := min(start+pageSize, total)
+	return filtered[start:end], total, nil
+}
+
+func (r *stubServiceSemanticRepo) CreateSQLAttribute(_ context.Context, attr *types.OntologySQLAttribute) error {
+	if !r.available {
+		return types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, existing := range r.sqlAttrs {
+		if existing != nil && existing.TermID == attr.TermID && existing.Name == attr.Name {
+			return types.ErrOntologySQLAttributeConflict
+		}
+	}
+	cp := *attr
+	r.sqlAttrs = append(r.sqlAttrs, &cp)
+	return nil
+}
+
+func (r *stubServiceSemanticRepo) UpdateSQLAttribute(
+	_ context.Context,
+	tenantID uint64,
+	databaseID, attrID string,
+	termID, name, description, sqlExpression *string,
+	certified *bool,
+) (*types.OntologySQLAttribute, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var target *types.OntologySQLAttribute
+	for _, sa := range r.sqlAttrs {
+		if sa != nil && sa.ID == attrID && sa.TenantID == tenantID && sa.DatabaseID == databaseID {
+			target = sa
+			break
+		}
+	}
+	if target == nil {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	effTermID := target.TermID
+	if termID != nil {
+		effTermID = *termID
+	}
+	effName := target.Name
+	if name != nil {
+		effName = *name
+	}
+	for _, sa := range r.sqlAttrs {
+		if sa != nil && sa.ID != attrID && sa.TermID == effTermID && sa.Name == effName {
+			return nil, types.ErrOntologySQLAttributeConflict
+		}
+	}
+	target.TermID = effTermID
+	target.Name = effName
+	if description != nil {
+		target.Description = *description
+	}
+	if sqlExpression != nil {
+		target.SQLExpression = *sqlExpression
+	}
+	if certified != nil {
+		target.Certified = *certified
+	}
+	cp := *target
+	return &cp, nil
+}
+
+func (r *stubServiceSemanticRepo) DeleteSQLAttribute(_ context.Context, tenantID uint64, databaseID, attrID string) error {
+	if !r.available {
+		return types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, sa := range r.sqlAttrs {
+		if sa != nil && sa.ID == attrID && sa.TenantID == tenantID && sa.DatabaseID == databaseID {
+			r.sqlAttrs = append(r.sqlAttrs[:i], r.sqlAttrs[i+1:]...)
+			return nil
+		}
+	}
+	return types.ErrOntologyObjectNotFound
 }
 
 type stubServiceDBService struct {

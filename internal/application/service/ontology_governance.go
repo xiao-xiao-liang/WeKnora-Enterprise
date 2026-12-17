@@ -5,14 +5,25 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
+	"unicode"
 
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/ontology/compiler"
+	"github.com/Tencent/WeKnora/internal/ontology/sqlguard"
 	"github.com/Tencent/WeKnora/internal/ontology/vector"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/google/uuid"
+)
+
+const (
+	ontologySQLAttrModeQuery      = "query"
+	ontologySQLAttrModeExpression = "expression"
+	sqlAttributeDryRunMaxRows     = 5
+	sqlAttributeDryRunFetchLimit  = sqlAttributeDryRunMaxRows + 1
+	sqlAttributeDryRunTimeout     = 10 * time.Second
 )
 
 type ontologyGovernanceService struct {
@@ -1105,5 +1116,908 @@ func joinGovernanceWarnings(a, b string) string {
 		return a
 	default:
 		return a + "; " + b
+	}
+}
+
+func (s *ontologyGovernanceService) ListSQLAttributes(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID string,
+	query *interfaces.OntologySQLAttributesQuery,
+) (*interfaces.OntologySQLAttributesDTO, error) {
+	db, err := s.requireDatabase(ctx, tenantID, databaseID)
+	if err != nil {
+		return nil, err
+	}
+
+	termIDFilter := ""
+	certifiedFilter := ""
+	searchFilter := ""
+	page, pageSize := 1, 20
+	if query != nil {
+		termIDFilter = strings.TrimSpace(query.TermID)
+		searchFilter = strings.TrimSpace(query.Search)
+		var filterErr error
+		certifiedFilter, filterErr = normalizeOntologyCertifiedFilter(query.Certified)
+		if filterErr != nil {
+			return nil, filterErr
+		}
+		page, pageSize = normalizeOntologyBrowsePage(query.Page, query.PageSize)
+	}
+
+	attrs, total, err := s.semanticRepo.ListSQLAttributesFiltered(
+		ctx, tenantID, db.ID, termIDFilter, certifiedFilter, searchFilter, page, pageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	terms, err := s.semanticRepo.ListTerms(ctx, tenantID, db.ID)
+	if err != nil {
+		return nil, err
+	}
+	termNameByID := make(map[string]string, len(terms))
+	for _, t := range terms {
+		if t != nil {
+			termNameByID[t.ID] = t.Name
+		}
+	}
+
+	items := make([]interfaces.OntologySQLAttributeDTO, 0, len(attrs))
+	for _, sa := range attrs {
+		if sa == nil {
+			continue
+		}
+		items = append(items, toSQLAttributeDTO(sa, termNameByID[sa.TermID]))
+	}
+
+	return &interfaces.OntologySQLAttributesDTO{
+		DatabaseID: db.ID,
+		Total:      total,
+		Page:       page,
+		PageSize:   pageSize,
+		Items:      items,
+	}, nil
+}
+
+func (s *ontologyGovernanceService) CreateSQLAttribute(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID string,
+	input *interfaces.OntologySQLAttributeCreateInput,
+) (*interfaces.OntologySQLAttributeMutationResult, error) {
+	db, err := s.requireDatabase(ctx, tenantID, databaseID)
+	if err != nil {
+		return nil, err
+	}
+	if input == nil {
+		return nil, apperrors.NewBadRequestError("sql attribute payload is required")
+	}
+	termID := strings.TrimSpace(input.TermID)
+	name := strings.TrimSpace(input.Name)
+	sqlExpr := strings.TrimSpace(input.SQLExpression)
+	if termID == "" || name == "" || sqlExpr == "" {
+		return nil, apperrors.NewBadRequestError("term_id, name and sql_expression are required")
+	}
+
+	term, err := s.semanticRepo.GetTermByID(ctx, tenantID, db.ID, termID)
+	if err != nil {
+		return nil, err
+	}
+
+	valRes, _, err := s.validateSQLAttributeStatic(ctx, db, term.ID, sqlExpr)
+	if err != nil {
+		return nil, err
+	}
+	if !valRes.Valid {
+		return nil, fmt.Errorf("%w: %s", types.ErrOntologyInvalidSQLAttribute, strings.Join(valRes.Errors, "; "))
+	}
+
+	certified := true
+	if input.Certified != nil {
+		certified = *input.Certified
+	}
+	attr := &types.OntologySQLAttribute{
+		ID:            uuid.NewString(),
+		TenantID:      tenantID,
+		DatabaseID:    db.ID,
+		TermID:        term.ID,
+		Name:          name,
+		Description:   strings.TrimSpace(input.Description),
+		SQLExpression: sqlExpr,
+		Certified:     certified,
+	}
+	if err := s.semanticRepo.CreateSQLAttribute(ctx, attr); err != nil {
+		return nil, err
+	}
+
+	text := compiler.FormatSQLAttributeEmbeddingText(term, attr)
+	synced, warning := s.syncRecords(ctx, db, []vector.Record{{
+		TenantID:   tenantID,
+		DatabaseID: db.ID,
+		ObjectType: types.OntologyObjectTypeSQLAttribute,
+		ObjectID:   attr.ID,
+		Content:    text,
+	}})
+
+	dto := toSQLAttributeDTO(attr, term.Name)
+	return &interfaces.OntologySQLAttributeMutationResult{
+		SQLAttribute:     &dto,
+		EmbeddingSynced:  synced,
+		EmbeddingWarning: warning,
+	}, nil
+}
+
+func (s *ontologyGovernanceService) UpdateSQLAttribute(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, attrID string,
+	input *interfaces.OntologySQLAttributeUpdateInput,
+) (*interfaces.OntologySQLAttributeMutationResult, error) {
+	db, err := s.requireDatabase(ctx, tenantID, databaseID)
+	if err != nil {
+		return nil, err
+	}
+	if input == nil {
+		return nil, apperrors.NewBadRequestError("sql attribute governance payload is required")
+	}
+	id := strings.TrimSpace(attrID)
+	if id == "" {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+
+	existing, err := s.semanticRepo.GetSQLAttributeByID(ctx, tenantID, db.ID, id)
+	if err != nil {
+		return nil, err
+	}
+
+	var termIDPtr *string
+	effectiveTermID := existing.TermID
+	if input.TermID != nil {
+		t := strings.TrimSpace(*input.TermID)
+		if t == "" {
+			return nil, apperrors.NewBadRequestError("term_id must not be empty")
+		}
+		termIDPtr = &t
+		effectiveTermID = t
+	}
+
+	var namePtr *string
+	if input.Name != nil {
+		n := strings.TrimSpace(*input.Name)
+		if n == "" {
+			return nil, apperrors.NewBadRequestError("sql attribute name must not be empty")
+		}
+		namePtr = &n
+	}
+
+	var descPtr *string
+	if input.Description != nil {
+		d := strings.TrimSpace(*input.Description)
+		descPtr = &d
+	}
+
+	var sqlExprPtr *string
+	effectiveSQLExpr := existing.SQLExpression
+	if input.SQLExpression != nil {
+		expr := strings.TrimSpace(*input.SQLExpression)
+		if expr == "" {
+			return nil, apperrors.NewBadRequestError("sql_expression must not be empty")
+		}
+		sqlExprPtr = &expr
+		effectiveSQLExpr = expr
+	}
+
+	term, err := s.semanticRepo.GetTermByID(ctx, tenantID, db.ID, effectiveTermID)
+	if err != nil {
+		return nil, err
+	}
+
+	if input.SQLExpression != nil || input.TermID != nil {
+		valRes, _, valErr := s.validateSQLAttributeStatic(ctx, db, term.ID, effectiveSQLExpr)
+		if valErr != nil {
+			return nil, valErr
+		}
+		if !valRes.Valid {
+			return nil, fmt.Errorf("%w: %s", types.ErrOntologyInvalidSQLAttribute, strings.Join(valRes.Errors, "; "))
+		}
+	}
+
+	updated, err := s.semanticRepo.UpdateSQLAttribute(
+		ctx, tenantID, db.ID, id, termIDPtr, namePtr, descPtr, sqlExprPtr, input.Certified,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	text := compiler.FormatSQLAttributeEmbeddingText(term, updated)
+	synced, warning := s.syncRecords(ctx, db, []vector.Record{{
+		TenantID:   tenantID,
+		DatabaseID: db.ID,
+		ObjectType: types.OntologyObjectTypeSQLAttribute,
+		ObjectID:   updated.ID,
+		Content:    text,
+	}})
+
+	dto := toSQLAttributeDTO(updated, term.Name)
+	return &interfaces.OntologySQLAttributeMutationResult{
+		SQLAttribute:     &dto,
+		EmbeddingSynced:  synced,
+		EmbeddingWarning: warning,
+	}, nil
+}
+
+func (s *ontologyGovernanceService) DeleteSQLAttribute(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, attrID string,
+) (*interfaces.OntologySyncResult, error) {
+	db, err := s.requireDatabase(ctx, tenantID, databaseID)
+	if err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(attrID)
+	if id == "" {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if err := s.semanticRepo.DeleteSQLAttribute(ctx, tenantID, db.ID, id); err != nil {
+		return nil, err
+	}
+	synced, warning := s.deleteRecords(ctx, db, types.OntologyObjectTypeSQLAttribute, []string{id})
+	return &interfaces.OntologySyncResult{
+		EmbeddingSynced:  synced,
+		EmbeddingWarning: warning,
+	}, nil
+}
+
+func (s *ontologyGovernanceService) ValidateSQLAttribute(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID string,
+	input *interfaces.OntologySQLAttributeValidateInput,
+) (*interfaces.OntologySQLAttributeValidateResult, error) {
+	db, err := s.requireDatabase(ctx, tenantID, databaseID)
+	if err != nil {
+		return nil, err
+	}
+	if input == nil {
+		return nil, apperrors.NewBadRequestError("sql attribute validation payload is required")
+	}
+
+	termID := strings.TrimSpace(input.TermID)
+	sqlExpr := strings.TrimSpace(input.SQLExpression)
+	valRes, dryRunSQL, err := s.validateSQLAttributeStatic(ctx, db, termID, sqlExpr)
+	if err != nil {
+		return nil, err
+	}
+
+	if input.DryRun && valRes.Valid {
+		if s.dbSvc == nil {
+			valRes.Valid = false
+			valRes.Errors = append(valRes.Errors, "database connector service is unavailable")
+			return valRes, nil
+		}
+		conn, openErr := s.dbSvc.OpenConnector(ctx, tenantID, db.ID)
+		if openErr != nil {
+			valRes.Valid = false
+			valRes.Errors = append(valRes.Errors, redactOntologySecrets(openErr.Error(), db.ConnectionCiphertext))
+			return valRes, nil
+		}
+		defer func() { _ = conn.Close() }()
+
+		startedAt := time.Now()
+		qRes, execErr := conn.ExecuteReadOnly(ctx, dryRunSQL, sqlAttributeDryRunTimeout, sqlAttributeDryRunMaxRows)
+		valRes.LatencyMs = time.Since(startedAt).Milliseconds()
+		if execErr != nil {
+			valRes.Valid = false
+			valRes.Errors = append(valRes.Errors, redactOntologySecrets(execErr.Error(), db.ConnectionCiphertext))
+			return valRes, nil
+		}
+		if qRes != nil {
+			valRes.PreviewColumns = append([]string{}, qRes.Columns...)
+			rows := qRes.Rows
+			truncated := qRes.Truncated
+			if len(rows) > sqlAttributeDryRunMaxRows {
+				rows = rows[:sqlAttributeDryRunMaxRows]
+				truncated = true
+			}
+			valRes.PreviewRows = rows
+			valRes.Truncated = truncated
+		}
+	}
+
+	return valRes, nil
+}
+
+func (s *ontologyGovernanceService) validateSQLAttributeStatic(
+	ctx context.Context,
+	db *types.OntologyDatabase,
+	termID, rawExpr string,
+) (*interfaces.OntologySQLAttributeValidateResult, string, error) {
+	trimmed := strings.TrimSpace(rawExpr)
+	res := &interfaces.OntologySQLAttributeValidateResult{
+		Valid:             false,
+		Mode:              ontologySQLAttrModeExpression,
+		ReferencedTables:  []string{},
+		ReferencedColumns: []string{},
+		Errors:            []string{},
+	}
+	if trimmed == "" {
+		res.Errors = append(res.Errors, "sql_expression is required")
+		return res, "", nil
+	}
+
+	dialect, err := sqlguard.NormalizeDialect(db.Dialect)
+	if err != nil {
+		res.Errors = append(res.Errors, err.Error())
+		return res, "", nil
+	}
+	mode := classifySQLAttributeMode(dialect, trimmed)
+	res.Mode = mode
+
+	if termID != "" {
+		if _, err := s.semanticRepo.GetTermByID(ctx, db.TenantID, db.ID, termID); err != nil {
+			return nil, "", err
+		}
+	}
+
+	catalog, schemaByID, tables, err := s.buildSQLGuardCatalog(ctx, db.TenantID, db.ID)
+	if err != nil {
+		return nil, "", err
+	}
+
+	var probeSQL string
+	var dryRunSQL string
+	if mode == ontologySQLAttrModeQuery {
+		probeSQL = trimmed
+		inner := stripTrailingSQLSemicolon(dialect, trimmed)
+		if inner == "" {
+			res.Errors = append(res.Errors, "sql_expression is required")
+			return res, "", nil
+		}
+		dryRunSQL = fmt.Sprintf("SELECT * FROM (\n%s\n) AS _ont_metric_preview LIMIT %d", inner, sqlAttributeDryRunFetchLimit)
+	} else {
+		if termID == "" {
+			res.Errors = append(res.Errors, "term_id is required when validating an SQL metric expression")
+			return res, "", nil
+		}
+		anchorSchema, anchorTable, anchorErr := s.resolveTermAnchorTable(ctx, db.TenantID, db.ID, termID, schemaByID, tables)
+		if anchorErr != nil {
+			return nil, "", anchorErr
+		}
+		if anchorTable == nil {
+			res.Errors = append(res.Errors, "term has no linked physical table to validate expression; link a table or provide a full SELECT query")
+			return res, "", nil
+		}
+		qualifiedTable := sqlguard.QuoteQualifiedTable(dialect, anchorSchema, anchorTable.Name)
+		probeSQL = fmt.Sprintf("SELECT (\n%s\n) AS metric_value FROM %s LIMIT 1", trimmed, qualifiedTable)
+		dryRunSQL = fmt.Sprintf("SELECT (\n%s\n) AS metric_value FROM %s LIMIT %d", trimmed, qualifiedTable, sqlAttributeDryRunFetchLimit)
+	}
+
+	checkRes := sqlguard.CheckCatalog(dialect, probeSQL, catalog, nil)
+	if checkRes == nil {
+		res.Errors = append(res.Errors, "sql validation failed")
+		return res, "", nil
+	}
+	if len(checkRes.Problems) > 0 {
+		res.Errors = append(res.Errors, checkRes.Problems...)
+		return res, "", nil
+	}
+
+	if checkRes.Query != nil {
+		res.ReferencedTables, res.ReferencedColumns = extractReferencedPhysicalTablesAndColumns(checkRes.Query, catalog)
+	}
+	res.Valid = true
+	return res, dryRunSQL, nil
+}
+
+func (s *ontologyGovernanceService) buildSQLGuardCatalog(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID string,
+) (*sqlguard.StaticCatalog, map[string]string, []*types.OntologyTable, error) {
+	schemas, err := s.catalogRepo.ListSchemas(ctx, tenantID, databaseID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	tables, err := s.catalogRepo.ListTables(ctx, tenantID, databaseID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	cols, err := s.catalogRepo.ListColumnsByDatabase(ctx, tenantID, databaseID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	schemaByID := make(map[string]string, len(schemas))
+	for _, sc := range schemas {
+		if sc != nil {
+			schemaByID[sc.ID] = sc.Name
+		}
+	}
+	colsByTable := make(map[string][]string, len(tables))
+	for _, col := range cols {
+		if col != nil {
+			colsByTable[col.TableID] = append(colsByTable[col.TableID], col.Name)
+		}
+	}
+
+	catalog := sqlguard.NewStaticCatalog()
+	for _, tbl := range tables {
+		if tbl == nil {
+			continue
+		}
+		catalog.AddTable(schemaByID[tbl.SchemaID], tbl.Name, colsByTable[tbl.ID])
+	}
+	return catalog, schemaByID, tables, nil
+}
+
+func (s *ontologyGovernanceService) resolveTermAnchorTable(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, termID string,
+	schemaByID map[string]string,
+	tables []*types.OntologyTable,
+) (string, *types.OntologyTable, error) {
+	tableTerms, err := s.semanticRepo.ListTableTerms(ctx, tenantID, databaseID)
+	if err != nil {
+		return "", nil, err
+	}
+	tableByID := make(map[string]*types.OntologyTable, len(tables))
+	for _, tbl := range tables {
+		if tbl != nil && tbl.DatabaseID == databaseID {
+			tableByID[tbl.ID] = tbl
+		}
+	}
+
+	type candidate struct {
+		schema string
+		table  *types.OntologyTable
+	}
+	var candidates []candidate
+	for _, tt := range tableTerms {
+		if tt == nil || tt.TermID != termID {
+			continue
+		}
+		tbl := tableByID[tt.TableID]
+		if tbl == nil {
+			continue
+		}
+		candidates = append(candidates, candidate{
+			schema: schemaByID[tbl.SchemaID],
+			table:  tbl,
+		})
+	}
+	if len(candidates) == 0 {
+		return "", nil, nil
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].table.IsJunctionTable != candidates[j].table.IsJunctionTable {
+			return !candidates[i].table.IsJunctionTable
+		}
+		if candidates[i].schema != candidates[j].schema {
+			return candidates[i].schema < candidates[j].schema
+		}
+		if candidates[i].table.Name != candidates[j].table.Name {
+			return candidates[i].table.Name < candidates[j].table.Name
+		}
+		return candidates[i].table.ID < candidates[j].table.ID
+	})
+	return candidates[0].schema, candidates[0].table, nil
+}
+
+func classifySQLAttributeMode(dialect sqlguard.Dialect, raw string) string {
+	trimmed := skipLeadingSQLCommentsAndSpace(dialect, raw)
+	if trimmed == "" {
+		return ontologySQLAttrModeExpression
+	}
+	end := 0
+	for end < len(trimmed) {
+		r := rune(trimmed[end])
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' {
+			end++
+			continue
+		}
+		break
+	}
+	if end == 0 {
+		return ontologySQLAttrModeExpression
+	}
+	firstWord := strings.ToUpper(trimmed[:end])
+	switch firstWord {
+	case "SELECT", "WITH",
+		"INSERT", "UPDATE", "DELETE", "MERGE",
+		"CREATE", "DROP", "ALTER", "TRUNCATE",
+		"GRANT", "REVOKE", "COPY", "CALL", "EXEC", "EXECUTE":
+		return ontologySQLAttrModeQuery
+	default:
+		return ontologySQLAttrModeExpression
+	}
+}
+
+func skipLeadingSQLCommentsAndSpace(dialect sqlguard.Dialect, s string) string {
+	for {
+		s = strings.TrimSpace(s)
+		switch {
+		case isDashLineCommentStart(dialect, s, 0):
+			if nl := strings.IndexByte(s, '\n'); nl >= 0 {
+				s = s[nl+1:]
+			} else {
+				return ""
+			}
+		case dialect == sqlguard.DialectMySQL && strings.HasPrefix(s, "#"):
+			if nl := strings.IndexByte(s, '\n'); nl >= 0 {
+				s = s[nl+1:]
+			} else {
+				return ""
+			}
+		case strings.HasPrefix(s, "/*"):
+			endIdx, closed := findBlockCommentEnd(dialect, s, 0)
+			if !closed {
+				return ""
+			}
+			s = s[endIdx:]
+		default:
+			return s
+		}
+	}
+}
+
+func stripTrailingSQLSemicolon(dialect sqlguard.Dialect, sql string) string {
+	n := len(sql)
+	for i := 0; i < n; {
+		ch := sql[i]
+		switch {
+		case isDashLineCommentStart(dialect, sql, i):
+			nl := strings.IndexByte(sql[i+2:], '\n')
+			if nl < 0 {
+				return strings.TrimSpace(sql)
+			}
+			i += 2 + nl + 1
+		case ch == '#' && dialect == sqlguard.DialectMySQL:
+			nl := strings.IndexByte(sql[i+1:], '\n')
+			if nl < 0 {
+				return strings.TrimSpace(sql)
+			}
+			i += 1 + nl + 1
+		case ch == '/' && i+1 < n && sql[i+1] == '*':
+			endIdx, closed := findBlockCommentEnd(dialect, sql, i)
+			if !closed {
+				return strings.TrimSpace(sql)
+			}
+			i = endIdx
+		case ch == '\'' || ch == '"' || ch == '`':
+			quote := ch
+			allowBackslash := (dialect == sqlguard.DialectMySQL && (quote == '\'' || quote == '"')) ||
+				(dialect == sqlguard.DialectPostgres && quote == '\'' && isPostgresEscapeStringStart(sql, i))
+			j := i + 1
+			for j < n {
+				c := sql[j]
+				if allowBackslash && c == '\\' {
+					j += 2
+					continue
+				}
+				if c == quote {
+					if j+1 < n && sql[j+1] == quote {
+						j += 2
+						continue
+					}
+					j++
+					break
+				}
+				j++
+			}
+			i = j
+		case ch == '$' && dialect == sqlguard.DialectPostgres:
+			if tagEnd := matchDollarQuoteTag(sql, i); tagEnd > i {
+				tag := sql[i : tagEnd+1]
+				if closeIdx := strings.Index(sql[tagEnd+1:], tag); closeIdx >= 0 {
+					i = tagEnd + 1 + closeIdx + len(tag)
+					continue
+				}
+			}
+			i++
+		case ch == ';':
+			return strings.TrimSpace(sql[:i])
+		default:
+			i++
+		}
+	}
+	return strings.TrimSpace(sql)
+}
+
+func findBlockCommentEnd(dialect sqlguard.Dialect, sql string, start int) (int, bool) {
+	n := len(sql)
+	if start+1 >= n || sql[start] != '/' || sql[start+1] != '*' {
+		return start, false
+	}
+	depth := 1
+	j := start + 2
+	for j < n && depth > 0 {
+		if dialect == sqlguard.DialectPostgres && sql[j] == '/' && j+1 < n && sql[j+1] == '*' {
+			depth++
+			j += 2
+			continue
+		}
+		if sql[j] == '*' && j+1 < n && sql[j+1] == '/' {
+			depth--
+			j += 2
+			continue
+		}
+		j++
+	}
+	if depth > 0 {
+		return n, false
+	}
+	return j, true
+}
+
+func isPostgresEscapeStringStart(sql string, quoteIdx int) bool {
+	if quoteIdx <= 0 {
+		return false
+	}
+	prev := sql[quoteIdx-1]
+	if prev != 'e' && prev != 'E' {
+		return false
+	}
+	if quoteIdx == 1 {
+		return true
+	}
+	before := sql[quoteIdx-2]
+	isIdent := (before >= 'a' && before <= 'z') || (before >= 'A' && before <= 'Z') ||
+		(before >= '0' && before <= '9') || before == '_' || before == '$'
+	return !isIdent
+}
+
+func isDashLineCommentStart(dialect sqlguard.Dialect, sql string, i int) bool {
+	if i < 0 || i+1 >= len(sql) || sql[i] != '-' || sql[i+1] != '-' {
+		return false
+	}
+	if dialect != sqlguard.DialectMySQL {
+		return true
+	}
+	if i+2 == len(sql) {
+		return true
+	}
+	return sql[i+2] <= 0x20
+}
+
+func matchDollarQuoteTag(sql string, start int) int {
+	if start >= len(sql) || sql[start] != '$' {
+		return -1
+	}
+	for i := start + 1; i < len(sql); i++ {
+		c := sql[i]
+		if c == '$' {
+			return i
+		}
+		if i == start+1 {
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
+				return -1
+			}
+		} else if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+			return -1
+		}
+	}
+	return -1
+}
+
+type refPhysicalTableEntry struct {
+	qualifiedName string
+	columns       []string
+}
+
+type refScopeEnv struct {
+	parent         *refScopeEnv
+	tablesByKey    map[string]refPhysicalTableEntry
+	physicalList   []refPhysicalTableEntry
+	derivedAliases map[string]struct{}
+}
+
+func extractReferencedPhysicalTablesAndColumns(q *sqlguard.ParsedQuery, catalog sqlguard.Catalog) ([]string, []string) {
+	if q == nil || q.RootScope == nil {
+		return []string{}, []string{}
+	}
+	globalDerived := q.AllDerivedNames()
+	seenTables := make(map[string]struct{})
+	seenCols := make(map[string]struct{})
+	tables := make([]string, 0)
+	columns := make([]string, 0)
+
+	addTable := func(name string) {
+		trimmed := strings.TrimSpace(name)
+		if trimmed == "" {
+			return
+		}
+		key := strings.ToLower(trimmed)
+		if _, ok := seenTables[key]; ok {
+			return
+		}
+		seenTables[key] = struct{}{}
+		tables = append(tables, trimmed)
+	}
+	addCol := func(qualifiedTable, colName string) {
+		if strings.TrimSpace(qualifiedTable) == "" || strings.TrimSpace(colName) == "" {
+			return
+		}
+		full := qualifiedTable + "." + colName
+		key := strings.ToLower(full)
+		if _, ok := seenCols[key]; ok {
+			return
+		}
+		seenCols[key] = struct{}{}
+		columns = append(columns, full)
+	}
+
+	var walk func(scope *sqlguard.SelectScope, outer *refScopeEnv)
+	walk = func(scope *sqlguard.SelectScope, outer *refScopeEnv) {
+		if scope == nil {
+			return
+		}
+		for _, cte := range scope.CTEs {
+			walk(cte.Scope, nil)
+		}
+		if scope.IsSetOp {
+			for _, branch := range scope.SetOpBranches {
+				walk(branch, outer)
+			}
+			return
+		}
+
+		env := &refScopeEnv{
+			parent:         outer,
+			tablesByKey:    make(map[string]refPhysicalTableEntry),
+			derivedAliases: make(map[string]struct{}),
+		}
+
+		for _, src := range scope.AllSources() {
+			if src.IsDerived {
+				if alias := strings.ToLower(strings.TrimSpace(src.Alias)); alias != "" {
+					env.derivedAliases[alias] = struct{}{}
+				}
+				walk(src.Subquery, nil)
+				continue
+			}
+			lowerName := strings.ToLower(strings.TrimSpace(src.Name))
+			lowerEffective := strings.ToLower(strings.TrimSpace(src.EffectiveName()))
+			_, matchesDerived := globalDerived[lowerName]
+			if src.IsCTE || (src.Schema == "" && src.Catalog == "" && matchesDerived) {
+				if lowerEffective != "" {
+					env.derivedAliases[lowerEffective] = struct{}{}
+				}
+				continue
+			}
+			if !src.IsPhysical() {
+				continue
+			}
+
+			qName := src.QualifiedName()
+			addTable(qName)
+
+			var catCols []string
+			if catalog != nil {
+				catCols, _ = catalog.TableColumns(src.Schema, src.Name)
+			}
+			entry := refPhysicalTableEntry{
+				qualifiedName: qName,
+				columns:       catCols,
+			}
+			env.physicalList = append(env.physicalList, entry)
+			if lowerEffective != "" {
+				env.tablesByKey[lowerEffective] = entry
+			}
+			if lowerName != "" {
+				if _, exists := env.tablesByKey[lowerName]; !exists {
+					env.tablesByKey[lowerName] = entry
+				}
+			}
+		}
+
+		for _, j := range scope.Joins {
+			if !j.Right.IsPhysical() || len(j.UsingColumns) == 0 {
+				continue
+			}
+			lowerEff := strings.ToLower(strings.TrimSpace(j.Right.EffectiveName()))
+			rightEntry, ok := env.tablesByKey[lowerEff]
+			if !ok {
+				continue
+			}
+			for _, ucol := range j.UsingColumns {
+				if canon, found := findCanonicalColumnName(rightEntry.columns, ucol); found {
+					addCol(rightEntry.qualifiedName, canon)
+				}
+				for _, phys := range env.physicalList {
+					if phys.qualifiedName == rightEntry.qualifiedName {
+						continue
+					}
+					if canon, found := findCanonicalColumnName(phys.columns, ucol); found {
+						addCol(phys.qualifiedName, canon)
+					}
+				}
+			}
+		}
+
+		outputAliases := scope.OutputAliases()
+		for _, col := range scope.Columns {
+			if col.IsStar || strings.TrimSpace(col.Name) == "" || col.Name == "*" {
+				continue
+			}
+			lowerCol := strings.ToLower(strings.TrimSpace(col.Name))
+			lowerQual := strings.ToLower(strings.TrimSpace(col.Table))
+
+			if lowerQual != "" {
+				for cur := env; cur != nil; cur = cur.parent {
+					if _, isDerived := cur.derivedAliases[lowerQual]; isDerived {
+						break
+					}
+					if entry, found := cur.tablesByKey[lowerQual]; found {
+						if canon, ok := findCanonicalColumnName(entry.columns, col.Name); ok {
+							addCol(entry.qualifiedName, canon)
+						}
+						break
+					}
+				}
+				continue
+			}
+
+			if col.Clause == sqlguard.ClauseOrderBy || col.Clause == sqlguard.ClauseGroupBy ||
+				col.Clause == sqlguard.ClauseHaving || col.Clause == sqlguard.ClauseUnknown {
+				if _, isOutAlias := outputAliases[lowerCol]; isOutAlias {
+					continue
+				}
+			}
+
+			for cur := env; cur != nil; cur = cur.parent {
+				matchedInScope := false
+				for _, entry := range cur.physicalList {
+					if canon, ok := findCanonicalColumnName(entry.columns, col.Name); ok {
+						addCol(entry.qualifiedName, canon)
+						matchedInScope = true
+					}
+				}
+				if matchedInScope {
+					break
+				}
+			}
+		}
+
+		for _, sub := range scope.Subqueries {
+			walk(sub, env)
+		}
+	}
+
+	walk(q.RootScope, nil)
+	return tables, columns
+}
+
+func findCanonicalColumnName(cols []string, target string) (string, bool) {
+	trimmed := strings.TrimSpace(target)
+	if trimmed == "" {
+		return "", false
+	}
+	for _, c := range cols {
+		if strings.EqualFold(c, trimmed) {
+			return c, true
+		}
+	}
+	return "", false
+}
+
+func toSQLAttributeDTO(sa *types.OntologySQLAttribute, termName string) interfaces.OntologySQLAttributeDTO {
+	if sa == nil {
+		return interfaces.OntologySQLAttributeDTO{}
+	}
+	return interfaces.OntologySQLAttributeDTO{
+		ID:            sa.ID,
+		TenantID:      sa.TenantID,
+		DatabaseID:    sa.DatabaseID,
+		TermID:        sa.TermID,
+		TermName:      termName,
+		Name:          sa.Name,
+		Description:   sa.Description,
+		SQLExpression: sa.SQLExpression,
+		Certified:     sa.Certified,
+		CreatedAt:     sa.CreatedAt,
+		UpdatedAt:     sa.UpdatedAt,
 	}
 }

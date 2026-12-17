@@ -508,6 +508,14 @@ func TestOntologySemanticRepository_LiteDegradation(t *testing.T) {
 	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
 	_, _, err = repo.DeleteSemanticFK(ctx, 1, "db-1", "fk-1")
 	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+	_, err = repo.GetSQLAttributeByID(ctx, 1, "db-1", "sa-1")
+	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+	_, _, err = repo.ListSQLAttributesFiltered(ctx, 1, "db-1", "", "", "", 1, 20)
+	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+	require.ErrorIs(t, repo.CreateSQLAttribute(ctx, &types.OntologySQLAttribute{TenantID: 1, DatabaseID: "db-1", TermID: "t-1", Name: "n", SQLExpression: "COUNT(*)"}), types.ErrOntologyUnavailable)
+	_, err = repo.UpdateSQLAttribute(ctx, 1, "db-1", "sa-1", nil, nil, nil, nil, nil)
+	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+	require.ErrorIs(t, repo.DeleteSQLAttribute(ctx, 1, "db-1", "sa-1"), types.ErrOntologyUnavailable)
 }
 
 func TestOntologySemanticRepository_PostgresOperations(t *testing.T) {
@@ -967,6 +975,81 @@ func TestOntologyGovernanceRepositories_PostgresOperations(t *testing.T) {
 			WithArgs("fam-1", uint64(42), "db-other").
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		require.ErrorIs(t, repo.DeleteTermFamily(ctx, 42, "db-other", "fam-1"), types.ErrOntologyObjectNotFound)
+
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("SQL attribute repository methods enforce scoping, filters, and conflict mapping", func(t *testing.T) {
+		db, mock := newOntologyPostgresMockDB(t)
+		repo := NewOntologySemanticRepository(db)
+
+		// GetSQLAttributeByID cross-DB not found
+		mock.ExpectQuery(`SELECT \* FROM "ont_sql_attributes" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3`).
+			WithArgs("sa-1", uint64(42), "db-other", 1).
+			WillReturnError(gorm.ErrRecordNotFound)
+		_, err := repo.GetSQLAttributeByID(ctx, 42, "db-other", "sa-1")
+		require.ErrorIs(t, err, types.ErrOntologyObjectNotFound)
+
+		// CreateSQLAttribute conflict mapping
+		mock.ExpectExec(`INSERT INTO "ont_sql_attributes"`).
+			WillReturnError(errors.New(`ERROR: duplicate key value violates unique constraint "uq_ont_sql_attributes_term_name" (SQLSTATE 23505)`))
+		err = repo.CreateSQLAttribute(ctx, &types.OntologySQLAttribute{
+			ID:            "sa-1",
+			TenantID:      42,
+			DatabaseID:    "db-1",
+			TermID:        "term-1",
+			Name:          "gmv",
+			SQLExpression: "SUM(amount)",
+		})
+		require.ErrorIs(t, err, types.ErrOntologySQLAttributeConflict)
+
+		// ListSQLAttributesFiltered with term_id, certified, search, pagination
+		mock.ExpectQuery(`SELECT count\(\*\) FROM "ont_sql_attributes" WHERE \(tenant_id = \$1 AND database_id = \$2\) AND term_id = \$3 AND certified = \$4 AND \(LOWER\(name\) LIKE \$5 ESCAPE '\\' OR LOWER\(description\) LIKE \$6 ESCAPE '\\' OR LOWER\(sql_expression\) LIKE \$7 ESCAPE '\\'\)`).
+			WithArgs(uint64(42), "db-1", "term-1", true, "%gmv\\%%", "%gmv\\%%", "%gmv\\%%").
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+		mock.ExpectQuery(`SELECT \* FROM "ont_sql_attributes" WHERE \(tenant_id = \$1 AND database_id = \$2\) AND term_id = \$3 AND certified = \$4 AND \(LOWER\(name\) LIKE \$5 ESCAPE '\\' OR LOWER\(description\) LIKE \$6 ESCAPE '\\' OR LOWER\(sql_expression\) LIKE \$7 ESCAPE '\\'\) ORDER BY certified DESC, name ASC, id ASC LIMIT \$8`).
+			WithArgs(uint64(42), "db-1", "term-1", true, "%gmv\\%%", "%gmv\\%%", "%gmv\\%%", 10).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "term_id", "name", "sql_expression", "certified"}).
+				AddRow("sa-1", uint64(42), "db-1", "term-1", "gmv%", "SUM(amount)", true))
+		items, total, err := repo.ListSQLAttributesFiltered(ctx, 42, "db-1", "term-1", "certified", "GMV%", 1, 10)
+		require.NoError(t, err)
+		require.Equal(t, 1, total)
+		require.Len(t, items, 1)
+		require.Equal(t, "gmv%", items[0].Name)
+
+		// UpdateSQLAttribute succeeds and reloads
+		certTrue := true
+		newName := "net_gmv"
+		mock.ExpectExec(`UPDATE "ont_sql_attributes" SET "certified"=\$1,"name"=\$2,"updated_at"=\$3 WHERE id = \$4 AND tenant_id = \$5 AND database_id = \$6`).
+			WithArgs(true, "net_gmv", sqlmock.AnyArg(), "sa-1", uint64(42), "db-1").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT \* FROM "ont_sql_attributes" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3`).
+			WithArgs("sa-1", uint64(42), "db-1", 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "term_id", "name", "certified"}).
+				AddRow("sa-1", uint64(42), "db-1", "term-1", "net_gmv", true))
+		updatedSA, err := repo.UpdateSQLAttribute(ctx, 42, "db-1", "sa-1", nil, &newName, nil, nil, &certTrue)
+		require.NoError(t, err)
+		require.Equal(t, "net_gmv", updatedSA.Name)
+		require.True(t, updatedSA.Certified)
+
+		// UpdateSQLAttribute cross-DB not found
+		mock.ExpectExec(`UPDATE "ont_sql_attributes" SET "name"=\$1,"updated_at"=\$2 WHERE id = \$3 AND tenant_id = \$4 AND database_id = \$5`).
+			WithArgs("x", sqlmock.AnyArg(), "sa-1", uint64(42), "db-other").
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		xName := "x"
+		_, err = repo.UpdateSQLAttribute(ctx, 42, "db-other", "sa-1", nil, &xName, nil, nil, nil)
+		require.ErrorIs(t, err, types.ErrOntologyObjectNotFound)
+
+		// DeleteSQLAttribute cross-DB not found then success
+		mock.ExpectExec(`DELETE FROM "ont_sql_attributes" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3`).
+			WithArgs("sa-1", uint64(42), "db-other").
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		require.ErrorIs(t, repo.DeleteSQLAttribute(ctx, 42, "db-other", "sa-1"), types.ErrOntologyObjectNotFound)
+
+		mock.ExpectExec(`DELETE FROM "ont_sql_attributes" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3`).
+			WithArgs("sa-1", uint64(42), "db-1").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		require.NoError(t, repo.DeleteSQLAttribute(ctx, 42, "db-1", "sa-1"))
 
 		require.NoError(t, mock.ExpectationsWereMet())
 	})

@@ -1807,6 +1807,97 @@ func (e *memOntologyEnv) ListSQLAttributes(_ context.Context, tenantID uint64, d
 	return out, nil
 }
 
+func (e *memOntologyEnv) GetSQLAttributeByID(_ context.Context, tenantID uint64, databaseID, attrID string) (*types.OntologySQLAttribute, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	for _, sa := range e.sqlAttrs {
+		if sa.ID == attrID && sa.TenantID == tenantID && sa.DatabaseID == databaseID {
+			cp := *sa
+			return &cp, nil
+		}
+	}
+	return nil, types.ErrOntologyObjectNotFound
+}
+
+func (e *memOntologyEnv) ListSQLAttributesFiltered(_ context.Context, tenantID uint64, databaseID, termID, certifiedFilter, search string, page, pageSize int) ([]*types.OntologySQLAttribute, int, error) {
+	all, err := e.ListSQLAttributes(context.Background(), tenantID, databaseID)
+	if err != nil {
+		return nil, 0, err
+	}
+	var filtered []*types.OntologySQLAttribute
+	for _, sa := range all {
+		if termID != "" && sa.TermID != termID {
+			continue
+		}
+		if certifiedFilter == "certified" && !sa.Certified {
+			continue
+		}
+		if certifiedFilter == "draft" && sa.Certified {
+			continue
+		}
+		if search != "" {
+			q := strings.ToLower(strings.TrimSpace(search))
+			if !strings.Contains(strings.ToLower(sa.Name), q) &&
+				!strings.Contains(strings.ToLower(sa.Description), q) &&
+				!strings.Contains(strings.ToLower(sa.SQLExpression), q) {
+				continue
+			}
+		}
+		filtered = append(filtered, sa)
+	}
+	return filtered, len(filtered), nil
+}
+
+func (e *memOntologyEnv) CreateSQLAttribute(_ context.Context, attr *types.OntologySQLAttribute) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, sa := range e.sqlAttrs {
+		if sa.TermID == attr.TermID && sa.Name == attr.Name {
+			return types.ErrOntologySQLAttributeConflict
+		}
+	}
+	cp := *attr
+	e.sqlAttrs[cp.ID] = &cp
+	return nil
+}
+
+func (e *memOntologyEnv) UpdateSQLAttribute(_ context.Context, tenantID uint64, databaseID, attrID string, termID, name, description, sqlExpression *string, certified *bool) (*types.OntologySQLAttribute, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	sa, ok := e.sqlAttrs[attrID]
+	if !ok || sa.TenantID != tenantID || sa.DatabaseID != databaseID {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if termID != nil {
+		sa.TermID = *termID
+	}
+	if name != nil {
+		sa.Name = *name
+	}
+	if description != nil {
+		sa.Description = *description
+	}
+	if sqlExpression != nil {
+		sa.SQLExpression = *sqlExpression
+	}
+	if certified != nil {
+		sa.Certified = *certified
+	}
+	cp := *sa
+	return &cp, nil
+}
+
+func (e *memOntologyEnv) DeleteSQLAttribute(_ context.Context, tenantID uint64, databaseID, attrID string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	sa, ok := e.sqlAttrs[attrID]
+	if !ok || sa.TenantID != tenantID || sa.DatabaseID != databaseID {
+		return types.ErrOntologyObjectNotFound
+	}
+	delete(e.sqlAttrs, attrID)
+	return nil
+}
+
 func (e *memOntologyEnv) GetTermByID(_ context.Context, tenantID uint64, databaseID, termID string) (*types.OntologyTerm, error) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()

@@ -498,6 +498,10 @@ func (s *ontologyCompileService) GetTerms(
 	if err != nil {
 		return nil, err
 	}
+	sqlAttrs, err := semRepo.ListSQLAttributes(ctx, tenantID, db.ID)
+	if err != nil {
+		return nil, err
+	}
 
 	schemaByID := make(map[string]*types.OntologySchema, len(schemas))
 	for _, sc := range schemas {
@@ -572,6 +576,20 @@ func (s *ontologyCompileService) GetTerms(
 		})
 	}
 
+	termNameByID := make(map[string]string, len(terms))
+	for _, term := range terms {
+		if term != nil {
+			termNameByID[term.ID] = term.Name
+		}
+	}
+	sqlAttrsByTerm := make(map[string][]interfaces.OntologySQLAttributeDTO)
+	for _, sa := range sqlAttrs {
+		if sa == nil {
+			continue
+		}
+		sqlAttrsByTerm[sa.TermID] = append(sqlAttrsByTerm[sa.TermID], toSQLAttributeDTO(sa, termNameByID[sa.TermID]))
+	}
+
 	searchFilter := ""
 	certifiedFilter := ""
 	page, pageSize := 1, defaultOntologyBrowsePageSize
@@ -596,7 +614,7 @@ func (s *ontologyCompileService) GetTerms(
 		if certifiedFilter == "draft" && term.Certified {
 			continue
 		}
-		if searchFilter != "" && !termMatchesSearch(term, attrsByTerm[term.ID], searchFilter) {
+		if searchFilter != "" && !termMatchesSearch(term, attrsByTerm[term.ID], sqlAttrsByTerm[term.ID], searchFilter) {
 			continue
 		}
 		filteredTerms = append(filteredTerms, term)
@@ -619,6 +637,10 @@ func (s *ontologyCompileService) GetTerms(
 		if tAttrs == nil {
 			tAttrs = []interfaces.OntologyColumnAttributeDTO{}
 		}
+		tSQLAttrs := sqlAttrsByTerm[term.ID]
+		if tSQLAttrs == nil {
+			tSQLAttrs = []interfaces.OntologySQLAttributeDTO{}
+		}
 		termDTOs = append(termDTOs, interfaces.OntologyTermDetailDTO{
 			ID:               term.ID,
 			Name:             term.Name,
@@ -629,6 +651,7 @@ func (s *ontologyCompileService) GetTerms(
 			Certified:        term.Certified,
 			Tables:           tRefs,
 			Attributes:       tAttrs,
+			SQLAttributes:    tSQLAttrs,
 		})
 	}
 
@@ -979,7 +1002,7 @@ func tableMatchesSearch(schemaName string, tbl *types.OntologyTable, cols []*typ
 	return false
 }
 
-func termMatchesSearch(term *types.OntologyTerm, attrs []interfaces.OntologyColumnAttributeDTO, queryLower string) bool {
+func termMatchesSearch(term *types.OntologyTerm, attrs []interfaces.OntologyColumnAttributeDTO, sqlAttrs []interfaces.OntologySQLAttributeDTO, queryLower string) bool {
 	if strings.Contains(strings.ToLower(term.Name), queryLower) ||
 		strings.Contains(strings.ToLower(term.DisplayName), queryLower) ||
 		strings.Contains(strings.ToLower(term.Description), queryLower) {
@@ -995,6 +1018,13 @@ func termMatchesSearch(term *types.OntologyTerm, attrs []interfaces.OntologyColu
 			strings.Contains(strings.ToLower(attr.ColumnName), queryLower) ||
 			strings.Contains(strings.ToLower(attr.TableName), queryLower) ||
 			strings.Contains(strings.ToLower(attr.Description), queryLower) {
+			return true
+		}
+	}
+	for _, sa := range sqlAttrs {
+		if strings.Contains(strings.ToLower(sa.Name), queryLower) ||
+			strings.Contains(strings.ToLower(sa.Description), queryLower) ||
+			strings.Contains(strings.ToLower(sa.SQLExpression), queryLower) {
 			return true
 		}
 	}

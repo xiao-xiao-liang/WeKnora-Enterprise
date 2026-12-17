@@ -534,6 +534,21 @@ func (r *handlerTestOntologySemanticRepo) UpdateSemanticFK(context.Context, uint
 func (r *handlerTestOntologySemanticRepo) DeleteSemanticFK(context.Context, uint64, string, string) (bool, *types.OntologySemanticFK, error) {
 	return false, nil, types.ErrOntologyObjectNotFound
 }
+func (r *handlerTestOntologySemanticRepo) GetSQLAttributeByID(context.Context, uint64, string, string) (*types.OntologySQLAttribute, error) {
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *handlerTestOntologySemanticRepo) ListSQLAttributesFiltered(context.Context, uint64, string, string, string, string, int, int) ([]*types.OntologySQLAttribute, int, error) {
+	return nil, 0, nil
+}
+func (r *handlerTestOntologySemanticRepo) CreateSQLAttribute(context.Context, *types.OntologySQLAttribute) error {
+	return nil
+}
+func (r *handlerTestOntologySemanticRepo) UpdateSQLAttribute(context.Context, uint64, string, string, *string, *string, *string, *string, *bool) (*types.OntologySQLAttribute, error) {
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *handlerTestOntologySemanticRepo) DeleteSQLAttribute(context.Context, uint64, string, string) error {
+	return types.ErrOntologyObjectNotFound
+}
 
 type handlerTestTaskEnqueuer struct {
 	mu    sync.Mutex

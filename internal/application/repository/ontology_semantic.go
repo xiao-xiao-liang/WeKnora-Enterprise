@@ -1175,3 +1175,208 @@ func (r *ontologySemanticRepository) DeleteSemanticFK(
 	}
 	return hardDeleted, updated, nil
 }
+
+func (r *ontologySemanticRepository) GetSQLAttributeByID(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, attrID string,
+) (*types.OntologySQLAttribute, error) {
+	if !r.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	id := strings.TrimSpace(attrID)
+	if tenantID == 0 || dbID == "" || id == "" {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	var item types.OntologySQLAttribute
+	err := r.db.WithContext(ctx).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		First(&item).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get ontology sql attribute by id: %w", err)
+	}
+	return &item, nil
+}
+
+func (r *ontologySemanticRepository) ListSQLAttributesFiltered(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, termID, certifiedFilter, search string,
+	page, pageSize int,
+) ([]*types.OntologySQLAttribute, int, error) {
+	if !r.IsAvailable() {
+		return nil, 0, types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	if tenantID == 0 || dbID == "" {
+		return []*types.OntologySQLAttribute{}, 0, nil
+	}
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	if pageSize > 200 {
+		pageSize = 200
+	}
+
+	q := r.db.WithContext(ctx).
+		Model(&types.OntologySQLAttribute{}).
+		Where("tenant_id = ? AND database_id = ?", tenantID, dbID)
+
+	if trimmedTermID := strings.TrimSpace(termID); trimmedTermID != "" {
+		q = q.Where("term_id = ?", trimmedTermID)
+	}
+	switch strings.ToLower(strings.TrimSpace(certifiedFilter)) {
+	case "certified":
+		q = q.Where("certified = ?", true)
+	case "draft":
+		q = q.Where("certified = ?", false)
+	}
+	if trimmedSearch := strings.ToLower(strings.TrimSpace(search)); trimmedSearch != "" {
+		pattern := "%" + escapeSQLAttributeLikePattern(trimmedSearch) + "%"
+		q = q.Where(
+			`LOWER(name) LIKE ? ESCAPE '\' OR LOWER(description) LIKE ? ESCAPE '\' OR LOWER(sql_expression) LIKE ? ESCAPE '\'`,
+			pattern, pattern, pattern,
+		)
+	}
+
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("count ontology sql attributes: %w", err)
+	}
+
+	var items []*types.OntologySQLAttribute
+	if err := q.
+		Order("certified DESC, name ASC, id ASC").
+		Offset((page - 1) * pageSize).
+		Limit(pageSize).
+		Find(&items).Error; err != nil {
+		return nil, 0, fmt.Errorf("list filtered ontology sql attributes: %w", err)
+	}
+	return items, int(total), nil
+}
+
+func (r *ontologySemanticRepository) CreateSQLAttribute(
+	ctx context.Context,
+	attr *types.OntologySQLAttribute,
+) error {
+	if !r.IsAvailable() {
+		return types.ErrOntologyUnavailable
+	}
+	if attr == nil || attr.TenantID == 0 || strings.TrimSpace(attr.DatabaseID) == "" ||
+		strings.TrimSpace(attr.TermID) == "" || strings.TrimSpace(attr.Name) == "" ||
+		strings.TrimSpace(attr.SQLExpression) == "" {
+		return errors.New("sql attribute requires tenant_id, database_id, term_id, name and sql_expression")
+	}
+	now := time.Now().UTC()
+	if strings.TrimSpace(attr.ID) == "" {
+		attr.ID = uuid.NewString()
+	}
+	if attr.CreatedAt.IsZero() {
+		attr.CreatedAt = now
+	}
+	attr.UpdatedAt = now
+	if err := r.db.WithContext(ctx).Create(attr).Error; err != nil {
+		if isOntologyUniqueViolation(err) {
+			return types.ErrOntologySQLAttributeConflict
+		}
+		return fmt.Errorf("create ontology sql attribute: %w", err)
+	}
+	return nil
+}
+
+func (r *ontologySemanticRepository) UpdateSQLAttribute(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, attrID string,
+	termID, name, description, sqlExpression *string,
+	certified *bool,
+) (*types.OntologySQLAttribute, error) {
+	if !r.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	id := strings.TrimSpace(attrID)
+	if tenantID == 0 || dbID == "" || id == "" {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	updates := map[string]any{
+		"updated_at": time.Now().UTC(),
+	}
+	if termID != nil {
+		updates["term_id"] = *termID
+	}
+	if name != nil {
+		updates["name"] = *name
+	}
+	if description != nil {
+		updates["description"] = *description
+	}
+	if sqlExpression != nil {
+		updates["sql_expression"] = *sqlExpression
+	}
+	if certified != nil {
+		updates["certified"] = *certified
+	}
+
+	res := r.db.WithContext(ctx).
+		Model(&types.OntologySQLAttribute{}).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		Updates(updates)
+	if res.Error != nil {
+		if isOntologyUniqueViolation(res.Error) {
+			return nil, types.ErrOntologySQLAttributeConflict
+		}
+		return nil, fmt.Errorf("update ontology sql attribute: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+
+	var updated types.OntologySQLAttribute
+	err := r.db.WithContext(ctx).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		First(&updated).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reload ontology sql attribute after update: %w", err)
+	}
+	return &updated, nil
+}
+
+func (r *ontologySemanticRepository) DeleteSQLAttribute(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, attrID string,
+) error {
+	if !r.IsAvailable() {
+		return types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	id := strings.TrimSpace(attrID)
+	if tenantID == 0 || dbID == "" || id == "" {
+		return types.ErrOntologyObjectNotFound
+	}
+	res := r.db.WithContext(ctx).
+		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+		Delete(&types.OntologySQLAttribute{})
+	if res.Error != nil {
+		return fmt.Errorf("delete ontology sql attribute: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return types.ErrOntologyObjectNotFound
+	}
+	return nil
+}
+
+func escapeSQLAttributeLikePattern(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}

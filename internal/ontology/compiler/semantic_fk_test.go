@@ -591,6 +591,21 @@ func (r *stubFullSemanticRepo) UpdateSemanticFK(context.Context, uint64, string,
 func (r *stubFullSemanticRepo) DeleteSemanticFK(context.Context, uint64, string, string) (bool, *types.OntologySemanticFK, error) {
 	return false, nil, types.ErrOntologyObjectNotFound
 }
+func (r *stubFullSemanticRepo) GetSQLAttributeByID(context.Context, uint64, string, string) (*types.OntologySQLAttribute, error) {
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *stubFullSemanticRepo) ListSQLAttributesFiltered(context.Context, uint64, string, string, string, string, int, int) ([]*types.OntologySQLAttribute, int, error) {
+	return nil, 0, nil
+}
+func (r *stubFullSemanticRepo) CreateSQLAttribute(context.Context, *types.OntologySQLAttribute) error {
+	return nil
+}
+func (r *stubFullSemanticRepo) UpdateSQLAttribute(context.Context, uint64, string, string, *string, *string, *string, *string, *bool) (*types.OntologySQLAttribute, error) {
+	return nil, types.ErrOntologyObjectNotFound
+}
+func (r *stubFullSemanticRepo) DeleteSQLAttribute(context.Context, uint64, string, string) error {
+	return types.ErrOntologyObjectNotFound
+}
 
 var _ json.Marshaler = (*types.JSON)(nil)
 
