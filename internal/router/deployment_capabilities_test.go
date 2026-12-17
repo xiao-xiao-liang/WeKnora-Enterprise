@@ -147,14 +147,14 @@ func TestDeploymentCapabilitiesOntologyFollowsHandlerAvailability(t *testing.T) 
 	}
 
 	unavailableHandlerCap := deploymentCapabilitiesFromRouter(RouterParams{
-		OntologyHandler: handler.NewOntologyHandler(nil, nil),
+		OntologyHandler: handler.NewOntologyHandler(nil, nil, nil),
 	}).Capabilities["ontology"]
 	if unavailableHandlerCap.Supported {
 		t.Fatal("ontology capability must stay off when OntologyDatabaseService is unavailable")
 	}
 
 	availableHandlerCap := deploymentCapabilitiesFromRouter(RouterParams{
-		OntologyHandler: handler.NewOntologyHandler(&routerStubOntologyService{}, &routerStubOntologyCompileService{}),
+		OntologyHandler: handler.NewOntologyHandler(&routerStubOntologyService{}, &routerStubOntologyCompileService{}, &routerStubOntologyGovernanceService{}),
 	}).Capabilities["ontology"]
 	if !availableHandlerCap.Supported {
 		t.Fatal("ontology capability must be on when OntologyHandler is available in standard edition")
@@ -162,7 +162,7 @@ func TestDeploymentCapabilitiesOntologyFollowsHandlerAvailability(t *testing.T) 
 
 	handler.Edition = "lite"
 	liteHandlerCap := deploymentCapabilitiesFromRouter(RouterParams{
-		OntologyHandler: handler.NewOntologyHandler(&routerStubOntologyService{}, &routerStubOntologyCompileService{}),
+		OntologyHandler: handler.NewOntologyHandler(&routerStubOntologyService{}, &routerStubOntologyCompileService{}, &routerStubOntologyGovernanceService{}),
 	}).Capabilities["ontology"]
 	if liteHandlerCap.Supported {
 		t.Fatal("ontology capability must stay off in lite edition")

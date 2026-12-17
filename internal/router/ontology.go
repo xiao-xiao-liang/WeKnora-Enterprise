@@ -26,5 +26,25 @@ func RegisterOntologyRoutes(r *gin.RouterGroup, h *handler.OntologyHandler, g *r
 		dbs.GET("/:id/compile/status", g.Viewer(), h.GetCompileStatus)
 		dbs.GET("/:id/catalog", g.Viewer(), h.GetCatalog)
 		dbs.GET("/:id/terms", g.Viewer(), h.GetTerms)
+		dbs.GET("/:id/graph", g.Viewer(), h.GetGraph)
+
+		dbs.PUT("/:id/tables/:table_id", g.Admin(), h.UpdateTable)
+		dbs.PUT("/:id/columns/:column_id", g.Admin(), h.UpdateColumn)
+		dbs.PUT("/:id/terms/:term_id", g.Admin(), h.UpdateTerm)
+		dbs.PUT("/:id/column-attributes/:attr_id", g.Admin(), h.UpdateColumnAttribute)
+
+		dbs.POST("/:id/semantic-fks", g.Admin(), h.CreateManualSemanticFK)
+		dbs.PUT("/:id/semantic-fks/:fk_id", g.Admin(), h.UpdateSemanticFK)
+		dbs.DELETE("/:id/semantic-fks/:fk_id", g.Admin(), h.DeleteSemanticFK)
+
+		dbs.POST("/:id/term-families", g.Admin(), h.CreateTermFamily)
+		dbs.PUT("/:id/term-families/:family_id", g.Admin(), h.UpdateTermFamily)
+		dbs.DELETE("/:id/term-families/:family_id", g.Admin(), h.DeleteTermFamily)
+
+		dbs.GET("/:id/sql-attributes", g.Viewer(), h.ListSQLAttributes)
+		dbs.POST("/:id/sql-attributes", g.Admin(), h.CreateSQLAttribute)
+		dbs.POST("/:id/sql-attributes/validate", g.Admin(), h.ValidateSQLAttribute)
+		dbs.PUT("/:id/sql-attributes/:attr_id", g.Admin(), h.UpdateSQLAttribute)
+		dbs.DELETE("/:id/sql-attributes/:attr_id", g.Admin(), h.DeleteSQLAttribute)
 	}
 }

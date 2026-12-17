@@ -75,6 +75,58 @@ func (s *routerStubOntologyCompileService) SetPipeline(interfaces.OntologyCompil
 func (s *routerStubOntologyCompileService) SetSemanticRepository(interfaces.OntologySemanticRepository) {
 }
 
+type routerStubOntologyGovernanceService struct{}
+
+func (s *routerStubOntologyGovernanceService) IsAvailable() bool { return true }
+func (s *routerStubOntologyGovernanceService) UpdateTable(context.Context, uint64, string, string, *interfaces.OntologyTableGovernanceInput) (*interfaces.OntologyTableGovernanceResult, error) {
+	return &interfaces.OntologyTableGovernanceResult{EmbeddingSynced: true}, nil
+}
+func (s *routerStubOntologyGovernanceService) UpdateColumn(context.Context, uint64, string, string, *interfaces.OntologyColumnGovernanceInput) (*interfaces.OntologyColumnGovernanceResult, error) {
+	return &interfaces.OntologyColumnGovernanceResult{EmbeddingSynced: true}, nil
+}
+func (s *routerStubOntologyGovernanceService) UpdateTerm(context.Context, uint64, string, string, *interfaces.OntologyTermGovernanceInput) (*interfaces.OntologyTermGovernanceResult, error) {
+	return &interfaces.OntologyTermGovernanceResult{EmbeddingSynced: true}, nil
+}
+func (s *routerStubOntologyGovernanceService) UpdateColumnAttribute(context.Context, uint64, string, string, *interfaces.OntologyColumnAttributeGovernanceInput) (*interfaces.OntologyColumnAttributeGovernanceResult, error) {
+	return &interfaces.OntologyColumnAttributeGovernanceResult{EmbeddingSynced: true}, nil
+}
+func (s *routerStubOntologyGovernanceService) CreateManualSemanticFK(context.Context, uint64, string, *interfaces.OntologySemanticFKCreateInput) (*interfaces.OntologySemanticFKDTO, error) {
+	return &interfaces.OntologySemanticFKDTO{ID: "fk-1"}, nil
+}
+func (s *routerStubOntologyGovernanceService) UpdateSemanticFK(context.Context, uint64, string, string, *interfaces.OntologySemanticFKUpdateInput) (*interfaces.OntologySemanticFKDTO, error) {
+	return &interfaces.OntologySemanticFKDTO{ID: "fk-1"}, nil
+}
+func (s *routerStubOntologyGovernanceService) DeleteSemanticFK(context.Context, uint64, string, string) (*interfaces.OntologySemanticFKDeleteResult, error) {
+	return &interfaces.OntologySemanticFKDeleteResult{Deleted: true}, nil
+}
+func (s *routerStubOntologyGovernanceService) CreateTermFamily(context.Context, uint64, string, *interfaces.OntologyTermFamilyCreateInput) (*types.OntologyTermFamily, error) {
+	return &types.OntologyTermFamily{ID: "fam-1"}, nil
+}
+func (s *routerStubOntologyGovernanceService) UpdateTermFamily(context.Context, uint64, string, string, *interfaces.OntologyTermFamilyUpdateInput) (*types.OntologyTermFamily, error) {
+	return &types.OntologyTermFamily{ID: "fam-1"}, nil
+}
+func (s *routerStubOntologyGovernanceService) DeleteTermFamily(context.Context, uint64, string, string) error {
+	return nil
+}
+func (s *routerStubOntologyGovernanceService) GetGraph(context.Context, uint64, string) (*interfaces.OntologyGraphDTO, error) {
+	return &interfaces.OntologyGraphDTO{DatabaseID: "db-1"}, nil
+}
+func (s *routerStubOntologyGovernanceService) ListSQLAttributes(context.Context, uint64, string, *interfaces.OntologySQLAttributesQuery) (*interfaces.OntologySQLAttributesDTO, error) {
+	return &interfaces.OntologySQLAttributesDTO{DatabaseID: "db-1"}, nil
+}
+func (s *routerStubOntologyGovernanceService) CreateSQLAttribute(context.Context, uint64, string, *interfaces.OntologySQLAttributeCreateInput) (*interfaces.OntologySQLAttributeMutationResult, error) {
+	return &interfaces.OntologySQLAttributeMutationResult{EmbeddingSynced: true}, nil
+}
+func (s *routerStubOntologyGovernanceService) UpdateSQLAttribute(context.Context, uint64, string, string, *interfaces.OntologySQLAttributeUpdateInput) (*interfaces.OntologySQLAttributeMutationResult, error) {
+	return &interfaces.OntologySQLAttributeMutationResult{EmbeddingSynced: true}, nil
+}
+func (s *routerStubOntologyGovernanceService) DeleteSQLAttribute(context.Context, uint64, string, string) (*interfaces.OntologySyncResult, error) {
+	return &interfaces.OntologySyncResult{EmbeddingSynced: true}, nil
+}
+func (s *routerStubOntologyGovernanceService) ValidateSQLAttribute(context.Context, uint64, string, *interfaces.OntologySQLAttributeValidateInput) (*interfaces.OntologySQLAttributeValidateResult, error) {
+	return &interfaces.OntologySQLAttributeValidateResult{Valid: true, Mode: "query"}, nil
+}
+
 func TestRegisterOntologyRoutes_APIKeyAndRBAC(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	enableRBAC := true
@@ -103,7 +155,7 @@ func TestRegisterOntologyRoutes_APIKeyAndRBAC(t *testing.T) {
 		apiKeyAuthorizer: middleware.NewAPIKeyRouteAuthorizer(),
 	}
 	v1 := engine.Group("/api/v1")
-	RegisterOntologyRoutes(v1, handler.NewOntologyHandler(&routerStubOntologyService{}, &routerStubOntologyCompileService{}), g)
+	RegisterOntologyRoutes(v1, handler.NewOntologyHandler(&routerStubOntologyService{}, &routerStubOntologyCompileService{}, &routerStubOntologyGovernanceService{}), g)
 
 	// 所有声明的 API-Key 策略必须精准对应到真实路由
 	g.assertAPIKeyPoliciesMatchRoutes(engine)
@@ -124,6 +176,22 @@ func TestRegisterOntologyRoutes_APIKeyAndRBAC(t *testing.T) {
 		{http.MethodGet, "/api/v1/ontology/databases/:id/compile/status"},
 		{http.MethodGet, "/api/v1/ontology/databases/:id/catalog"},
 		{http.MethodGet, "/api/v1/ontology/databases/:id/terms"},
+		{http.MethodGet, "/api/v1/ontology/databases/:id/graph"},
+		{http.MethodPut, "/api/v1/ontology/databases/:id/tables/:table_id"},
+		{http.MethodPut, "/api/v1/ontology/databases/:id/columns/:column_id"},
+		{http.MethodPut, "/api/v1/ontology/databases/:id/terms/:term_id"},
+		{http.MethodPut, "/api/v1/ontology/databases/:id/column-attributes/:attr_id"},
+		{http.MethodPost, "/api/v1/ontology/databases/:id/semantic-fks"},
+		{http.MethodPut, "/api/v1/ontology/databases/:id/semantic-fks/:fk_id"},
+		{http.MethodDelete, "/api/v1/ontology/databases/:id/semantic-fks/:fk_id"},
+		{http.MethodPost, "/api/v1/ontology/databases/:id/term-families"},
+		{http.MethodPut, "/api/v1/ontology/databases/:id/term-families/:family_id"},
+		{http.MethodDelete, "/api/v1/ontology/databases/:id/term-families/:family_id"},
+		{http.MethodGet, "/api/v1/ontology/databases/:id/sql-attributes"},
+		{http.MethodPost, "/api/v1/ontology/databases/:id/sql-attributes"},
+		{http.MethodPost, "/api/v1/ontology/databases/:id/sql-attributes/validate"},
+		{http.MethodPut, "/api/v1/ontology/databases/:id/sql-attributes/:attr_id"},
+		{http.MethodDelete, "/api/v1/ontology/databases/:id/sql-attributes/:attr_id"},
 	}
 	for _, rt := range expectedRoutes {
 		policy, ok := g.apiKeyAuthorizer.Lookup(rt.method, rt.path)
@@ -131,7 +199,7 @@ func TestRegisterOntologyRoutes_APIKeyAndRBAC(t *testing.T) {
 		require.True(t, policy.RequireFullAccess, "expected full-access API key policy for %s %s", rt.method, rt.path)
 	}
 
-	// Viewer 仅允许读取列表和详情，写操作与远端连接测试均拦截为 403
+	// Viewer 仅允许读取列表、详情、目录、术语、图谱与标准指标列表，所有写操作与只读试跑均拦截为 403
 	callerRole = types.TenantRoleViewer
 	for _, tc := range []struct {
 		method string
@@ -144,6 +212,8 @@ func TestRegisterOntologyRoutes_APIKeyAndRBAC(t *testing.T) {
 		{http.MethodGet, "/api/v1/ontology/databases/db-1/compile/status", "", http.StatusOK},
 		{http.MethodGet, "/api/v1/ontology/databases/db-1/catalog", "", http.StatusOK},
 		{http.MethodGet, "/api/v1/ontology/databases/db-1/terms", "", http.StatusOK},
+		{http.MethodGet, "/api/v1/ontology/databases/db-1/graph", "", http.StatusOK},
+		{http.MethodGet, "/api/v1/ontology/databases/db-1/sql-attributes", "", http.StatusOK},
 		{http.MethodPost, "/api/v1/ontology/databases", `{"name":"x"}`, http.StatusForbidden},
 		{http.MethodPost, "/api/v1/ontology/databases/test", `{"dialect":"postgres"}`, http.StatusForbidden},
 		{http.MethodPut, "/api/v1/ontology/databases/db-1", `{"description":"x"}`, http.StatusForbidden},
@@ -151,6 +221,20 @@ func TestRegisterOntologyRoutes_APIKeyAndRBAC(t *testing.T) {
 		{http.MethodPost, "/api/v1/ontology/databases/db-1/test", "", http.StatusForbidden},
 		{http.MethodGet, "/api/v1/ontology/databases/db-1/schemas", "", http.StatusForbidden},
 		{http.MethodPost, "/api/v1/ontology/databases/db-1/compile", `{"mode":"incremental"}`, http.StatusForbidden},
+		{http.MethodPut, "/api/v1/ontology/databases/db-1/tables/t1", `{"description":"x"}`, http.StatusForbidden},
+		{http.MethodPut, "/api/v1/ontology/databases/db-1/columns/c1", `{"description":"x"}`, http.StatusForbidden},
+		{http.MethodPut, "/api/v1/ontology/databases/db-1/terms/tm1", `{"display_name":"x"}`, http.StatusForbidden},
+		{http.MethodPut, "/api/v1/ontology/databases/db-1/column-attributes/ca1", `{"name":"x"}`, http.StatusForbidden},
+		{http.MethodPost, "/api/v1/ontology/databases/db-1/semantic-fks", `{"source_column_id":"c1","target_column_id":"c2"}`, http.StatusForbidden},
+		{http.MethodPut, "/api/v1/ontology/databases/db-1/semantic-fks/fk1", `{"is_default_join":true}`, http.StatusForbidden},
+		{http.MethodDelete, "/api/v1/ontology/databases/db-1/semantic-fks/fk1", "", http.StatusForbidden},
+		{http.MethodPost, "/api/v1/ontology/databases/db-1/term-families", `{"name":"f"}`, http.StatusForbidden},
+		{http.MethodPut, "/api/v1/ontology/databases/db-1/term-families/fm1", `{"name":"f"}`, http.StatusForbidden},
+		{http.MethodDelete, "/api/v1/ontology/databases/db-1/term-families/fm1", "", http.StatusForbidden},
+		{http.MethodPost, "/api/v1/ontology/databases/db-1/sql-attributes", `{"term_id":"tm1","name":"m","sql_expression":"COUNT(*)"}`, http.StatusForbidden},
+		{http.MethodPut, "/api/v1/ontology/databases/db-1/sql-attributes/sa1", `{"name":"m"}`, http.StatusForbidden},
+		{http.MethodDelete, "/api/v1/ontology/databases/db-1/sql-attributes/sa1", "", http.StatusForbidden},
+		{http.MethodPost, "/api/v1/ontology/databases/db-1/sql-attributes/validate", `{"sql_expression":"SELECT 1"}`, http.StatusForbidden},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
 		if tc.body != "" {
@@ -182,6 +266,18 @@ func TestRegisterOntologyRoutes_APIKeyAndRBAC(t *testing.T) {
 	w = httptest.NewRecorder()
 	engine.ServeHTTP(w, req)
 	require.Equal(t, http.StatusAccepted, w.Code)
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/ontology/databases/db-1/sql-attributes/validate", bytes.NewBufferString(`{"sql_expression":"SELECT 1"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/ontology/databases/db-1/sql-attributes", bytes.NewBufferString(`{"term_id":"t1","name":"m","sql_expression":"COUNT(*)"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+	require.Equal(t, http.StatusCreated, w.Code)
 }
 
 type noopRouterTaskHandler struct{}

@@ -435,13 +435,30 @@ func TestOntologyAPIContract(t *testing.T) {
 		{path: "/ontology/databases/{id}/compile/status", method: "get"},
 		{path: "/ontology/databases/{id}/catalog", method: "get"},
 		{path: "/ontology/databases/{id}/terms", method: "get"},
+		{path: "/ontology/databases/{id}/graph", method: "get"},
+		{path: "/ontology/databases/{id}/tables/{table_id}", method: "put"},
+		{path: "/ontology/databases/{id}/columns/{column_id}", method: "put"},
+		{path: "/ontology/databases/{id}/terms/{term_id}", method: "put"},
+		{path: "/ontology/databases/{id}/column-attributes/{attr_id}", method: "put"},
+		{path: "/ontology/databases/{id}/semantic-fks", method: "post"},
+		{path: "/ontology/databases/{id}/semantic-fks/{fk_id}", method: "put"},
+		{path: "/ontology/databases/{id}/semantic-fks/{fk_id}", method: "delete"},
+		{path: "/ontology/databases/{id}/term-families", method: "post"},
+		{path: "/ontology/databases/{id}/term-families/{family_id}", method: "put"},
+		{path: "/ontology/databases/{id}/term-families/{family_id}", method: "delete"},
+		{path: "/ontology/databases/{id}/sql-attributes", method: "get"},
+		{path: "/ontology/databases/{id}/sql-attributes", method: "post"},
+		{path: "/ontology/databases/{id}/sql-attributes/validate", method: "post"},
+		{path: "/ontology/databases/{id}/sql-attributes/{attr_id}", method: "put"},
+		{path: "/ontology/databases/{id}/sql-attributes/{attr_id}", method: "delete"},
 	}
 
 	for _, tt := range swaggerDocuments() {
 		t.Run(tt.name, func(t *testing.T) {
 			var spec struct {
 				Paths map[string]map[string]struct {
-					Responses map[string]struct {
+					Parameters []swaggerParameter `json:"parameters" yaml:"parameters"`
+					Responses  map[string]struct {
 						Schema struct {
 							Ref string `json:"$ref" yaml:"$ref"`
 						} `json:"schema" yaml:"schema"`
@@ -455,10 +472,11 @@ func TestOntologyAPIContract(t *testing.T) {
 				t.Fatal(err)
 			}
 			const (
-				appErrorRef         = "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
-				forbiddenErrorRef   = "#/definitions/internal_handler.ErrorMessageResponse"
-				forbiddenErrorDef   = "internal_handler.ErrorMessageResponse"
-				ontologyDatabaseDef = "github_com_Tencent_WeKnora_internal_types_interfaces.OntologyDatabaseDTO"
+				appErrorRef               = "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+				forbiddenErrorRef         = "#/definitions/internal_handler.ErrorMessageResponse"
+				forbiddenErrorDef         = "internal_handler.ErrorMessageResponse"
+				ontologyDatabaseDef       = "github_com_Tencent_WeKnora_internal_types_interfaces.OntologyDatabaseDTO"
+				sqlAttrValidateResultDef  = "github_com_Tencent_WeKnora_internal_types_interfaces.OntologySQLAttributeValidateResult"
 			)
 			for _, rt := range requiredRoutes {
 				methods, ok := spec.Paths[rt.path]
@@ -484,6 +502,28 @@ func TestOntologyAPIContract(t *testing.T) {
 				}
 				if forbiddenResp.Schema.Ref != forbiddenErrorRef {
 					t.Fatalf("ontology operation %s %s 403 response schema = %q, want %q", strings.ToUpper(rt.method), rt.path, forbiddenResp.Schema.Ref, forbiddenErrorRef)
+				}
+			}
+
+			assertQueryParam := func(path, name string) {
+				params := spec.Paths[path]["get"].Parameters
+				for _, p := range params {
+					if p.Name == name && p.In == "query" {
+						return
+					}
+				}
+				t.Fatalf("GET %s must document query parameter %q", path, name)
+			}
+			assertQueryParam("/ontology/databases/{id}/catalog", "certified")
+			assertQueryParam("/ontology/databases/{id}/terms", "certified")
+			for _, qName := range []string{"term_id", "certified", "search", "page", "page_size"} {
+				assertQueryParam("/ontology/databases/{id}/sql-attributes", qName)
+			}
+
+			validateProps := spec.Definitions[sqlAttrValidateResultDef].Properties
+			for _, field := range []string{"valid", "mode", "referenced_tables", "referenced_columns", "errors", "truncated"} {
+				if _, ok := validateProps[field]; !ok {
+					t.Fatalf("%s must expose %s", sqlAttrValidateResultDef, field)
 				}
 			}
 

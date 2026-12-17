@@ -95,6 +95,124 @@ func (s *stubOntologyDBService) OpenConnector(context.Context, uint64, string) (
 	return nil, nil
 }
 
+type stubOntologyGovernanceService struct {
+	available   bool
+	updateTblFn func(ctx context.Context, tenantID uint64, dbID, tableID string, input *interfaces.OntologyTableGovernanceInput) (*interfaces.OntologyTableGovernanceResult, error)
+	updateColFn func(ctx context.Context, tenantID uint64, dbID, colID string, input *interfaces.OntologyColumnGovernanceInput) (*interfaces.OntologyColumnGovernanceResult, error)
+	updateTrmFn func(ctx context.Context, tenantID uint64, dbID, termID string, input *interfaces.OntologyTermGovernanceInput) (*interfaces.OntologyTermGovernanceResult, error)
+	updateCAtFn func(ctx context.Context, tenantID uint64, dbID, attrID string, input *interfaces.OntologyColumnAttributeGovernanceInput) (*interfaces.OntologyColumnAttributeGovernanceResult, error)
+	createFKFn  func(ctx context.Context, tenantID uint64, dbID string, input *interfaces.OntologySemanticFKCreateInput) (*interfaces.OntologySemanticFKDTO, error)
+	updateFKFn  func(ctx context.Context, tenantID uint64, dbID, fkID string, input *interfaces.OntologySemanticFKUpdateInput) (*interfaces.OntologySemanticFKDTO, error)
+	deleteFKFn  func(ctx context.Context, tenantID uint64, dbID, fkID string) (*interfaces.OntologySemanticFKDeleteResult, error)
+	createFamFn func(ctx context.Context, tenantID uint64, dbID string, input *interfaces.OntologyTermFamilyCreateInput) (*types.OntologyTermFamily, error)
+	updateFamFn func(ctx context.Context, tenantID uint64, dbID, famID string, input *interfaces.OntologyTermFamilyUpdateInput) (*types.OntologyTermFamily, error)
+	deleteFamFn func(ctx context.Context, tenantID uint64, dbID, famID string) error
+	getGraphFn  func(ctx context.Context, tenantID uint64, dbID string) (*interfaces.OntologyGraphDTO, error)
+	listSAFn    func(ctx context.Context, tenantID uint64, dbID string, q *interfaces.OntologySQLAttributesQuery) (*interfaces.OntologySQLAttributesDTO, error)
+	createSAFn  func(ctx context.Context, tenantID uint64, dbID string, input *interfaces.OntologySQLAttributeCreateInput) (*interfaces.OntologySQLAttributeMutationResult, error)
+	updateSAFn  func(ctx context.Context, tenantID uint64, dbID, attrID string, input *interfaces.OntologySQLAttributeUpdateInput) (*interfaces.OntologySQLAttributeMutationResult, error)
+	deleteSAFn  func(ctx context.Context, tenantID uint64, dbID, attrID string) (*interfaces.OntologySyncResult, error)
+	valSAFn     func(ctx context.Context, tenantID uint64, dbID string, input *interfaces.OntologySQLAttributeValidateInput) (*interfaces.OntologySQLAttributeValidateResult, error)
+}
+
+func (s *stubOntologyGovernanceService) IsAvailable() bool { return s.available }
+func (s *stubOntologyGovernanceService) UpdateTable(ctx context.Context, tenantID uint64, dbID, tableID string, input *interfaces.OntologyTableGovernanceInput) (*interfaces.OntologyTableGovernanceResult, error) {
+	if s.updateTblFn != nil {
+		return s.updateTblFn(ctx, tenantID, dbID, tableID, input)
+	}
+	return &interfaces.OntologyTableGovernanceResult{Table: &types.OntologyTable{ID: tableID}, EmbeddingSynced: true}, nil
+}
+func (s *stubOntologyGovernanceService) UpdateColumn(ctx context.Context, tenantID uint64, dbID, colID string, input *interfaces.OntologyColumnGovernanceInput) (*interfaces.OntologyColumnGovernanceResult, error) {
+	if s.updateColFn != nil {
+		return s.updateColFn(ctx, tenantID, dbID, colID, input)
+	}
+	return &interfaces.OntologyColumnGovernanceResult{Column: &types.OntologyColumn{ID: colID}, EmbeddingSynced: true}, nil
+}
+func (s *stubOntologyGovernanceService) UpdateTerm(ctx context.Context, tenantID uint64, dbID, termID string, input *interfaces.OntologyTermGovernanceInput) (*interfaces.OntologyTermGovernanceResult, error) {
+	if s.updateTrmFn != nil {
+		return s.updateTrmFn(ctx, tenantID, dbID, termID, input)
+	}
+	return &interfaces.OntologyTermGovernanceResult{Term: &types.OntologyTerm{ID: termID}, EmbeddingSynced: true}, nil
+}
+func (s *stubOntologyGovernanceService) UpdateColumnAttribute(ctx context.Context, tenantID uint64, dbID, attrID string, input *interfaces.OntologyColumnAttributeGovernanceInput) (*interfaces.OntologyColumnAttributeGovernanceResult, error) {
+	if s.updateCAtFn != nil {
+		return s.updateCAtFn(ctx, tenantID, dbID, attrID, input)
+	}
+	return &interfaces.OntologyColumnAttributeGovernanceResult{Attribute: &types.OntologyColumnAttribute{ID: attrID}, EmbeddingSynced: true}, nil
+}
+func (s *stubOntologyGovernanceService) CreateManualSemanticFK(ctx context.Context, tenantID uint64, dbID string, input *interfaces.OntologySemanticFKCreateInput) (*interfaces.OntologySemanticFKDTO, error) {
+	if s.createFKFn != nil {
+		return s.createFKFn(ctx, tenantID, dbID, input)
+	}
+	return &interfaces.OntologySemanticFKDTO{ID: "fk-1"}, nil
+}
+func (s *stubOntologyGovernanceService) UpdateSemanticFK(ctx context.Context, tenantID uint64, dbID, fkID string, input *interfaces.OntologySemanticFKUpdateInput) (*interfaces.OntologySemanticFKDTO, error) {
+	if s.updateFKFn != nil {
+		return s.updateFKFn(ctx, tenantID, dbID, fkID, input)
+	}
+	return &interfaces.OntologySemanticFKDTO{ID: fkID}, nil
+}
+func (s *stubOntologyGovernanceService) DeleteSemanticFK(ctx context.Context, tenantID uint64, dbID, fkID string) (*interfaces.OntologySemanticFKDeleteResult, error) {
+	if s.deleteFKFn != nil {
+		return s.deleteFKFn(ctx, tenantID, dbID, fkID)
+	}
+	return &interfaces.OntologySemanticFKDeleteResult{Deleted: true}, nil
+}
+func (s *stubOntologyGovernanceService) CreateTermFamily(ctx context.Context, tenantID uint64, dbID string, input *interfaces.OntologyTermFamilyCreateInput) (*types.OntologyTermFamily, error) {
+	if s.createFamFn != nil {
+		return s.createFamFn(ctx, tenantID, dbID, input)
+	}
+	return &types.OntologyTermFamily{ID: "fam-1"}, nil
+}
+func (s *stubOntologyGovernanceService) UpdateTermFamily(ctx context.Context, tenantID uint64, dbID, famID string, input *interfaces.OntologyTermFamilyUpdateInput) (*types.OntologyTermFamily, error) {
+	if s.updateFamFn != nil {
+		return s.updateFamFn(ctx, tenantID, dbID, famID, input)
+	}
+	return &types.OntologyTermFamily{ID: famID}, nil
+}
+func (s *stubOntologyGovernanceService) DeleteTermFamily(ctx context.Context, tenantID uint64, dbID, famID string) error {
+	if s.deleteFamFn != nil {
+		return s.deleteFamFn(ctx, tenantID, dbID, famID)
+	}
+	return nil
+}
+func (s *stubOntologyGovernanceService) GetGraph(ctx context.Context, tenantID uint64, dbID string) (*interfaces.OntologyGraphDTO, error) {
+	if s.getGraphFn != nil {
+		return s.getGraphFn(ctx, tenantID, dbID)
+	}
+	return &interfaces.OntologyGraphDTO{DatabaseID: dbID}, nil
+}
+func (s *stubOntologyGovernanceService) ListSQLAttributes(ctx context.Context, tenantID uint64, dbID string, q *interfaces.OntologySQLAttributesQuery) (*interfaces.OntologySQLAttributesDTO, error) {
+	if s.listSAFn != nil {
+		return s.listSAFn(ctx, tenantID, dbID, q)
+	}
+	return &interfaces.OntologySQLAttributesDTO{DatabaseID: dbID}, nil
+}
+func (s *stubOntologyGovernanceService) CreateSQLAttribute(ctx context.Context, tenantID uint64, dbID string, input *interfaces.OntologySQLAttributeCreateInput) (*interfaces.OntologySQLAttributeMutationResult, error) {
+	if s.createSAFn != nil {
+		return s.createSAFn(ctx, tenantID, dbID, input)
+	}
+	return &interfaces.OntologySQLAttributeMutationResult{SQLAttribute: &interfaces.OntologySQLAttributeDTO{ID: "sa-1"}, EmbeddingSynced: true}, nil
+}
+func (s *stubOntologyGovernanceService) UpdateSQLAttribute(ctx context.Context, tenantID uint64, dbID, attrID string, input *interfaces.OntologySQLAttributeUpdateInput) (*interfaces.OntologySQLAttributeMutationResult, error) {
+	if s.updateSAFn != nil {
+		return s.updateSAFn(ctx, tenantID, dbID, attrID, input)
+	}
+	return &interfaces.OntologySQLAttributeMutationResult{SQLAttribute: &interfaces.OntologySQLAttributeDTO{ID: attrID}, EmbeddingSynced: true}, nil
+}
+func (s *stubOntologyGovernanceService) DeleteSQLAttribute(ctx context.Context, tenantID uint64, dbID, attrID string) (*interfaces.OntologySyncResult, error) {
+	if s.deleteSAFn != nil {
+		return s.deleteSAFn(ctx, tenantID, dbID, attrID)
+	}
+	return &interfaces.OntologySyncResult{EmbeddingSynced: true}, nil
+}
+func (s *stubOntologyGovernanceService) ValidateSQLAttribute(ctx context.Context, tenantID uint64, dbID string, input *interfaces.OntologySQLAttributeValidateInput) (*interfaces.OntologySQLAttributeValidateResult, error) {
+	if s.valSAFn != nil {
+		return s.valSAFn(ctx, tenantID, dbID, input)
+	}
+	return &interfaces.OntologySQLAttributeValidateResult{Valid: true, Mode: "query"}, nil
+}
+
 func newOntologyTestRouter(h *OntologyHandler, tenantID uint64, userID string) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -124,6 +242,22 @@ func newOntologyTestRouter(h *OntologyHandler, tenantID uint64, userID string) *
 	v1.GET("/:id/compile/status", h.GetCompileStatus)
 	v1.GET("/:id/catalog", h.GetCatalog)
 	v1.GET("/:id/terms", h.GetTerms)
+	v1.GET("/:id/graph", h.GetGraph)
+	v1.PUT("/:id/tables/:table_id", h.UpdateTable)
+	v1.PUT("/:id/columns/:column_id", h.UpdateColumn)
+	v1.PUT("/:id/terms/:term_id", h.UpdateTerm)
+	v1.PUT("/:id/column-attributes/:attr_id", h.UpdateColumnAttribute)
+	v1.POST("/:id/semantic-fks", h.CreateManualSemanticFK)
+	v1.PUT("/:id/semantic-fks/:fk_id", h.UpdateSemanticFK)
+	v1.DELETE("/:id/semantic-fks/:fk_id", h.DeleteSemanticFK)
+	v1.POST("/:id/term-families", h.CreateTermFamily)
+	v1.PUT("/:id/term-families/:family_id", h.UpdateTermFamily)
+	v1.DELETE("/:id/term-families/:family_id", h.DeleteTermFamily)
+	v1.GET("/:id/sql-attributes", h.ListSQLAttributes)
+	v1.POST("/:id/sql-attributes", h.CreateSQLAttribute)
+	v1.POST("/:id/sql-attributes/validate", h.ValidateSQLAttribute)
+	v1.PUT("/:id/sql-attributes/:attr_id", h.UpdateSQLAttribute)
+	v1.DELETE("/:id/sql-attributes/:attr_id", h.DeleteSQLAttribute)
 	return r
 }
 
@@ -234,7 +368,67 @@ func TestOntologyHandler_EndpointsAndErrorMapping(t *testing.T) {
 		},
 	}
 
-	h := NewOntologyHandler(svc, compileSvc)
+	govSvc := &stubOntologyGovernanceService{
+		available: true,
+		updateTblFn: func(_ context.Context, _ uint64, _ string, tableID string, _ *interfaces.OntologyTableGovernanceInput) (*interfaces.OntologyTableGovernanceResult, error) {
+			if tableID == "missing" {
+				return nil, types.ErrOntologyObjectNotFound
+			}
+			return &interfaces.OntologyTableGovernanceResult{
+				Table:           &types.OntologyTable{ID: tableID, DescriptionCertified: true},
+				EmbeddingSynced: true,
+			}, nil
+		},
+		createFKFn: func(_ context.Context, _ uint64, _ string, input *interfaces.OntologySemanticFKCreateInput) (*interfaces.OntologySemanticFKDTO, error) {
+			if input.SourceColumnID == "dup" {
+				return nil, types.ErrOntologySemanticFKConflict
+			}
+			return &interfaces.OntologySemanticFKDTO{ID: "fk-1", SourceType: types.OntologyFKSourceManual}, nil
+		},
+		createFamFn: func(_ context.Context, _ uint64, _ string, input *interfaces.OntologyTermFamilyCreateInput) (*types.OntologyTermFamily, error) {
+			if input.Name == "dup" {
+				return nil, types.ErrOntologyTermFamilyConflict
+			}
+			return &types.OntologyTermFamily{ID: "fam-1", Name: input.Name}, nil
+		},
+		createSAFn: func(_ context.Context, _ uint64, _ string, input *interfaces.OntologySQLAttributeCreateInput) (*interfaces.OntologySQLAttributeMutationResult, error) {
+			if input.SQLExpression == "DROP TABLE orders" {
+				return nil, types.ErrOntologyInvalidSQLAttribute
+			}
+			if input.Name == "dup" {
+				return nil, types.ErrOntologySQLAttributeConflict
+			}
+			return &interfaces.OntologySQLAttributeMutationResult{
+				SQLAttribute:    &interfaces.OntologySQLAttributeDTO{ID: "sa-1", Name: input.Name},
+				EmbeddingSynced: true,
+			}, nil
+		},
+		listSAFn: func(_ context.Context, _ uint64, dbID string, q *interfaces.OntologySQLAttributesQuery) (*interfaces.OntologySQLAttributesDTO, error) {
+			return &interfaces.OntologySQLAttributesDTO{
+				DatabaseID: dbID,
+				Total:      1,
+				Page:       q.Page,
+				PageSize:   q.PageSize,
+				Items:      []interfaces.OntologySQLAttributeDTO{{ID: "sa-1", TermID: q.TermID, Name: "net_gmv"}},
+			}, nil
+		},
+		valSAFn: func(_ context.Context, _ uint64, _ string, _ *interfaces.OntologySQLAttributeValidateInput) (*interfaces.OntologySQLAttributeValidateResult, error) {
+			return &interfaces.OntologySQLAttributeValidateResult{
+				Valid:             true,
+				Mode:              "expression",
+				ReferencedTables:  []string{"public.orders"},
+				ReferencedColumns: []string{"public.orders.amount"},
+			}, nil
+		},
+		getGraphFn: func(_ context.Context, _ uint64, dbID string) (*interfaces.OntologyGraphDTO, error) {
+			return &interfaces.OntologyGraphDTO{
+				DatabaseID: dbID,
+				Stats:      interfaces.OntologyGraphStatsDTO{TotalTables: 2, CertifiedTables: 1},
+			}, nil
+		},
+	}
+
+	h := NewOntologyHandler(svc, compileSvc, govSvc)
 	r := newOntologyTestRouter(h, 100, "user-1")
 
 	t.Run("create, list, get, update, test, schemas, delete succeed", func(t *testing.T) {
@@ -376,9 +570,55 @@ func TestOntologyHandler_EndpointsAndErrorMapping(t *testing.T) {
 		}
 	})
 
+	t.Run("governance, SQL attributes, and graph endpoints + error mapping", func(t *testing.T) {
+		for _, tc := range []struct {
+			method string
+			path   string
+			body   string
+			want   int
+			substr string
+		}{
+			{http.MethodPut, "/api/v1/ontology/databases/db-1/tables/tbl-1", `{"description":"ok","description_certified":true}`, http.StatusOK, `"tbl-1"`},
+			{http.MethodPut, "/api/v1/ontology/databases/db-1/tables/missing", `{"description":"x"}`, http.StatusNotFound, `"error"`},
+			{http.MethodPut, "/api/v1/ontology/databases/db-1/columns/col-1", `{"is_not_useful":true}`, http.StatusOK, `"col-1"`},
+			{http.MethodPut, "/api/v1/ontology/databases/db-1/terms/term-1", `{"certified":true}`, http.StatusOK, `"term-1"`},
+			{http.MethodPut, "/api/v1/ontology/databases/db-1/column-attributes/ca-1", `{"name":"Amount"}`, http.StatusOK, `"ca-1"`},
+			{http.MethodPost, "/api/v1/ontology/databases/db-1/semantic-fks", `{"source_column_id":"c1","target_column_id":"c2"}`, http.StatusCreated, `"manual"`},
+			{http.MethodPost, "/api/v1/ontology/databases/db-1/semantic-fks", `{"source_column_id":"dup","target_column_id":"c2"}`, http.StatusConflict, `"error"`},
+			{http.MethodPut, "/api/v1/ontology/databases/db-1/semantic-fks/fk-1", `{"is_default_join":true}`, http.StatusOK, `"fk-1"`},
+			{http.MethodDelete, "/api/v1/ontology/databases/db-1/semantic-fks/fk-1", "", http.StatusOK, `"deleted"`},
+			{http.MethodPost, "/api/v1/ontology/databases/db-1/term-families", `{"name":"orders"}`, http.StatusCreated, `"fam-1"`},
+			{http.MethodPost, "/api/v1/ontology/databases/db-1/term-families", `{"name":"dup"}`, http.StatusConflict, `"error"`},
+			{http.MethodPut, "/api/v1/ontology/databases/db-1/term-families/fam-1", `{"name":"orders_all"}`, http.StatusOK, `"fam-1"`},
+			{http.MethodDelete, "/api/v1/ontology/databases/db-1/term-families/fam-1", "", http.StatusOK, `"term family deleted"`},
+			{http.MethodGet, "/api/v1/ontology/databases/db-1/sql-attributes?term_id=term-1&certified=certified&page=1&page_size=20", "", http.StatusOK, `"net_gmv"`},
+			{http.MethodPost, "/api/v1/ontology/databases/db-1/sql-attributes", `{"term_id":"term-1","name":"net_gmv","sql_expression":"SUM(amount)"}`, http.StatusCreated, `"sa-1"`},
+			{http.MethodPost, "/api/v1/ontology/databases/db-1/sql-attributes", `{"term_id":"term-1","name":"bad","sql_expression":"DROP TABLE orders"}`, http.StatusBadRequest, `"error"`},
+			{http.MethodPost, "/api/v1/ontology/databases/db-1/sql-attributes", `{"term_id":"term-1","name":"dup","sql_expression":"COUNT(*)"}`, http.StatusConflict, `"error"`},
+			{http.MethodPut, "/api/v1/ontology/databases/db-1/sql-attributes/sa-1", `{"certified":true}`, http.StatusOK, `"sa-1"`},
+			{http.MethodDelete, "/api/v1/ontology/databases/db-1/sql-attributes/sa-1", "", http.StatusOK, `"embedding_synced"`},
+			{http.MethodPost, "/api/v1/ontology/databases/db-1/sql-attributes/validate", `{"term_id":"term-1","sql_expression":"SUM(amount)"}`, http.StatusOK, `"referenced_columns"`},
+			{http.MethodGet, "/api/v1/ontology/databases/db-1/graph", "", http.StatusOK, `"total_tables"`},
+			{http.MethodPut, "/api/v1/ontology/databases/db-1/tables/tbl-1", `{bad`, http.StatusBadRequest, `"error"`},
+		} {
+			req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
+			if tc.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			require.Equal(t, tc.want, w.Code, "%s %s -> %s", tc.method, tc.path, w.Body.String())
+			require.Contains(t, w.Body.String(), tc.substr, "%s %s", tc.method, tc.path)
+		}
+	})
+
 	t.Run("returns 503 when ontology service is unavailable in Lite mode", func(t *testing.T) {
 		liteRouter := newOntologyTestRouter(
-			NewOntologyHandler(&stubOntologyDBService{available: false}, &stubOntologyCompileService{available: false}),
+			NewOntologyHandler(
+				&stubOntologyDBService{available: false},
+				&stubOntologyCompileService{available: false},
+				&stubOntologyGovernanceService{available: false},
+			),
 			100,
 			"u1",
 		)
@@ -391,6 +631,22 @@ func TestOntologyHandler_EndpointsAndErrorMapping(t *testing.T) {
 			{http.MethodGet, "/api/v1/ontology/databases/db-1/compile/status"},
 			{http.MethodGet, "/api/v1/ontology/databases/db-1/catalog"},
 			{http.MethodGet, "/api/v1/ontology/databases/db-1/terms"},
+			{http.MethodGet, "/api/v1/ontology/databases/db-1/graph"},
+			{http.MethodPut, "/api/v1/ontology/databases/db-1/tables/tbl-1"},
+			{http.MethodPut, "/api/v1/ontology/databases/db-1/columns/col-1"},
+			{http.MethodPut, "/api/v1/ontology/databases/db-1/terms/term-1"},
+			{http.MethodPut, "/api/v1/ontology/databases/db-1/column-attributes/ca-1"},
+			{http.MethodPost, "/api/v1/ontology/databases/db-1/semantic-fks"},
+			{http.MethodPut, "/api/v1/ontology/databases/db-1/semantic-fks/fk-1"},
+			{http.MethodDelete, "/api/v1/ontology/databases/db-1/semantic-fks/fk-1"},
+			{http.MethodPost, "/api/v1/ontology/databases/db-1/term-families"},
+			{http.MethodPut, "/api/v1/ontology/databases/db-1/term-families/fam-1"},
+			{http.MethodDelete, "/api/v1/ontology/databases/db-1/term-families/fam-1"},
+			{http.MethodGet, "/api/v1/ontology/databases/db-1/sql-attributes"},
+			{http.MethodPost, "/api/v1/ontology/databases/db-1/sql-attributes"},
+			{http.MethodPost, "/api/v1/ontology/databases/db-1/sql-attributes/validate"},
+			{http.MethodPut, "/api/v1/ontology/databases/db-1/sql-attributes/sa-1"},
+			{http.MethodDelete, "/api/v1/ontology/databases/db-1/sql-attributes/sa-1"},
 		} {
 			req := httptest.NewRequest(tc.method, tc.path, nil)
 			w := httptest.NewRecorder()

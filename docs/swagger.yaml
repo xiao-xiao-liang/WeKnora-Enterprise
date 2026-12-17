@@ -6841,6 +6841,29 @@ definitions:
       updated_at:
         type: string
     type: object
+  github_com_Tencent_WeKnora_internal_types.OntologyColumnAttribute:
+    properties:
+      certified:
+        type: boolean
+      column_id:
+        type: string
+      created_at:
+        type: string
+      database_id:
+        type: string
+      description:
+        type: string
+      id:
+        type: string
+      name:
+        type: string
+      tenant_id:
+        type: integer
+      term_id:
+        type: string
+      updated_at:
+        type: string
+    type: object
   github_com_Tencent_WeKnora_internal_types.OntologyCompilationRun:
     properties:
       created_at:
@@ -6870,8 +6893,68 @@ definitions:
       updated_at:
         type: string
     type: object
+  github_com_Tencent_WeKnora_internal_types.OntologyTable:
+    properties:
+      created_at:
+        type: string
+      database_id:
+        type: string
+      description:
+        type: string
+      description_certified:
+        type: boolean
+      id:
+        type: string
+      is_junction_table:
+        type: boolean
+      name:
+        type: string
+      pk:
+        items:
+          type: string
+        type: array
+      row_count_est:
+        type: integer
+      schema_id:
+        type: string
+      table_type:
+        type: string
+      tenant_id:
+        type: integer
+      updated_at:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_types.OntologyTerm:
+    properties:
+      certified:
+        type: boolean
+      created_at:
+        type: string
+      database_id:
+        type: string
+      description:
+        type: string
+      display_name:
+        type: string
+      generation_status:
+        type: string
+      id:
+        type: string
+      name:
+        type: string
+      synonyms:
+        items:
+          type: string
+        type: array
+      tenant_id:
+        type: integer
+      updated_at:
+        type: string
+    type: object
   github_com_Tencent_WeKnora_internal_types.OntologyTermFamily:
     properties:
+      certified:
+        type: boolean
       created_at:
         type: string
       database_id:
@@ -10992,6 +11075,42 @@ definitions:
       term_id:
         type: string
     type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyColumnAttributeGovernanceInput:
+    properties:
+      certified:
+        type: boolean
+      description:
+        type: string
+      name:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyColumnAttributeGovernanceResult:
+    properties:
+      attribute:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.OntologyColumnAttribute'
+      embedding_synced:
+        type: boolean
+      embedding_warning:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyColumnGovernanceInput:
+    properties:
+      description:
+        type: string
+      description_certified:
+        type: boolean
+      is_not_useful:
+        type: boolean
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyColumnGovernanceResult:
+    properties:
+      column:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.OntologyColumn'
+      embedding_synced:
+        type: boolean
+      embedding_warning:
+        type: string
+    type: object
   github_com_Tencent_WeKnora_internal_types_interfaces.OntologyCompileStatusDTO:
     properties:
       compile_status:
@@ -11140,13 +11259,249 @@ definitions:
       username:
         type: string
     type: object
-  github_com_Tencent_WeKnora_internal_types_interfaces.OntologySemanticFKDTO:
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyGraphDTO:
     properties:
+      database_id:
+        type: string
+      edges:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyGraphEdgeDTO'
+        type: array
+      families:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.OntologyTermFamily'
+        type: array
+      nodes:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyGraphNodeDTO'
+        type: array
+      stats:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyGraphStatsDTO'
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyGraphEdgeDTO:
+    properties:
+      certified:
+        type: boolean
       id:
         type: string
       is_data_backed:
         type: boolean
       is_default_join:
+        type: boolean
+      is_rejected:
+        type: boolean
+      source_column:
+        type: string
+      source_column_id:
+        type: string
+      source_table_id:
+        type: string
+      source_type:
+        type: string
+      target_column:
+        type: string
+      target_column_id:
+        type: string
+      target_table_id:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyGraphNodeDTO:
+    properties:
+      column_count:
+        type: integer
+      description:
+        type: string
+      description_certified:
+        type: boolean
+      family_ids:
+        items:
+          type: string
+        type: array
+      id:
+        type: string
+      is_junction_table:
+        type: boolean
+      linked_terms:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyGraphTermRef'
+        type: array
+      name:
+        type: string
+      row_count_est:
+        type: integer
+      schema:
+        type: string
+      table_type:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyGraphStatsDTO:
+    properties:
+      certified_tables:
+        type: integer
+      certified_terms:
+        type: integer
+      manual_fks:
+        type: integer
+      rejected_fks:
+        type: integer
+      sql_attributes_count:
+        type: integer
+      total_tables:
+        type: integer
+      total_terms:
+        type: integer
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyGraphTermRef:
+    properties:
+      certified:
+        type: boolean
+      display_name:
+        type: string
+      id:
+        type: string
+      name:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologySQLAttributeCreateInput:
+    properties:
+      certified:
+        type: boolean
+      description:
+        type: string
+      name:
+        type: string
+      sql_expression:
+        type: string
+      term_id:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologySQLAttributeDTO:
+    properties:
+      certified:
+        type: boolean
+      created_at:
+        type: string
+      database_id:
+        type: string
+      description:
+        type: string
+      id:
+        type: string
+      name:
+        type: string
+      sql_expression:
+        type: string
+      tenant_id:
+        type: integer
+      term_id:
+        type: string
+      term_name:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologySQLAttributeMutationResult:
+    properties:
+      embedding_synced:
+        type: boolean
+      embedding_warning:
+        type: string
+      sql_attribute:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologySQLAttributeDTO'
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologySQLAttributeUpdateInput:
+    properties:
+      certified:
+        type: boolean
+      description:
+        type: string
+      name:
+        type: string
+      sql_expression:
+        type: string
+      term_id:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologySQLAttributeValidateInput:
+    properties:
+      dry_run:
+        type: boolean
+      sql_expression:
+        type: string
+      term_id:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologySQLAttributeValidateResult:
+    properties:
+      errors:
+        items:
+          type: string
+        type: array
+      latency_ms:
+        type: integer
+      mode:
+        type: string
+      preview_columns:
+        items:
+          type: string
+        type: array
+      preview_rows:
+        items:
+          additionalProperties: {}
+          type: object
+        type: array
+      referenced_columns:
+        items:
+          type: string
+        type: array
+      referenced_tables:
+        items:
+          type: string
+        type: array
+      truncated:
+        type: boolean
+      valid:
+        type: boolean
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologySQLAttributesDTO:
+    properties:
+      database_id:
+        type: string
+      items:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologySQLAttributeDTO'
+        type: array
+      page:
+        type: integer
+      page_size:
+        type: integer
+      total:
+        type: integer
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologySemanticFKCreateInput:
+    properties:
+      certified:
+        type: boolean
+      is_default_join:
+        type: boolean
+      source_column_id:
+        type: string
+      target_column_id:
+        type: string
+      verify_join:
+        type: boolean
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologySemanticFKDTO:
+    properties:
+      certified:
+        type: boolean
+      id:
+        type: string
+      is_data_backed:
+        type: boolean
+      is_default_join:
+        type: boolean
+      is_rejected:
         type: boolean
       source_column:
         type: string
@@ -11167,6 +11522,49 @@ definitions:
       target_table:
         type: string
     type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologySemanticFKDeleteResult:
+    properties:
+      deleted:
+        type: boolean
+      semantic_fk:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologySemanticFKDTO'
+      soft_rejected:
+        type: boolean
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologySemanticFKUpdateInput:
+    properties:
+      certified:
+        type: boolean
+      is_default_join:
+        type: boolean
+      is_rejected:
+        type: boolean
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologySyncResult:
+    properties:
+      embedding_synced:
+        type: boolean
+      embedding_warning:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyTableGovernanceInput:
+    properties:
+      description:
+        type: string
+      description_certified:
+        type: boolean
+      is_junction_table:
+        type: boolean
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyTableGovernanceResult:
+    properties:
+      embedding_synced:
+        type: boolean
+      embedding_warning:
+        type: string
+      table:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.OntologyTable'
+    type: object
   github_com_Tencent_WeKnora_internal_types_interfaces.OntologyTermDetailDTO:
     properties:
       attributes:
@@ -11185,6 +11583,10 @@ definitions:
         type: string
       name:
         type: string
+      sql_attributes:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologySQLAttributeDTO'
+        type: array
       synonyms:
         items:
           type: string
@@ -11193,6 +11595,54 @@ definitions:
         items:
           $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyTermTableRefDTO'
         type: array
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyTermFamilyCreateInput:
+    properties:
+      certified:
+        type: boolean
+      name:
+        type: string
+      pattern:
+        type: string
+      term_ids:
+        items:
+          type: string
+        type: array
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyTermFamilyUpdateInput:
+    properties:
+      certified:
+        type: boolean
+      name:
+        type: string
+      pattern:
+        type: string
+      term_ids:
+        items:
+          type: string
+        type: array
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyTermGovernanceInput:
+    properties:
+      certified:
+        type: boolean
+      description:
+        type: string
+      display_name:
+        type: string
+      synonyms:
+        items:
+          type: string
+        type: array
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyTermGovernanceResult:
+    properties:
+      embedding_synced:
+        type: boolean
+      embedding_warning:
+        type: string
+      term:
+        $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.OntologyTerm'
     type: object
   github_com_Tencent_WeKnora_internal_types_interfaces.OntologyTermTableRefDTO:
     properties:
@@ -26134,6 +26584,10 @@ paths:
         in: query
         name: search
         type: string
+      - description: Filter by certification state (all | certified | draft)
+        in: query
+        name: certified
+        type: string
       - description: Page number (default 1)
         in: query
         name: page
@@ -26178,6 +26632,128 @@ paths:
       - Bearer: []
       - ApiKeyAuth: []
       summary: Browse ontology physical catalog
+      tags:
+      - Ontology
+  /ontology/databases/{id}/column-attributes/{attr_id}:
+    put:
+      consumes:
+      - application/json
+      description: Edit and certify a semantic column attribute mapped under a business
+        term
+      parameters:
+      - description: Database ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Column Attribute ID
+        in: path
+        name: attr_id
+        required: true
+        type: string
+      - description: Column attribute governance payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyColumnAttributeGovernanceInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Updated column attribute
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyColumnAttributeGovernanceResult'
+              type: object
+        "400":
+          description: Invalid request
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorMessageResponse'
+        "404":
+          description: Database or attribute not found
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "503":
+          description: Ontology service unavailable
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: Update ontology column attribute
+      tags:
+      - Ontology
+  /ontology/databases/{id}/columns/{column_id}:
+    put:
+      consumes:
+      - application/json
+      description: Edit and certify column description or is_not_useful flag, with
+        immediate re-embedding
+      parameters:
+      - description: Database ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Column ID
+        in: path
+        name: column_id
+        required: true
+        type: string
+      - description: Column governance payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyColumnGovernanceInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Updated column
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyColumnGovernanceResult'
+              type: object
+        "400":
+          description: Invalid request
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorMessageResponse'
+        "404":
+          description: Database or column not found
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "503":
+          description: Ontology service unavailable
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: Update ontology column governance
       tags:
       - Ontology
   /ontology/databases/{id}/compile:
@@ -26283,6 +26859,54 @@ paths:
       summary: Get ontology compilation status
       tags:
       - Ontology
+  /ontology/databases/{id}/graph:
+    get:
+      description: Return physical tables, semantic foreign key edges, term families,
+        and governance coverage stats
+      parameters:
+      - description: Database ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Ontology graph view
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyGraphDTO'
+              type: object
+        "400":
+          description: Invalid request
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorMessageResponse'
+        "404":
+          description: Database not found
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "503":
+          description: Ontology service unavailable
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: Get ontology entity relationship graph
+      tags:
+      - Ontology
   /ontology/databases/{id}/schemas:
     get:
       description: Connect to a saved external business database in read-only mode
@@ -26327,6 +26951,708 @@ paths:
       summary: List remote schemas of ontology database
       tags:
       - Ontology
+  /ontology/databases/{id}/semantic-fks:
+    post:
+      consumes:
+      - application/json
+      description: Create a curated manual semantic foreign key edge between two tables
+        in the same database
+      parameters:
+      - description: Database ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Manual semantic FK payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologySemanticFKCreateInput'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created semantic FK
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologySemanticFKDTO'
+              type: object
+        "400":
+          description: Invalid request
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorMessageResponse'
+        "404":
+          description: Database or column not found
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "409":
+          description: Semantic FK already exists
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "503":
+          description: Ontology service unavailable
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: Create manual semantic foreign key
+      tags:
+      - Ontology
+  /ontology/databases/{id}/semantic-fks/{fk_id}:
+    delete:
+      description: Hard-delete a manual semantic FK, or mark a declared/inferred semantic
+        FK as is_rejected
+      parameters:
+      - description: Database ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Semantic FK ID
+        in: path
+        name: fk_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Delete or soft-reject result
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologySemanticFKDeleteResult'
+              type: object
+        "400":
+          description: Invalid request
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorMessageResponse'
+        "404":
+          description: Database or semantic FK not found
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "503":
+          description: Ontology service unavailable
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: Delete or soft-reject semantic foreign key
+      tags:
+      - Ontology
+    put:
+      consumes:
+      - application/json
+      description: Toggle default join, certify edge, or reject/restore an existing
+        semantic foreign key
+      parameters:
+      - description: Database ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Semantic FK ID
+        in: path
+        name: fk_id
+        required: true
+        type: string
+      - description: Semantic FK update payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologySemanticFKUpdateInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Updated semantic FK
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologySemanticFKDTO'
+              type: object
+        "400":
+          description: Invalid request
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorMessageResponse'
+        "404":
+          description: Database or semantic FK not found
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "503":
+          description: Ontology service unavailable
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: Update semantic foreign key governance
+      tags:
+      - Ontology
+  /ontology/databases/{id}/sql-attributes:
+    get:
+      description: Return paginated standard SQL metrics filtered by term_id, certified
+        state, or search keyword
+      parameters:
+      - description: Database ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Filter by business term ID
+        in: query
+        name: term_id
+        type: string
+      - description: Filter by certification state (all | certified | draft)
+        in: query
+        name: certified
+        type: string
+      - description: Search metric name, description, or SQL expression
+        in: query
+        name: search
+        type: string
+      - description: Page number (default 1)
+        in: query
+        name: page
+        type: integer
+      - description: Page size (default 50, max 200)
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Paginated SQL attributes
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologySQLAttributesDTO'
+              type: object
+        "400":
+          description: Invalid query parameters
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorMessageResponse'
+        "404":
+          description: Database not found
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "503":
+          description: Ontology service unavailable
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: List ontology standard SQL metrics
+      tags:
+      - Ontology
+    post:
+      consumes:
+      - application/json
+      description: Validate SQL expression with sqlguard, persist a standard SQL metric,
+        and index its embedding
+      parameters:
+      - description: Database ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: SQL metric payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologySQLAttributeCreateInput'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created SQL metric
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologySQLAttributeMutationResult'
+              type: object
+        "400":
+          description: Invalid request or SQL expression rejected by sqlguard
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorMessageResponse'
+        "404":
+          description: Database or term not found
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "409":
+          description: Duplicate SQL metric name under the same term
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "503":
+          description: Ontology service unavailable
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: Create ontology standard SQL metric
+      tags:
+      - Ontology
+  /ontology/databases/{id}/sql-attributes/{attr_id}:
+    delete:
+      description: Delete a standard SQL metric and remove its vector index entry
+      parameters:
+      - description: Database ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: SQL Attribute ID
+        in: path
+        name: attr_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Delete sync result
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologySyncResult'
+              type: object
+        "400":
+          description: Invalid request
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorMessageResponse'
+        "404":
+          description: Database or SQL metric not found
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "503":
+          description: Ontology service unavailable
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: Delete ontology standard SQL metric
+      tags:
+      - Ontology
+    put:
+      consumes:
+      - application/json
+      description: Update and certify a standard SQL metric with sqlguard validation
+        and immediate re-embedding
+      parameters:
+      - description: Database ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: SQL Attribute ID
+        in: path
+        name: attr_id
+        required: true
+        type: string
+      - description: SQL metric update payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologySQLAttributeUpdateInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Updated SQL metric
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologySQLAttributeMutationResult'
+              type: object
+        "400":
+          description: Invalid request or SQL expression rejected by sqlguard
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorMessageResponse'
+        "404":
+          description: Database, term, or SQL metric not found
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "409":
+          description: Duplicate SQL metric name under the same term
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "503":
+          description: Ontology service unavailable
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: Update ontology standard SQL metric
+      tags:
+      - Ontology
+  /ontology/databases/{id}/sql-attributes/validate:
+    post:
+      consumes:
+      - application/json
+      description: Run sqlguard read-only and catalog hallucination checks on a metric
+        SQL expression and optionally execute a read-only preview (up to 5 rows)
+      parameters:
+      - description: Database ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: SQL metric validation payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologySQLAttributeValidateInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Validation and preview result
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologySQLAttributeValidateResult'
+              type: object
+        "400":
+          description: Invalid request
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorMessageResponse'
+        "404":
+          description: Database or term not found
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "503":
+          description: Ontology service unavailable
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: Validate and dry-run SQL metric expression
+      tags:
+      - Ontology
+  /ontology/databases/{id}/tables/{table_id}:
+    put:
+      consumes:
+      - application/json
+      description: Edit and certify table description or junction table flag, with
+        immediate single-object re-embedding
+      parameters:
+      - description: Database ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Table ID
+        in: path
+        name: table_id
+        required: true
+        type: string
+      - description: Table governance payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyTableGovernanceInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Updated table
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyTableGovernanceResult'
+              type: object
+        "400":
+          description: Invalid request
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorMessageResponse'
+        "404":
+          description: Database or table not found
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "503":
+          description: Ontology service unavailable
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: Update ontology table governance
+      tags:
+      - Ontology
+  /ontology/databases/{id}/term-families:
+    post:
+      consumes:
+      - application/json
+      description: Create and certify a term family grouping isomorphic/sharded tables
+      parameters:
+      - description: Database ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Term family payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyTermFamilyCreateInput'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created term family
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.OntologyTermFamily'
+              type: object
+        "400":
+          description: Invalid request
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorMessageResponse'
+        "404":
+          description: Database or referenced term not found
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "409":
+          description: Duplicate term family name
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "503":
+          description: Ontology service unavailable
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: Create ontology term family
+      tags:
+      - Ontology
+  /ontology/databases/{id}/term-families/{family_id}:
+    delete:
+      description: Delete an ontology term family by ID
+      parameters:
+      - description: Database ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Term Family ID
+        in: path
+        name: family_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Deleted
+          schema:
+            $ref: '#/definitions/internal_handler.MessageResponse'
+        "400":
+          description: Invalid request
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorMessageResponse'
+        "404":
+          description: Database or term family not found
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "503":
+          description: Ontology service unavailable
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: Delete ontology term family
+      tags:
+      - Ontology
+    put:
+      consumes:
+      - application/json
+      description: Edit and certify term family name, pattern, or member term IDs
+      parameters:
+      - description: Database ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Term Family ID
+        in: path
+        name: family_id
+        required: true
+        type: string
+      - description: Term family update payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyTermFamilyUpdateInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Updated term family
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types.OntologyTermFamily'
+              type: object
+        "400":
+          description: Invalid request
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorMessageResponse'
+        "404":
+          description: Database, family, or term not found
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "409":
+          description: Duplicate term family name
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "503":
+          description: Ontology service unavailable
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: Update ontology term family
+      tags:
+      - Ontology
   /ontology/databases/{id}/terms:
     get:
       description: Return compiled business Terms, linked tables/attributes, term
@@ -26340,6 +27666,10 @@ paths:
       - description: Search term, synonym, or column attribute
         in: query
         name: search
+        type: string
+      - description: Filter by certification state (all | certified | draft)
+        in: query
+        name: certified
         type: string
       - description: Page number (default 1)
         in: query
@@ -26385,6 +27715,67 @@ paths:
       - Bearer: []
       - ApiKeyAuth: []
       summary: Browse ontology semantic terms
+      tags:
+      - Ontology
+  /ontology/databases/{id}/terms/{term_id}:
+    put:
+      consumes:
+      - application/json
+      description: Edit and certify business term display name, description, and synonyms,
+        with immediate re-embedding
+      parameters:
+      - description: Database ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Term ID
+        in: path
+        name: term_id
+        required: true
+        type: string
+      - description: Term governance payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyTermGovernanceInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Updated term
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyTermGovernanceResult'
+              type: object
+        "400":
+          description: Invalid request
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorMessageResponse'
+        "404":
+          description: Database or term not found
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "503":
+          description: Ontology service unavailable
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: Update ontology semantic term
       tags:
       - Ontology
   /ontology/databases/{id}/test:

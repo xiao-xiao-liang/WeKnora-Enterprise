@@ -597,6 +597,22 @@ func newHeaderTenantOntologyRouter(h *OntologyHandler) *gin.Engine {
 	v1.GET("/:id/compile/status", h.GetCompileStatus)
 	v1.GET("/:id/catalog", h.GetCatalog)
 	v1.GET("/:id/terms", h.GetTerms)
+	v1.GET("/:id/graph", h.GetGraph)
+	v1.PUT("/:id/tables/:table_id", h.UpdateTable)
+	v1.PUT("/:id/columns/:column_id", h.UpdateColumn)
+	v1.PUT("/:id/terms/:term_id", h.UpdateTerm)
+	v1.PUT("/:id/column-attributes/:attr_id", h.UpdateColumnAttribute)
+	v1.POST("/:id/semantic-fks", h.CreateManualSemanticFK)
+	v1.PUT("/:id/semantic-fks/:fk_id", h.UpdateSemanticFK)
+	v1.DELETE("/:id/semantic-fks/:fk_id", h.DeleteSemanticFK)
+	v1.POST("/:id/term-families", h.CreateTermFamily)
+	v1.PUT("/:id/term-families/:family_id", h.UpdateTermFamily)
+	v1.DELETE("/:id/term-families/:family_id", h.DeleteTermFamily)
+	v1.GET("/:id/sql-attributes", h.ListSQLAttributes)
+	v1.POST("/:id/sql-attributes", h.CreateSQLAttribute)
+	v1.POST("/:id/sql-attributes/validate", h.ValidateSQLAttribute)
+	v1.PUT("/:id/sql-attributes/:attr_id", h.UpdateSQLAttribute)
+	v1.DELETE("/:id/sql-attributes/:attr_id", h.DeleteSQLAttribute)
 	return r
 }
 
@@ -611,7 +627,8 @@ func TestOntologySecurity_CrossTenantHTTPIsolation(t *testing.T) {
 	dbSvc := service.NewOntologyDatabaseService(dbRepo, nil)
 	compileSvc := service.NewOntologyCompileService(dbRepo, catalogRepo, enqueuer)
 	compileSvc.SetSemanticRepository(semanticRepo)
-	r := newHeaderTenantOntologyRouter(NewOntologyHandler(dbSvc, compileSvc))
+	govSvc := service.NewOntologyGovernanceService(dbRepo, catalogRepo, semanticRepo, dbSvc, nil, nil)
+	r := newHeaderTenantOntologyRouter(NewOntologyHandler(dbSvc, compileSvc, govSvc))
 
 	// 租户 B (202) 创建业务数据库并植入编译产物
 	createReq := httptest.NewRequest(
@@ -719,7 +736,7 @@ func TestOntologySecurity_CredentialRedactionInHTTPAndLogs(t *testing.T) {
 
 	dbSvc := service.NewOntologyDatabaseService(dbRepo, nil)
 	compileSvc := service.NewOntologyCompileService(dbRepo, catalogRepo, enqueuer)
-	r := newHeaderTenantOntologyRouter(NewOntologyHandler(dbSvc, compileSvc))
+	r := newHeaderTenantOntologyRouter(NewOntologyHandler(dbSvc, compileSvc, nil))
 
 	// 1. 创建数据库连接（携带含 JSON 转义引号 \" 的密码，经过生产 middleware.Logger）
 	createBody, err := json.Marshal(map[string]any{
@@ -875,7 +892,7 @@ func TestOntologySecurity_SSRFStrictModeHTTPTestEndpoint(t *testing.T) {
 	catalogRepo := &handlerTestOntologyCatalogRepo{dbRepo: dbRepo}
 	dbSvc := service.NewOntologyDatabaseService(dbRepo, nil)
 	compileSvc := service.NewOntologyCompileService(dbRepo, catalogRepo, &handlerTestTaskEnqueuer{})
-	r := newHeaderTenantOntologyRouter(NewOntologyHandler(dbSvc, compileSvc))
+	r := newHeaderTenantOntologyRouter(NewOntologyHandler(dbSvc, compileSvc, nil))
 
 	secret := "SSRF-Secret-999"
 	hosts := []string{"127.0.0.1", "169.254.169.254", "10.0.0.1", "localhost", "::1"}
@@ -933,8 +950,9 @@ func TestOntologySecurity_LiteModeEndpointsAndSystemCapabilities(t *testing.T) {
 	dbSvc := service.NewOntologyDatabaseService(dbRepo, nil)
 	compileSvc := service.NewOntologyCompileService(dbRepo, catalogRepo, &handlerTestTaskEnqueuer{})
 	compileSvc.SetSemanticRepository(semanticRepo)
+	govSvc := service.NewOntologyGovernanceService(dbRepo, catalogRepo, semanticRepo, dbSvc, nil, nil)
 
-	h := NewOntologyHandler(dbSvc, compileSvc)
+	h := NewOntologyHandler(dbSvc, compileSvc, govSvc)
 	require.False(t, h.IsAvailable())
 
 	r := newHeaderTenantOntologyRouter(h)
@@ -955,6 +973,22 @@ func TestOntologySecurity_LiteModeEndpointsAndSystemCapabilities(t *testing.T) {
 		{http.MethodGet, "/api/v1/ontology/databases/db-1/compile/status", ""},
 		{http.MethodGet, "/api/v1/ontology/databases/db-1/catalog", ""},
 		{http.MethodGet, "/api/v1/ontology/databases/db-1/terms", ""},
+		{http.MethodGet, "/api/v1/ontology/databases/db-1/graph", ""},
+		{http.MethodPut, "/api/v1/ontology/databases/db-1/tables/t1", `{"description":"x"}`},
+		{http.MethodPut, "/api/v1/ontology/databases/db-1/columns/c1", `{"description":"x"}`},
+		{http.MethodPut, "/api/v1/ontology/databases/db-1/terms/tm1", `{"display_name":"x"}`},
+		{http.MethodPut, "/api/v1/ontology/databases/db-1/column-attributes/ca1", `{"name":"x"}`},
+		{http.MethodPost, "/api/v1/ontology/databases/db-1/semantic-fks", `{"source_column_id":"c1","target_column_id":"c2"}`},
+		{http.MethodPut, "/api/v1/ontology/databases/db-1/semantic-fks/fk1", `{"is_default_join":true}`},
+		{http.MethodDelete, "/api/v1/ontology/databases/db-1/semantic-fks/fk1", ""},
+		{http.MethodPost, "/api/v1/ontology/databases/db-1/term-families", `{"name":"f"}`},
+		{http.MethodPut, "/api/v1/ontology/databases/db-1/term-families/fm1", `{"name":"f"}`},
+		{http.MethodDelete, "/api/v1/ontology/databases/db-1/term-families/fm1", ""},
+		{http.MethodGet, "/api/v1/ontology/databases/db-1/sql-attributes", ""},
+		{http.MethodPost, "/api/v1/ontology/databases/db-1/sql-attributes", `{"term_id":"tm1","name":"m","sql_expression":"COUNT(*)"}`},
+		{http.MethodPost, "/api/v1/ontology/databases/db-1/sql-attributes/validate", `{"sql_expression":"SELECT 1"}`},
+		{http.MethodPut, "/api/v1/ontology/databases/db-1/sql-attributes/sa1", `{"name":"m"}`},
+		{http.MethodDelete, "/api/v1/ontology/databases/db-1/sql-attributes/sa1", ""},
 	}
 	for _, tc := range allEndpoints {
 		req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
