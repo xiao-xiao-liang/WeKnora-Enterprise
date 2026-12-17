@@ -561,7 +561,13 @@ async function loadItems(targetPage = page.value) {
   }
 }
 
-defineExpose({ reload: () => loadItems(1) })
+function setTermFilter(termId: string) {
+  triggerTermSearch('filter', '')
+  termFilter.value = termId || ''
+  void loadItems(1)
+}
+
+defineExpose({ reload: () => loadItems(1), setTermFilter })
 
 watch(
   () => props.databaseId,

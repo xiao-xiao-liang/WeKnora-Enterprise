@@ -1194,7 +1194,8 @@ export default {
       tabs: {
         catalog: '實體目錄',
         terms: '業務術語與語意關係',
-        sqlAttributes: '標準指標口徑'
+        sqlAttributes: '標準指標口徑',
+        graph: '關係圖譜'
       },
       catalogSearchPlaceholder: '搜尋 Schema、資料表或欄位名稱',
       termsSearchPlaceholder: '搜尋術語、同義詞或欄位屬性',
@@ -1357,6 +1358,31 @@ export default {
         nameRequired: '請輸入指標名稱',
         sqlRequired: '請輸入 SQL 運算式或查詢語句'
       }
+    },
+    graph: {
+      searchPlaceholder: '搜尋表名、Schema 或業務術語',
+      allSchemas: '全部 Schema',
+      layoutForce: '力導向佈局',
+      layoutSchema: '按 Schema 分組',
+      colorBySchema: '按 Schema 著色',
+      colorByCertified: '按認證狀態著色',
+      certifiedOnly: '僅看已認證',
+      showRejectedEdges: '顯示已拒絕邊',
+      physicalTable: '實體表',
+      rowCount: '估算列數',
+      columnCount: '欄位數',
+      visibleCounts: '{nodes} 張表 / {edges} 條外部鍵邊',
+      emptyTitle: '暫無可顯示的關係圖譜',
+      emptyDesc: '請先執行本體編譯或放寬目前篩選條件。',
+      columnCountTag: '{count} 欄',
+      jumpToCatalog: '在實體目錄中檢視',
+      jumpToSQLAttrs: '檢視關聯標準指標',
+      linkedTerms: '關聯業務術語',
+      noLinkedTerms: '暫未映射業務術語',
+      columnsSection: '實體欄位結構',
+      noColumns: '暫無欄位詳情',
+      sqlAttrsSection: '關聯標準指標',
+      noSQLAttrs: '暫無關聯標準指標'
     }
   }
 }

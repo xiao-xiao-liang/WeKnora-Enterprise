@@ -1194,7 +1194,8 @@ export default {
       tabs: {
         catalog: '物理カタログ',
         terms: '業務用語・意味関係',
-        sqlAttributes: '標準SQL指標'
+        sqlAttributes: '標準SQL指標',
+        graph: '関係グラフ'
       },
       catalogSearchPlaceholder: 'Schema、テーブル、または列名を検索',
       termsSearchPlaceholder: '用語、同義語、または列属性を検索',
@@ -1357,6 +1358,31 @@ export default {
         nameRequired: '指標名を入力してください',
         sqlRequired: 'SQL式またはクエリを入力してください'
       }
+    },
+    graph: {
+      searchPlaceholder: 'テーブル名、Schema、または用語を検索',
+      allSchemas: 'すべての Schema',
+      layoutForce: '力学レイアウト',
+      layoutSchema: 'Schema 別グループ',
+      colorBySchema: 'Schema 別配色',
+      colorByCertified: '認証状態で配色',
+      certifiedOnly: '認証済みのみ',
+      showRejectedEdges: '却下済みエッジを表示',
+      physicalTable: '物理テーブル',
+      rowCount: '推定行数',
+      columnCount: '列数',
+      visibleCounts: '{nodes} テーブル / {edges} エッジ',
+      emptyTitle: '表示できる関係グラフがありません',
+      emptyDesc: '先にオントロジーコンパイルを実行するか、フィルタ条件を緩めてください。',
+      columnCountTag: '{count} 列',
+      jumpToCatalog: '物理カタログで表示',
+      jumpToSQLAttrs: '標準指標を表示',
+      linkedTerms: '関連業務用語',
+      noLinkedTerms: '関連する業務用語はありません',
+      columnsSection: '物理列構造',
+      noColumns: '列情報がありません',
+      sqlAttrsSection: '関連標準指標',
+      noSQLAttrs: '関連する標準指標はありません'
     }
   }
 }

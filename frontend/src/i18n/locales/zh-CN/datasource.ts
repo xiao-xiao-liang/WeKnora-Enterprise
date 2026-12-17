@@ -1194,7 +1194,8 @@ export default {
       tabs: {
         catalog: '物理目录',
         terms: '业务术语与语义关系',
-        sqlAttributes: '标准指标口径'
+        sqlAttributes: '标准指标口径',
+        graph: '关系图谱'
       },
       catalogSearchPlaceholder: '搜索 Schema、表或字段名',
       termsSearchPlaceholder: '搜索术语、同义词或列属性',
@@ -1357,6 +1358,31 @@ export default {
         nameRequired: '请输入指标名称',
         sqlRequired: '请输入 SQL 表达式或查询语句'
       }
+    },
+    graph: {
+      searchPlaceholder: '搜索表名、Schema 或业务术语',
+      allSchemas: '全部 Schema',
+      layoutForce: '力导向布局',
+      layoutSchema: '按 Schema 分组',
+      colorBySchema: '按 Schema 着色',
+      colorByCertified: '按认证状态着色',
+      certifiedOnly: '只看已认证',
+      showRejectedEdges: '显示已拒绝边',
+      physicalTable: '物理表',
+      rowCount: '估算行数',
+      columnCount: '字段数',
+      visibleCounts: '{nodes} 张表 / {edges} 条外键边',
+      emptyTitle: '暂无可展示的关系图谱',
+      emptyDesc: '请先执行本体编译或放宽当前筛选条件。',
+      columnCountTag: '{count} 列',
+      jumpToCatalog: '在物理目录中查看',
+      jumpToSQLAttrs: '查看关联标准指标',
+      linkedTerms: '关联业务术语',
+      noLinkedTerms: '暂未映射业务术语',
+      columnsSection: '物理字段结构',
+      noColumns: '暂无字段详情',
+      sqlAttrsSection: '关联标准指标',
+      noSQLAttrs: '暂无关联标准指标'
     }
   }
 }

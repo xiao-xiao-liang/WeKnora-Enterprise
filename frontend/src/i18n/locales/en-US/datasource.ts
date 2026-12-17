@@ -1194,7 +1194,8 @@ export default {
       tabs: {
         catalog: 'Physical Catalog',
         terms: 'Business Terms & Relations',
-        sqlAttributes: 'Standard SQL Metrics'
+        sqlAttributes: 'Standard SQL Metrics',
+        graph: 'Entity Graph'
       },
       catalogSearchPlaceholder: 'Search schema, table, or column',
       termsSearchPlaceholder: 'Search term, synonym, or attribute',
@@ -1357,6 +1358,31 @@ export default {
         nameRequired: 'Metric name is required',
         sqlRequired: 'SQL expression is required'
       }
+    },
+    graph: {
+      searchPlaceholder: 'Search table, schema, or term',
+      allSchemas: 'All Schemas',
+      layoutForce: 'Force Layout',
+      layoutSchema: 'Group by Schema',
+      colorBySchema: 'Color by Schema',
+      colorByCertified: 'Color by Certification',
+      certifiedOnly: 'Certified Only',
+      showRejectedEdges: 'Show Rejected Edges',
+      physicalTable: 'Table',
+      rowCount: 'Rows',
+      columnCount: 'Columns',
+      visibleCounts: '{nodes} tables / {edges} edges',
+      emptyTitle: 'No graph data to display',
+      emptyDesc: 'Run ontology compilation first or relax current filters.',
+      columnCountTag: '{count} columns',
+      jumpToCatalog: 'View in Catalog',
+      jumpToSQLAttrs: 'View Standard Metrics',
+      linkedTerms: 'Linked Business Terms',
+      noLinkedTerms: 'No linked business terms',
+      columnsSection: 'Table Columns',
+      noColumns: 'No column details available',
+      sqlAttrsSection: 'Linked Standard Metrics',
+      noSQLAttrs: 'No linked standard metrics'
     }
   }
 }

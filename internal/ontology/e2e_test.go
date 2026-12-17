@@ -1315,9 +1315,9 @@ func (e *memOntologyEnv) UpsertTable(_ context.Context, table *types.OntologyTab
 		if existing.SchemaID == table.SchemaID && existing.Name == table.Name {
 			existing.TableType = table.TableType
 			existing.PK = append(types.OntologyStringList{}, table.PK...)
-			existing.IsJunctionTable = table.IsJunctionTable
 			existing.RowCountEst = table.RowCountEst
 			if !existing.DescriptionCertified {
+				existing.IsJunctionTable = table.IsJunctionTable
 				existing.Description = table.Description
 			}
 			existing.UpdatedAt = table.UpdatedAt
@@ -1581,8 +1581,22 @@ func (e *memOntologyEnv) HasNonFallbackTermForTable(_ context.Context, tenantID 
 func (e *memOntologyEnv) ResetTableUncertifiedSemantics(_ context.Context, tenantID uint64, databaseID, tableID string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	protectedTerms := make(map[string]struct{})
+	for _, sa := range e.sqlAttrs {
+		if sa.TenantID == tenantID && sa.DatabaseID == databaseID && sa.TermID != "" {
+			protectedTerms[sa.TermID] = struct{}{}
+		}
+	}
+	for _, attr := range e.colAttrs {
+		if attr.TenantID == tenantID && attr.DatabaseID == databaseID && attr.Certified && attr.TermID != "" {
+			protectedTerms[attr.TermID] = struct{}{}
+		}
+	}
 	for k, tt := range e.tableTerms {
 		if tt.TenantID != tenantID || tt.TableID != tableID {
+			continue
+		}
+		if _, protected := protectedTerms[tt.TermID]; protected {
 			continue
 		}
 		if term, ok := e.terms[tt.TermID]; ok && term.DatabaseID == databaseID && !term.Certified {
@@ -2425,6 +2439,26 @@ func (e *memOntologyEnv) SearchByName(_ context.Context, req retrieval.NameSearc
 			}
 		}
 	}
+	if allowType(types.OntologyObjectTypeSQLAttribute) {
+		for _, sa := range e.sqlAttrs {
+			if sa.TenantID != req.TenantID {
+				continue
+			}
+			if _, ok := dbSet[sa.DatabaseID]; !ok {
+				continue
+			}
+			cands := []string{sa.Name, sa.SQLExpression}
+			if req.IncludeDescription {
+				cands = append(cands, sa.Description)
+			}
+			if ok, exact := matchTokens(cands...); ok {
+				appendHit(retrieval.NameHit{
+					DatabaseID: sa.DatabaseID, ObjectType: types.OntologyObjectTypeSQLAttribute, ObjectID: sa.ID,
+					Name: sa.Name, Description: sa.Description, Exact: exact,
+				})
+			}
+		}
+	}
 	return hits, nil
 }
 
@@ -2532,6 +2566,23 @@ func (e *memOntologyEnv) ResolveHitContexts(_ context.Context, tenantID uint64, 
 			ColumnID: attr.ColumnID, TableID: rc.TableID, SchemaName: rc.SchemaName,
 			TableName: rc.TableName, ColumnName: rc.ColumnName,
 			Name: attr.Name, Description: attr.Description, Certified: attr.Certified,
+		}
+	}
+	for _, saID := range req.SQLAttributeIDs {
+		sa := e.sqlAttrs[saID]
+		if sa == nil || sa.TenantID != tenantID {
+			continue
+		}
+		if _, ok := dbSet[sa.DatabaseID]; !ok {
+			continue
+		}
+		termName := ""
+		if tm := e.terms[sa.TermID]; tm != nil {
+			termName = tm.Name
+		}
+		out.SQLAttributes[saID] = retrieval.ResolvedSQLAttribute{
+			DatabaseID: sa.DatabaseID, AttributeID: sa.ID, TermID: sa.TermID, TermName: termName,
+			Name: sa.Name, Description: sa.Description, SQLExpression: sa.SQLExpression, Certified: sa.Certified,
 		}
 	}
 	return out, nil
@@ -2710,10 +2761,25 @@ func (e *memOntologyEnv) LoadTermDetails(_ context.Context, tenantID uint64, dat
 				})
 			}
 		}
+		var sqlAttrs []retrieval.SQLAttributeMatch
+		for _, sa := range e.sqlAttrs {
+			if sa.TermID == termID && sa.TenantID == tenantID {
+				sqlAttrs = append(sqlAttrs, retrieval.SQLAttributeMatch{
+					DatabaseID:    sa.DatabaseID,
+					AttributeID:   sa.ID,
+					TermID:        sa.TermID,
+					TermName:      tm.Name,
+					Name:          sa.Name,
+					Description:   sa.Description,
+					SQLExpression: sa.SQLExpression,
+					Certified:     sa.Certified,
+				})
+			}
+		}
 		out[termID] = retrieval.TermDetail{
 			DatabaseID: tm.DatabaseID, TermID: tm.ID, Name: tm.Name, DisplayName: tm.DisplayName,
 			Description: tm.Description, Synonyms: append([]string{}, tm.Synonyms...),
-			Certified: tm.Certified, TableNames: tblNames, Attributes: attrs,
+			Certified: tm.Certified, TableNames: tblNames, Attributes: attrs, SQLAttributes: sqlAttrs,
 		}
 	}
 	return out, nil

@@ -1194,7 +1194,8 @@ export default {
       tabs: {
         catalog: '물리 카탈로그',
         terms: '비즈니스 용어 및 관계',
-        sqlAttributes: '표준 SQL 지표'
+        sqlAttributes: '표준 SQL 지표',
+        graph: '관계 그래프'
       },
       catalogSearchPlaceholder: 'Schema, 테이블 또는 컬럼 검색',
       termsSearchPlaceholder: '용어, 동의어 또는 컬럼 속성 검색',
@@ -1357,6 +1358,31 @@ export default {
         nameRequired: '지표 이름을 입력하세요',
         sqlRequired: 'SQL 표현식을 입력하세요'
       }
+    },
+    graph: {
+      searchPlaceholder: '테이블명, Schema 또는 비즈니스 용어 검색',
+      allSchemas: '전체 Schema',
+      layoutForce: '포스 레이아웃',
+      layoutSchema: 'Schema별 그룹화',
+      colorBySchema: 'Schema별 색상',
+      colorByCertified: '인증 상태별 색상',
+      certifiedOnly: '인증됨만 보기',
+      showRejectedEdges: '거부된 간선 표시',
+      physicalTable: '물리 테이블',
+      rowCount: '예상 행 수',
+      columnCount: '컬럼 수',
+      visibleCounts: '{nodes}개 테이블 / {edges}개 간선',
+      emptyTitle: '표시할 관계 그래프가 없습니다',
+      emptyDesc: '먼저 온톨로지 컴파일을 실행하거나 필터 조건을 완화하세요.',
+      columnCountTag: '{count}개 컬럼',
+      jumpToCatalog: '물리 카탈로그에서 보기',
+      jumpToSQLAttrs: '표준 지표 보기',
+      linkedTerms: '연결된 비즈니스 용어',
+      noLinkedTerms: '연결된 비즈니스 용어가 없습니다',
+      columnsSection: '물리 컬럼 구조',
+      noColumns: '컬럼 정보가 없습니다',
+      sqlAttrsSection: '연결된 표준 지표',
+      noSQLAttrs: '연결된 표준 지표가 없습니다'
     }
   }
 }

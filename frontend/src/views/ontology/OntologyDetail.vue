@@ -497,6 +497,17 @@
               @sync-warning="handleSyncWarning"
             />
           </t-tab-panel>
+
+          <t-tab-panel value="graph" :label="t('ontology.detail.tabs.graph')">
+            <OntologyGraphView
+              :database-id="databaseId"
+              :graph="graphData"
+              :loading="loadingGraph"
+              @refresh="loadGraph"
+              @navigate-catalog="handleNavigateToCatalog"
+              @navigate-sql-attributes="handleNavigateToSQLAttributes"
+            />
+          </t-tab-panel>
         </t-tabs>
       </div>
     </div>
@@ -527,7 +538,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
@@ -552,6 +563,7 @@ import {
 import CompilationProgress from './CompilationProgress.vue'
 import DatabaseFormModal from './DatabaseFormModal.vue'
 import SQLAttributeWorkbench from './components/SQLAttributeWorkbench.vue'
+import OntologyGraphView from './components/OntologyGraphView.vue'
 import SemanticFKManager from './components/SemanticFKManager.vue'
 import TableColumnEditorDrawer from './components/TableColumnEditorDrawer.vue'
 import TermEditorDrawer from './components/TermEditorDrawer.vue'
@@ -578,9 +590,10 @@ const loadingDB = ref(false)
 const testing = ref(false)
 const editModalVisible = ref(false)
 
-const activeTab = ref<'catalog' | 'terms' | 'sql_attributes'>('catalog')
+const activeTab = ref<'catalog' | 'terms' | 'sql_attributes' | 'graph'>('catalog')
 const embeddingSyncWarning = ref('')
 const graphData = ref<OntologyGraph | null>(null)
+const loadingGraph = ref(false)
 
 const catalog = ref<OntologyCatalog | null>(null)
 const loadingCatalog = ref(false)
@@ -673,11 +686,14 @@ async function loadDatabase() {
 
 async function loadGraph() {
   if (!databaseId.value) return
+  loadingGraph.value = true
   try {
     const res = await getOntologyGraph(databaseId.value)
     graphData.value = res.data
   } catch {
     graphData.value = null
+  } finally {
+    loadingGraph.value = false
   }
 }
 
@@ -780,6 +796,42 @@ function handleTabChange(val: string | number) {
   if (val === 'sql_attributes' && allTermsForSelect.value.length === 0) {
     void loadAllTermsForSelect()
   }
+  if (val === 'graph' && !graphData.value) {
+    void loadGraph()
+  }
+}
+
+async function handleNavigateToCatalog(tableId: string) {
+  activeTab.value = 'catalog'
+  const selectIfLoaded = () => {
+    const matched = allCatalogTables.value.find((tbl) => tbl.id === tableId)
+    if (!matched) return false
+    selectedTableId.value = matched.id
+    if (matched.schema_name) {
+      expandedSchemas.value = {
+        ...expandedSchemas.value,
+        [matched.schema_name]: true,
+      }
+    }
+    return true
+  }
+  if (selectIfLoaded()) return
+  catalogSearch.value = ''
+  catalogCertified.value = 'all'
+  await loadCatalog(1)
+  if (selectIfLoaded()) return
+  const totalTables = catalog.value?.total_tables ?? 0
+  const totalPages = Math.ceil(totalTables / catalogPageSize)
+  for (let p = 2; p <= totalPages; p++) {
+    await loadCatalog(p)
+    if (selectIfLoaded()) return
+  }
+}
+
+async function handleNavigateToSQLAttributes(termId: string) {
+  activeTab.value = 'sql_attributes'
+  await nextTick()
+  sqlWorkbenchRef.value?.setTermFilter(termId)
 }
 
 function handleSyncWarning(warning: string) {

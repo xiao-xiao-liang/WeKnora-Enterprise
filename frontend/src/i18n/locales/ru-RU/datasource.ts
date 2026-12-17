@@ -1194,7 +1194,8 @@ export default {
       tabs: {
         catalog: 'Физический каталог',
         terms: 'Бизнес-термины и связи',
-        sqlAttributes: 'Стандартные SQL-метрики'
+        sqlAttributes: 'Стандартные SQL-метрики',
+        graph: 'Граф связей'
       },
       catalogSearchPlaceholder: 'Поиск по схеме, таблице или колонке',
       termsSearchPlaceholder: 'Поиск по термину, синониму или атрибуту',
@@ -1357,6 +1358,31 @@ export default {
         nameRequired: 'Укажите название метрики',
         sqlRequired: 'Укажите SQL-выражение'
       }
+    },
+    graph: {
+      searchPlaceholder: 'Поиск по таблице, схеме или термину',
+      allSchemas: 'Все схемы',
+      layoutForce: 'Силовая раскладка',
+      layoutSchema: 'Группировка по схемам',
+      colorBySchema: 'Цвет по схеме',
+      colorByCertified: 'Цвет по подтверждению',
+      certifiedOnly: 'Только подтверждённые',
+      showRejectedEdges: 'Показать отклонённые рёбра',
+      physicalTable: 'Физическая таблица',
+      rowCount: 'Оценка строк',
+      columnCount: 'Колонок',
+      visibleCounts: 'Таблиц: {nodes} / связей: {edges}',
+      emptyTitle: 'Нет данных для графа связей',
+      emptyDesc: 'Сначала запустите компиляцию онтологии или ослабьте фильтры.',
+      columnCountTag: 'Колонок: {count}',
+      jumpToCatalog: 'Открыть в каталоге',
+      jumpToSQLAttrs: 'Открыть метрики',
+      linkedTerms: 'Связанные бизнес-термины',
+      noLinkedTerms: 'Связанные термины отсутствуют',
+      columnsSection: 'Колонки таблицы',
+      noColumns: 'Сведения о колонках отсутствуют',
+      sqlAttrsSection: 'Связанные стандартные метрики',
+      noSQLAttrs: 'Связанные стандартные метрики отсутствуют'
     }
   }
 }
