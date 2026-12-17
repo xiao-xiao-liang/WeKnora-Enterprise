@@ -9,6 +9,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Tencent/WeKnora/internal/ontology/compiler"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
@@ -141,7 +142,7 @@ func TestOntologyCatalogRepository_LiteDegradation(t *testing.T) {
 			require.ErrorIs(t, err, types.ErrOntologyUnavailable)
 			_, err = repo.UpdateTableGovernance(ctx, 1, "db-1", "t-1", nil, nil, nil)
 			require.ErrorIs(t, err, types.ErrOntologyUnavailable)
-			_, err = repo.UpdateColumnGovernance(ctx, 1, "db-1", "c-1", nil, nil, nil)
+			_, err = repo.UpdateColumnGovernance(ctx, 1, "db-1", "c-1", nil)
 			require.ErrorIs(t, err, types.ErrOntologyUnavailable)
 		})
 	}
@@ -166,6 +167,10 @@ func TestOntologyDatabaseRepository_PostgresCRUDAndTenantIsolation(t *testing.T)
 		Username:             "ro",
 		SSLMode:              "prefer",
 		SchemaWhitelist:      types.OntologyStringList{"public"},
+		ChatModelID:          "chat-1",
+		FastChatModelID:      "fast-chat-1",
+		EmbeddingModelID:     "emb-1",
+		RerankModelID:        "rerank-1",
 		CompileStatus:        types.OntologyCompileStatusIdle,
 		CreatedAt:            now,
 		UpdatedAt:            now,
@@ -206,11 +211,11 @@ func TestOntologyDatabaseRepository_PostgresCRUDAndTenantIsolation(t *testing.T)
 	require.Len(t, items, 1)
 
 	// Update 携带 tenant_id 且受 RowsAffected==0 保护
-	mock.ExpectExec(`UPDATE "ont_databases" SET .* WHERE id = \$14 AND tenant_id = \$15`).
+	mock.ExpectExec(`UPDATE "ont_databases" SET .* WHERE id = \$16 AND tenant_id = \$17`).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	require.NoError(t, repo.Update(ctx, entity))
 
-	mock.ExpectExec(`UPDATE "ont_databases" SET .* WHERE id = \$14 AND tenant_id = \$15`).
+	mock.ExpectExec(`UPDATE "ont_databases" SET .* WHERE id = \$16 AND tenant_id = \$17`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	require.ErrorIs(t, repo.Update(ctx, entity), types.ErrOntologyDatabaseNotFound)
 
@@ -266,9 +271,22 @@ func TestOntologyCatalogRepository_PostgresOperations(t *testing.T) {
 		DataType:   "bigint",
 	}))
 
-	// UpdateColumnProfile 更新画像字段（含 nil/空值显式写回）
+	// UpdateColumnProfile 更新画像字段（未认证 PII 时同时受 pii_certified 保护写回 pii_type/pii_policy）
 	isUniq := true
 	ratio := 1.0
+	mock.ExpectExec(`UPDATE "ont_columns" SET .*CASE WHEN pii_certified THEN pii_policy ELSE \$5 END.*CASE WHEN pii_certified THEN pii_type ELSE \$6 END.* WHERE id = \$9 AND tenant_id = \$10`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, repo.UpdateColumnProfile(ctx, &types.OntologyColumn{
+		ID:            "col-1",
+		TenantID:      100,
+		Format:        "YYYY-MM-DD",
+		IsUnique:      &isUniq,
+		DistinctRatio: &ratio,
+		PIIType:       types.OntologyPIITypePhone,
+		PIIPolicy:     types.OntologyPIIPolicyMask,
+	}))
+
+	// UpdateColumnProfile 当列已人工认证 PII 时，跳过 pii_type/pii_policy 更新
 	mock.ExpectExec(`UPDATE "ont_columns" SET .* WHERE id = \$7 AND tenant_id = \$8`).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	require.NoError(t, repo.UpdateColumnProfile(ctx, &types.OntologyColumn{
@@ -277,6 +295,21 @@ func TestOntologyCatalogRepository_PostgresOperations(t *testing.T) {
 		Format:        "YYYY-MM-DD",
 		IsUnique:      &isUniq,
 		DistinctRatio: &ratio,
+		PIIType:       types.OntologyPIITypeEmail,
+		PIIPolicy:     types.OntologyPIIPolicyAllow,
+		PIICertified:  true,
+	}))
+
+	// UpdateColumnProfile 校验非法 PII 类型与策略
+	require.Error(t, repo.UpdateColumnProfile(ctx, &types.OntologyColumn{
+		ID:       "col-1",
+		TenantID: 100,
+		PIIType:  "invalid_type",
+	}))
+	require.Error(t, repo.UpdateColumnProfile(ctx, &types.OntologyColumn{
+		ID:        "col-1",
+		TenantID:  100,
+		PIIPolicy: "invalid_policy",
 	}))
 
 	// DeleteTablesNotIn 空 keepIDs 时按 tenant_id + database_id 清理
@@ -889,8 +922,44 @@ func TestOntologyGovernanceRepositories_PostgresOperations(t *testing.T) {
 		mock.ExpectExec(`UPDATE "ont_columns" SET .* WHERE id = \$4 AND tenant_id = \$5 AND database_id = \$6`).
 			WithArgs(desc, cert, sqlmock.AnyArg(), "col-1", uint64(42), "db-other").
 			WillReturnResult(sqlmock.NewResult(0, 0))
-		_, err = repo.UpdateColumnGovernance(ctx, 42, "db-other", "col-1", &desc, &cert, nil)
+		_, err = repo.UpdateColumnGovernance(ctx, 42, "db-other", "col-1", &interfaces.OntologyColumnGovernancePatch{
+			Description:          &desc,
+			DescriptionCertified: &cert,
+		})
 		require.ErrorIs(t, err, types.ErrOntologyObjectNotFound)
+
+		// UpdateColumnGovernance persists PII type, policy, and certified flag, and validates enums.
+		piiType := types.OntologyPIITypePhone
+		piiPolicy := types.OntologyPIIPolicyBlock
+		piiCert := true
+		mock.ExpectExec(`UPDATE "ont_columns" SET "pii_certified"=\$1,"pii_policy"=\$2,"pii_type"=\$3,"updated_at"=\$4 WHERE id = \$5 AND tenant_id = \$6 AND database_id = \$7`).
+			WithArgs(true, piiPolicy, piiType, sqlmock.AnyArg(), "col-1", uint64(42), "db-1").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT \* FROM "ont_columns" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3`).
+			WithArgs("col-1", uint64(42), "db-1", 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "table_id", "name", "pii_type", "pii_policy", "pii_certified"}).
+				AddRow("col-1", uint64(42), "db-1", "tbl-1", "mobile", piiType, piiPolicy, true))
+		col, err := repo.UpdateColumnGovernance(ctx, 42, "db-1", "col-1", &interfaces.OntologyColumnGovernancePatch{
+			PIIType:      &piiType,
+			PIIPolicy:    &piiPolicy,
+			PIICertified: &piiCert,
+		})
+		require.NoError(t, err)
+		require.Equal(t, types.OntologyPIITypePhone, col.PIIType)
+		require.Equal(t, types.OntologyPIIPolicyBlock, col.PIIPolicy)
+		require.True(t, col.PIICertified)
+
+		badType := "passport"
+		_, err = repo.UpdateColumnGovernance(ctx, 42, "db-1", "col-1", &interfaces.OntologyColumnGovernancePatch{
+			PIIType: &badType,
+		})
+		require.Error(t, err)
+
+		badPolicy := "encrypt"
+		_, err = repo.UpdateColumnGovernance(ctx, 42, "db-1", "col-1", &interfaces.OntologyColumnGovernancePatch{
+			PIIPolicy: &badPolicy,
+		})
+		require.Error(t, err)
 
 		require.NoError(t, mock.ExpectationsWereMet())
 	})

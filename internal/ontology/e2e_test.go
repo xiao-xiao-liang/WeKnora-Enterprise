@@ -32,6 +32,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/ontology/vector"
 	"github.com/Tencent/WeKnora/internal/ontology/viz"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/Tencent/WeKnora/internal/utils"
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -1432,6 +1433,10 @@ func (e *memOntologyEnv) UpdateColumnProfile(_ context.Context, col *types.Ontol
 	existing.Format = col.Format
 	existing.IsUnique = col.IsUnique
 	existing.DistinctRatio = col.DistinctRatio
+	if !existing.PIICertified && !col.PIICertified {
+		existing.PIIType = col.PIIType
+		existing.PIIPolicy = col.PIIPolicy
+	}
 	existing.UpdatedAt = col.UpdatedAt
 	return nil
 }
@@ -1465,9 +1470,7 @@ func (e *memOntologyEnv) UpdateColumnGovernance(
 	_ context.Context,
 	tenantID uint64,
 	databaseID, columnID string,
-	description *string,
-	descriptionCertified *bool,
-	isNotUseful *bool,
+	patch *interfaces.OntologyColumnGovernancePatch,
 ) (*types.OntologyColumn, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -1475,14 +1478,25 @@ func (e *memOntologyEnv) UpdateColumnGovernance(
 	if !ok || col.TenantID != tenantID || col.DatabaseID != databaseID {
 		return nil, types.ErrOntologyObjectNotFound
 	}
-	if description != nil {
-		col.Description = *description
-	}
-	if descriptionCertified != nil {
-		col.DescriptionCertified = *descriptionCertified
-	}
-	if isNotUseful != nil {
-		col.IsNotUseful = *isNotUseful
+	if patch != nil {
+		if patch.Description != nil {
+			col.Description = *patch.Description
+		}
+		if patch.DescriptionCertified != nil {
+			col.DescriptionCertified = *patch.DescriptionCertified
+		}
+		if patch.IsNotUseful != nil {
+			col.IsNotUseful = *patch.IsNotUseful
+		}
+		if patch.PIIType != nil {
+			col.PIIType = *patch.PIIType
+		}
+		if patch.PIIPolicy != nil {
+			col.PIIPolicy = *patch.PIIPolicy
+		}
+		if patch.PIICertified != nil {
+			col.PIICertified = *patch.PIICertified
+		}
 	}
 	cp := *col
 	return &cp, nil

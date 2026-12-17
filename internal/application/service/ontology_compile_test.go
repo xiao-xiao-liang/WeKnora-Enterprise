@@ -260,6 +260,10 @@ func (r *stubOntologyCatalogRepo) UpdateColumnProfile(_ context.Context, col *ty
 		existing.Format = col.Format
 		existing.IsUnique = col.IsUnique
 		existing.DistinctRatio = col.DistinctRatio
+		if !existing.PIICertified && !col.PIICertified {
+			existing.PIIType = col.PIIType
+			existing.PIIPolicy = col.PIIPolicy
+		}
 		existing.UpdatedAt = col.UpdatedAt
 	}
 	return nil
@@ -297,9 +301,7 @@ func (r *stubOntologyCatalogRepo) UpdateColumnGovernance(
 	_ context.Context,
 	tenantID uint64,
 	databaseID, columnID string,
-	description *string,
-	descriptionCertified *bool,
-	isNotUseful *bool,
+	patch *interfaces.OntologyColumnGovernancePatch,
 ) (*types.OntologyColumn, error) {
 	if !r.available {
 		return nil, types.ErrOntologyUnavailable
@@ -310,14 +312,25 @@ func (r *stubOntologyCatalogRepo) UpdateColumnGovernance(
 	if col == nil || col.TenantID != tenantID || col.DatabaseID != databaseID {
 		return nil, types.ErrOntologyObjectNotFound
 	}
-	if description != nil {
-		col.Description = *description
-	}
-	if descriptionCertified != nil {
-		col.DescriptionCertified = *descriptionCertified
-	}
-	if isNotUseful != nil {
-		col.IsNotUseful = *isNotUseful
+	if patch != nil {
+		if patch.Description != nil {
+			col.Description = *patch.Description
+		}
+		if patch.DescriptionCertified != nil {
+			col.DescriptionCertified = *patch.DescriptionCertified
+		}
+		if patch.IsNotUseful != nil {
+			col.IsNotUseful = *patch.IsNotUseful
+		}
+		if patch.PIIType != nil {
+			col.PIIType = *patch.PIIType
+		}
+		if patch.PIIPolicy != nil {
+			col.PIIPolicy = *patch.PIIPolicy
+		}
+		if patch.PIICertified != nil {
+			col.PIICertified = *patch.PIICertified
+		}
 	}
 	cp := *col
 	return &cp, nil

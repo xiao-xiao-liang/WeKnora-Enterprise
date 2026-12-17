@@ -199,3 +199,82 @@ func TestOntologyV2ErrorsAndGovernanceFields(t *testing.T) {
 	require.NoError(t, json.Unmarshal(famRaw, &famDecoded))
 	require.Equal(t, true, famDecoded["certified"])
 }
+
+func TestOntologyPhase8PIIAndModelFields(t *testing.T) {
+	for _, piiType := range []string{
+		OntologyPIITypeNone,
+		OntologyPIITypePhone,
+		OntologyPIITypeEmail,
+		OntologyPIITypeIDCard,
+		OntologyPIITypeBankCard,
+		OntologyPIITypeIPAddress,
+		OntologyPIITypeSecret,
+		OntologyPIITypeCustom,
+	} {
+		require.True(t, IsValidOntologyPIIType(piiType))
+	}
+	require.False(t, IsValidOntologyPIIType("ssn"))
+
+	for _, policy := range []string{
+		"",
+		OntologyPIIPolicyAllow,
+		OntologyPIIPolicyMask,
+		OntologyPIIPolicyBlock,
+	} {
+		require.True(t, IsValidOntologyPIIPolicy(policy))
+	}
+	require.False(t, IsValidOntologyPIIPolicy("redact"))
+
+	require.Equal(t, OntologyPIIPolicyBlock, DefaultPIIPolicyForType(OntologyPIITypeSecret))
+	for _, maskType := range []string{
+		OntologyPIITypePhone,
+		OntologyPIITypeEmail,
+		OntologyPIITypeIDCard,
+		OntologyPIITypeBankCard,
+		OntologyPIITypeIPAddress,
+		OntologyPIITypeCustom,
+	} {
+		require.Equal(t, OntologyPIIPolicyMask, DefaultPIIPolicyForType(maskType))
+	}
+	require.Equal(t, OntologyPIIPolicyAllow, DefaultPIIPolicyForType(OntologyPIITypeNone))
+	require.Equal(t, OntologyPIIPolicyAllow, DefaultPIIPolicyForType("unknown"))
+
+	require.NotNil(t, ErrOntologyPIIBlocked)
+	require.NotEmpty(t, ErrOntologyPIIBlocked.Error())
+	require.NotEqual(t, ErrOntologyInvalidSQLAttribute.Error(), ErrOntologyPIIBlocked.Error())
+
+	db := OntologyDatabase{
+		ID:               "db-1",
+		TenantID:         10,
+		Name:             "sales",
+		Dialect:          OntologyDialectPostgres,
+		ChatModelID:      "chat-1",
+		FastChatModelID:  "fast-chat-1",
+		EmbeddingModelID: "emb-1",
+		RerankModelID:    "rerank-1",
+	}
+	dbRaw, err := json.Marshal(db)
+	require.NoError(t, err)
+	var dbDecoded map[string]any
+	require.NoError(t, json.Unmarshal(dbRaw, &dbDecoded))
+	require.Equal(t, "fast-chat-1", dbDecoded["fast_chat_model_id"])
+	require.Equal(t, "rerank-1", dbDecoded["rerank_model_id"])
+
+	col := OntologyColumn{
+		ID:           "col-1",
+		TenantID:     10,
+		DatabaseID:   "db-1",
+		TableID:      "tbl-1",
+		Name:         "mobile",
+		PIIType:      OntologyPIITypePhone,
+		PIIPolicy:    OntologyPIIPolicyMask,
+		PIICertified: true,
+	}
+	colRaw, err := json.Marshal(col)
+	require.NoError(t, err)
+	var colDecoded map[string]any
+	require.NoError(t, json.Unmarshal(colRaw, &colDecoded))
+	require.Equal(t, OntologyPIITypePhone, colDecoded["pii_type"])
+	require.Equal(t, OntologyPIIPolicyMask, colDecoded["pii_policy"])
+	require.Equal(t, true, colDecoded["pii_certified"])
+}

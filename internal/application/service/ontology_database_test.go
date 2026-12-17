@@ -221,8 +221,10 @@ func TestOntologyDatabaseService_CreateAndSecretProtection(t *testing.T) {
 	repo := newStubOntologyDBRepo(true)
 	modelRepo := &stubOntologyModelRepo{
 		models: map[string]*types.Model{
-			"chat-1": {ID: "chat-1", TenantID: 10, Type: types.ModelTypeKnowledgeQA},
-			"emb-1":  {ID: "emb-1", TenantID: 10, Type: types.ModelTypeEmbedding},
+			"chat-1":      {ID: "chat-1", TenantID: 10, Type: types.ModelTypeKnowledgeQA},
+			"fast-chat-1": {ID: "fast-chat-1", TenantID: 10, Type: types.ModelTypeKnowledgeQA},
+			"emb-1":       {ID: "emb-1", TenantID: 10, Type: types.ModelTypeEmbedding},
+			"rerank-1":    {ID: "rerank-1", TenantID: 10, Type: types.ModelTypeRerank},
 		},
 	}
 	svc := newOntologyDatabaseServiceWithFactory(repo, modelRepo, nil)
@@ -252,15 +254,21 @@ func TestOntologyDatabaseService_CreateAndSecretProtection(t *testing.T) {
 			Password:         "super-secret",
 			SchemaWhitelist:  []string{" public ", "sales", "PUBLIC"},
 			ChatModelID:      "chat-1",
+			FastChatModelID:  "fast-chat-1",
 			EmbeddingModelID: "emb-1",
+			RerankModelID:    "rerank-1",
 		})
 		require.NoError(t, err)
 		require.Equal(t, 5432, dto.Port)
 		require.True(t, dto.HasPassword)
 		require.Equal(t, []string{"public", "sales"}, dto.SchemaWhitelist)
+		require.Equal(t, "fast-chat-1", dto.FastChatModelID)
+		require.Equal(t, "rerank-1", dto.RerankModelID)
 
 		stored := repo.items[dto.ID]
 		require.NotNil(t, stored)
+		require.Equal(t, "fast-chat-1", stored.FastChatModelID)
+		require.Equal(t, "rerank-1", stored.RerankModelID)
 		require.Contains(t, stored.ConnectionCiphertext, utils.EncPrefix)
 		require.NotContains(t, stored.ConnectionCiphertext, "super-secret")
 
@@ -333,9 +341,18 @@ func TestOntologyDatabaseService_TenantIsolationAndModelValidation(t *testing.T)
 	repo := newStubOntologyDBRepo(true)
 	modelRepo := &stubOntologyModelRepo{
 		models: map[string]*types.Model{
-			"chat-t1":    {ID: "chat-t1", TenantID: 1, Type: types.ModelTypeKnowledgeQA},
-			"emb-t2":     {ID: "emb-t2", TenantID: 2, Type: types.ModelTypeEmbedding},
-			"wrong-type": {ID: "wrong-type", TenantID: 1, Type: types.ModelTypeEmbedding},
+			"chat-t1":             {ID: "chat-t1", TenantID: 1, Type: types.ModelTypeKnowledgeQA},
+			"fast-chat-t1":        {ID: "fast-chat-t1", TenantID: 1, Type: types.ModelTypeKnowledgeQA},
+			"fast-chat-t2":        {ID: "fast-chat-t2", TenantID: 2, Type: types.ModelTypeKnowledgeQA},
+			"emb-t2":              {ID: "emb-t2", TenantID: 2, Type: types.ModelTypeEmbedding},
+			"rerank-t1":           {ID: "rerank-t1", TenantID: 1, Type: types.ModelTypeRerank},
+			"rerank-t2":           {ID: "rerank-t2", TenantID: 2, Type: types.ModelTypeRerank},
+			"wrong-type":          {ID: "wrong-type", TenantID: 1, Type: types.ModelTypeEmbedding},
+			"builtin-chat-t1":     {ID: "builtin-chat-t1", TenantID: 1, Type: types.ModelTypeKnowledgeQA, IsBuiltin: true},
+			"builtin-chat-t2":     {ID: "builtin-chat-t2", TenantID: 2, Type: types.ModelTypeKnowledgeQA, IsBuiltin: true},
+			"builtin-fast-t2":     {ID: "builtin-fast-t2", TenantID: 2, Type: types.ModelTypeKnowledgeQA, IsBuiltin: true},
+			"builtin-emb-t2":      {ID: "builtin-emb-t2", TenantID: 2, Type: types.ModelTypeEmbedding, IsBuiltin: true},
+			"builtin-rerank-t2":   {ID: "builtin-rerank-t2", TenantID: 2, Type: types.ModelTypeRerank, IsBuiltin: true},
 		},
 	}
 	svc := newOntologyDatabaseServiceWithFactory(repo, modelRepo, nil)
@@ -351,6 +368,87 @@ func TestOntologyDatabaseService_TenantIsolationAndModelValidation(t *testing.T)
 	})
 	require.Error(t, err)
 
+	_, err = svc.CreateDatabase(ctx, 1, &interfaces.OntologyDatabaseCreateInput{
+		Name:            "bad-fast-chat-tenant",
+		Dialect:         "postgres",
+		Host:            "db.example.com",
+		DatabaseName:    "db1",
+		Username:        "ro",
+		FastChatModelID: "fast-chat-t2",
+	})
+	require.Error(t, err)
+
+	_, err = svc.CreateDatabase(ctx, 1, &interfaces.OntologyDatabaseCreateInput{
+		Name:          "bad-rerank-tenant",
+		Dialect:       "postgres",
+		Host:          "db.example.com",
+		DatabaseName:  "db1",
+		Username:      "ro",
+		RerankModelID: "rerank-t2",
+	})
+	require.Error(t, err)
+
+	// 即使 modelRepo.GetByID 因 is_builtin = true 返回其他租户模型，仍须严格校验 model.TenantID == tenantID
+	for _, builtinID := range []string{"builtin-chat-t2", "builtin-fast-t2", "builtin-emb-t2", "builtin-rerank-t2"} {
+		m, getErr := modelRepo.GetByID(ctx, 1, builtinID)
+		require.NoError(t, getErr)
+		require.NotNil(t, m)
+		require.True(t, m.IsBuiltin)
+		require.Equal(t, uint64(2), m.TenantID)
+	}
+
+	_, err = svc.CreateDatabase(ctx, 1, &interfaces.OntologyDatabaseCreateInput{
+		Name:         "bad-builtin-chat-tenant",
+		Dialect:      "postgres",
+		Host:         "db.example.com",
+		DatabaseName: "db1",
+		Username:     "ro",
+		ChatModelID:  "builtin-chat-t2",
+	})
+	require.Error(t, err)
+
+	_, err = svc.CreateDatabase(ctx, 1, &interfaces.OntologyDatabaseCreateInput{
+		Name:            "bad-builtin-fast-tenant",
+		Dialect:         "postgres",
+		Host:            "db.example.com",
+		DatabaseName:    "db1",
+		Username:        "ro",
+		FastChatModelID: "builtin-fast-t2",
+	})
+	require.Error(t, err)
+
+	_, err = svc.CreateDatabase(ctx, 1, &interfaces.OntologyDatabaseCreateInput{
+		Name:             "bad-builtin-emb-tenant",
+		Dialect:          "postgres",
+		Host:             "db.example.com",
+		DatabaseName:     "db1",
+		Username:         "ro",
+		EmbeddingModelID: "builtin-emb-t2",
+	})
+	require.Error(t, err)
+
+	_, err = svc.CreateDatabase(ctx, 1, &interfaces.OntologyDatabaseCreateInput{
+		Name:          "bad-builtin-rerank-tenant",
+		Dialect:       "postgres",
+		Host:          "db.example.com",
+		DatabaseName:  "db1",
+		Username:      "ro",
+		RerankModelID: "builtin-rerank-t2",
+	})
+	require.Error(t, err)
+
+	// 本租户自身的 builtin 模型允许绑定
+	sameTenantBuiltin, err := svc.CreateDatabase(ctx, 1, &interfaces.OntologyDatabaseCreateInput{
+		Name:         "tenant1-builtin-db",
+		Dialect:      "postgres",
+		Host:         "db.example.com",
+		DatabaseName: "db1",
+		Username:     "ro",
+		ChatModelID:  "builtin-chat-t1",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "builtin-chat-t1", sameTenantBuiltin.ChatModelID)
+
 	// 绑定类型不匹配模型被拦截
 	_, err = svc.CreateDatabase(ctx, 1, &interfaces.OntologyDatabaseCreateInput{
 		Name:         "bad-model-type",
@@ -362,16 +460,94 @@ func TestOntologyDatabaseService_TenantIsolationAndModelValidation(t *testing.T)
 	})
 	require.Error(t, err)
 
+	_, err = svc.CreateDatabase(ctx, 1, &interfaces.OntologyDatabaseCreateInput{
+		Name:            "bad-fast-chat-type",
+		Dialect:         "postgres",
+		Host:            "db.example.com",
+		DatabaseName:    "db1",
+		Username:        "ro",
+		FastChatModelID: "rerank-t1",
+	})
+	require.Error(t, err)
+
+	_, err = svc.CreateDatabase(ctx, 1, &interfaces.OntologyDatabaseCreateInput{
+		Name:          "bad-rerank-type",
+		Dialect:       "postgres",
+		Host:          "db.example.com",
+		DatabaseName:  "db1",
+		Username:      "ro",
+		RerankModelID: "chat-t1",
+	})
+	require.Error(t, err)
+
 	created, err := svc.CreateDatabase(ctx, 1, &interfaces.OntologyDatabaseCreateInput{
-		Name:         "tenant1-db",
-		Dialect:      "postgres",
-		Host:         "db.example.com",
-		DatabaseName: "db1",
-		Username:     "ro",
-		Password:     "secret-1",
-		ChatModelID:  "chat-t1",
+		Name:            "tenant1-db",
+		Dialect:         "postgres",
+		Host:            "db.example.com",
+		DatabaseName:    "db1",
+		Username:        "ro",
+		Password:        "secret-1",
+		ChatModelID:     "chat-t1",
+		FastChatModelID: "fast-chat-t1",
+		RerankModelID:   "rerank-t1",
 	})
 	require.NoError(t, err)
+	require.Equal(t, "fast-chat-t1", created.FastChatModelID)
+	require.Equal(t, "rerank-t1", created.RerankModelID)
+
+	// UpdateDatabase 校验跨租户与类型不匹配模型，并支持 nil 保留与空字符串清空
+	badFast := "fast-chat-t2"
+	_, err = svc.UpdateDatabase(ctx, 1, created.ID, &interfaces.OntologyDatabaseUpdateInput{
+		FastChatModelID: &badFast,
+	})
+	require.Error(t, err)
+
+	badBuiltinChat := "builtin-chat-t2"
+	_, err = svc.UpdateDatabase(ctx, 1, created.ID, &interfaces.OntologyDatabaseUpdateInput{
+		ChatModelID: &badBuiltinChat,
+	})
+	require.Error(t, err)
+
+	badBuiltinFast := "builtin-fast-t2"
+	_, err = svc.UpdateDatabase(ctx, 1, created.ID, &interfaces.OntologyDatabaseUpdateInput{
+		FastChatModelID: &badBuiltinFast,
+	})
+	require.Error(t, err)
+
+	badBuiltinEmb := "builtin-emb-t2"
+	_, err = svc.UpdateDatabase(ctx, 1, created.ID, &interfaces.OntologyDatabaseUpdateInput{
+		EmbeddingModelID: &badBuiltinEmb,
+	})
+	require.Error(t, err)
+
+	badBuiltinRerank := "builtin-rerank-t2"
+	_, err = svc.UpdateDatabase(ctx, 1, created.ID, &interfaces.OntologyDatabaseUpdateInput{
+		RerankModelID: &badBuiltinRerank,
+	})
+	require.Error(t, err)
+
+	badRerank := "wrong-type"
+	_, err = svc.UpdateDatabase(ctx, 1, created.ID, &interfaces.OntologyDatabaseUpdateInput{
+		RerankModelID: &badRerank,
+	})
+	require.Error(t, err)
+
+	newDesc := "preserved models"
+	preserved, err := svc.UpdateDatabase(ctx, 1, created.ID, &interfaces.OntologyDatabaseUpdateInput{
+		Description: &newDesc,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "fast-chat-t1", preserved.FastChatModelID)
+	require.Equal(t, "rerank-t1", preserved.RerankModelID)
+
+	emptyStr := ""
+	cleared, err := svc.UpdateDatabase(ctx, 1, created.ID, &interfaces.OntologyDatabaseUpdateInput{
+		FastChatModelID: &emptyStr,
+		RerankModelID:   &emptyStr,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "", cleared.FastChatModelID)
+	require.Equal(t, "", cleared.RerankModelID)
 
 	// 跨租户 Get/Update/Delete 均返回 ErrOntologyDatabaseNotFound
 	_, err = svc.GetDatabase(ctx, 2, created.ID)

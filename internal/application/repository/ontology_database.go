@@ -124,7 +124,9 @@ func (r *ontologyDatabaseRepository) Update(ctx context.Context, db *types.Ontol
 			"ssl_mode",
 			"schema_whitelist",
 			"chat_model_id",
+			"fast_chat_model_id",
 			"embedding_model_id",
+			"rerank_model_id",
 			"description",
 			"updated_at",
 		).

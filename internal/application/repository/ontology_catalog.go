@@ -226,6 +226,12 @@ func (r *ontologyCatalogRepository) UpdateColumnProfile(ctx context.Context, col
 	if col == nil || col.TenantID == 0 || strings.TrimSpace(col.ID) == "" {
 		return errors.New("ontology column id and tenant_id are required")
 	}
+	if !types.IsValidOntologyPIIType(col.PIIType) {
+		return fmt.Errorf("invalid ontology pii_type: %q", col.PIIType)
+	}
+	if !types.IsValidOntologyPIIPolicy(col.PIIPolicy) {
+		return fmt.Errorf("invalid ontology pii_policy: %q", col.PIIPolicy)
+	}
 	updatedAt := col.UpdatedAt
 	if updatedAt.IsZero() {
 		updatedAt = time.Now().UTC()
@@ -247,6 +253,10 @@ func (r *ontologyCatalogRepository) UpdateColumnProfile(ctx context.Context, col
 		"is_unique":       col.IsUnique,
 		"distinct_ratio":  col.DistinctRatio,
 		"updated_at":      updatedAt,
+	}
+	if !col.PIICertified {
+		updates["pii_type"] = gorm.Expr("CASE WHEN pii_certified THEN pii_type ELSE ? END", col.PIIType)
+		updates["pii_policy"] = gorm.Expr("CASE WHEN pii_certified THEN pii_policy ELSE ? END", col.PIIPolicy)
 	}
 	res := r.db.WithContext(ctx).
 		Model(&types.OntologyColumn{}).
@@ -661,9 +671,7 @@ func (r *ontologyCatalogRepository) UpdateColumnGovernance(
 	ctx context.Context,
 	tenantID uint64,
 	databaseID, columnID string,
-	description *string,
-	descriptionCertified *bool,
-	isNotUseful *bool,
+	patch *interfaces.OntologyColumnGovernancePatch,
 ) (*types.OntologyColumn, error) {
 	if !r.IsAvailable() {
 		return nil, types.ErrOntologyUnavailable
@@ -676,14 +684,33 @@ func (r *ontologyCatalogRepository) UpdateColumnGovernance(
 	updates := map[string]any{
 		"updated_at": time.Now().UTC(),
 	}
-	if description != nil {
-		updates["description"] = *description
-	}
-	if descriptionCertified != nil {
-		updates["description_certified"] = *descriptionCertified
-	}
-	if isNotUseful != nil {
-		updates["is_not_useful"] = *isNotUseful
+	if patch != nil {
+		if patch.Description != nil {
+			updates["description"] = *patch.Description
+		}
+		if patch.DescriptionCertified != nil {
+			updates["description_certified"] = *patch.DescriptionCertified
+		}
+		if patch.IsNotUseful != nil {
+			updates["is_not_useful"] = *patch.IsNotUseful
+		}
+		if patch.PIIType != nil {
+			piiType := strings.TrimSpace(*patch.PIIType)
+			if !types.IsValidOntologyPIIType(piiType) {
+				return nil, fmt.Errorf("invalid ontology pii_type: %q", *patch.PIIType)
+			}
+			updates["pii_type"] = piiType
+		}
+		if patch.PIIPolicy != nil {
+			piiPolicy := strings.TrimSpace(*patch.PIIPolicy)
+			if !types.IsValidOntologyPIIPolicy(piiPolicy) {
+				return nil, fmt.Errorf("invalid ontology pii_policy: %q", *patch.PIIPolicy)
+			}
+			updates["pii_policy"] = piiPolicy
+		}
+		if patch.PIICertified != nil {
+			updates["pii_certified"] = *patch.PIICertified
+		}
 	}
 
 	res := r.db.WithContext(ctx).

@@ -59,6 +59,25 @@ const (
 	OntologyObjectTypeColumn          = "column"
 )
 
+// PII 敏感数据类型常量
+const (
+	OntologyPIITypeNone      = ""
+	OntologyPIITypePhone     = "phone"
+	OntologyPIITypeEmail     = "email"
+	OntologyPIITypeIDCard    = "id_card"
+	OntologyPIITypeBankCard  = "bank_card"
+	OntologyPIITypeIPAddress = "ip_address"
+	OntologyPIITypeSecret    = "secret"
+	OntologyPIITypeCustom    = "custom"
+)
+
+// PII 敏感数据治理策略常量（空字符串等效于 allow）
+const (
+	OntologyPIIPolicyAllow = "allow"
+	OntologyPIIPolicyMask  = "mask"
+	OntologyPIIPolicyBlock = "block"
+)
+
 // 智能问数模块哨兵错误
 var (
 	// ErrOntologyUnavailable 表示当前运行模式不支持语义本体（例如 SQLite Lite 模式）。
@@ -81,6 +100,8 @@ var (
 	ErrOntologySQLAttributeConflict = errors.New("ontology sql attribute with the same name already exists")
 	// ErrOntologyInvalidSQLAttribute 表示标准指标 sql_expression 未通过只读或目录校验。
 	ErrOntologyInvalidSQLAttribute = errors.New("invalid ontology sql attribute")
+	// ErrOntologyPIIBlocked 表示查询引用了被 PII 策略禁止访问的列。
+	ErrOntologyPIIBlocked = errors.New("ontology query blocked by PII policy")
 )
 
 // IsValidOntologyDialect 校验数据库方言是否受支持。
@@ -156,6 +177,53 @@ func IsValidOntologyFKSource(source string) bool {
 	}
 }
 
+// IsValidOntologyPIIType 校验 PII 敏感数据类型枚举值是否合法。
+func IsValidOntologyPIIType(piiType string) bool {
+	switch piiType {
+	case OntologyPIITypeNone,
+		OntologyPIITypePhone,
+		OntologyPIITypeEmail,
+		OntologyPIITypeIDCard,
+		OntologyPIITypeBankCard,
+		OntologyPIITypeIPAddress,
+		OntologyPIITypeSecret,
+		OntologyPIITypeCustom:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsValidOntologyPIIPolicy 校验 PII 治理策略枚举值是否合法（空字符串等效于 allow）。
+func IsValidOntologyPIIPolicy(policy string) bool {
+	switch policy {
+	case "",
+		OntologyPIIPolicyAllow,
+		OntologyPIIPolicyMask,
+		OntologyPIIPolicyBlock:
+		return true
+	default:
+		return false
+	}
+}
+
+// DefaultPIIPolicyForType 根据 PII 敏感类型返回默认治理策略。
+func DefaultPIIPolicyForType(piiType string) string {
+	switch piiType {
+	case OntologyPIITypeSecret:
+		return OntologyPIIPolicyBlock
+	case OntologyPIITypePhone,
+		OntologyPIITypeEmail,
+		OntologyPIITypeIDCard,
+		OntologyPIITypeBankCard,
+		OntologyPIITypeIPAddress,
+		OntologyPIITypeCustom:
+		return OntologyPIIPolicyMask
+	default:
+		return OntologyPIIPolicyAllow
+	}
+}
+
 // OntologyStringList 用于将字符串切片映射为 PostgreSQL JSONB 数组（空切片存为 [] 而非 NULL）。
 type OntologyStringList []string
 
@@ -212,7 +280,9 @@ type OntologyDatabase struct {
 	SSLMode              string             `json:"ssl_mode" gorm:"type:varchar(64);not null;default:''"`
 	SchemaWhitelist      OntologyStringList `json:"schema_whitelist" gorm:"type:jsonb;not null;default:'[]'"`
 	ChatModelID          string             `json:"chat_model_id" gorm:"type:varchar(36);not null;default:''"`
+	FastChatModelID      string             `json:"fast_chat_model_id" gorm:"column:fast_chat_model_id;type:varchar(36);not null;default:''"`
 	EmbeddingModelID     string             `json:"embedding_model_id" gorm:"type:varchar(36);not null;default:''"`
+	RerankModelID        string             `json:"rerank_model_id" gorm:"column:rerank_model_id;type:varchar(36);not null;default:''"`
 	Description          string             `json:"description" gorm:"type:text;not null;default:''"`
 	CompileStatus        string             `json:"compile_status" gorm:"type:varchar(32);not null;default:'idle'"`
 	LastCompiledAt       *time.Time         `json:"last_compiled_at,omitempty"`
@@ -276,6 +346,9 @@ type OntologyColumn struct {
 	IsNotUseful          bool      `json:"is_not_useful" gorm:"not null;default:false"`
 	Description          string    `json:"description" gorm:"type:text;not null;default:''"`
 	DescriptionCertified bool      `json:"description_certified" gorm:"not null;default:false"`
+	PIIType              string    `json:"pii_type" gorm:"column:pii_type;type:varchar(32);not null;default:''"`
+	PIIPolicy            string    `json:"pii_policy" gorm:"column:pii_policy;type:varchar(16);not null;default:''"`
+	PIICertified         bool      `json:"pii_certified" gorm:"column:pii_certified;not null;default:false"`
 	CreatedAt            time.Time `json:"created_at"`
 	UpdatedAt            time.Time `json:"updated_at"`
 }

@@ -293,7 +293,7 @@ func (r *handlerTestOntologyCatalogRepo) GetColumnByID(_ context.Context, tenant
 	}
 	return nil, types.ErrOntologyObjectNotFound
 }
-func (r *handlerTestOntologyCatalogRepo) UpdateColumnGovernance(context.Context, uint64, string, string, *string, *bool, *bool) (*types.OntologyColumn, error) {
+func (r *handlerTestOntologyCatalogRepo) UpdateColumnGovernance(context.Context, uint64, string, string, *interfaces.OntologyColumnGovernancePatch) (*types.OntologyColumn, error) {
 	return nil, types.ErrOntologyObjectNotFound
 }
 func (r *handlerTestOntologyCatalogRepo) ListForeignKeys(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologyForeignKey, error) {

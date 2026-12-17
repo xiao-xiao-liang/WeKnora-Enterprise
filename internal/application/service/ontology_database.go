@@ -96,8 +96,10 @@ func (s *ontologyDatabaseService) CreateDatabase(
 	}
 
 	chatModelID := strings.TrimSpace(input.ChatModelID)
+	fastChatModelID := strings.TrimSpace(input.FastChatModelID)
 	embeddingModelID := strings.TrimSpace(input.EmbeddingModelID)
-	if err := s.validateModels(ctx, tenantID, chatModelID, embeddingModelID); err != nil {
+	rerankModelID := strings.TrimSpace(input.RerankModelID)
+	if err := s.validateModels(ctx, tenantID, chatModelID, fastChatModelID, embeddingModelID, rerankModelID); err != nil {
 		return nil, err
 	}
 
@@ -121,7 +123,9 @@ func (s *ontologyDatabaseService) CreateDatabase(
 		SSLMode:              connCfg.SSLMode,
 		SchemaWhitelist:      types.OntologyStringList(normalizeSchemaWhitelistInput(input.SchemaWhitelist)),
 		ChatModelID:          chatModelID,
+		FastChatModelID:      fastChatModelID,
 		EmbeddingModelID:     embeddingModelID,
+		RerankModelID:        rerankModelID,
 		Description:          strings.TrimSpace(input.Description),
 		CompileStatus:        types.OntologyCompileStatusIdle,
 		CreatedBy:            strings.TrimSpace(input.CreatedBy),
@@ -223,8 +227,14 @@ func (s *ontologyDatabaseService) UpdateDatabase(
 	if input.ChatModelID != nil {
 		updated.ChatModelID = strings.TrimSpace(*input.ChatModelID)
 	}
+	if input.FastChatModelID != nil {
+		updated.FastChatModelID = strings.TrimSpace(*input.FastChatModelID)
+	}
 	if input.EmbeddingModelID != nil {
 		updated.EmbeddingModelID = strings.TrimSpace(*input.EmbeddingModelID)
+	}
+	if input.RerankModelID != nil {
+		updated.RerankModelID = strings.TrimSpace(*input.RerankModelID)
 	}
 	if input.Description != nil {
 		updated.Description = strings.TrimSpace(*input.Description)
@@ -246,7 +256,7 @@ func (s *ontologyDatabaseService) UpdateDatabase(
 	updated.Username = connCfg.Username
 	updated.SSLMode = connCfg.SSLMode
 
-	if err := s.validateModels(ctx, tenantID, updated.ChatModelID, updated.EmbeddingModelID); err != nil {
+	if err := s.validateModels(ctx, tenantID, updated.ChatModelID, updated.FastChatModelID, updated.EmbeddingModelID, updated.RerankModelID); err != nil {
 		return nil, err
 	}
 
@@ -425,9 +435,9 @@ func (s *ontologyDatabaseService) runConnectionTest(
 func (s *ontologyDatabaseService) validateModels(
 	ctx context.Context,
 	tenantID uint64,
-	chatModelID, embeddingModelID string,
+	chatModelID, fastChatModelID, embeddingModelID, rerankModelID string,
 ) error {
-	if chatModelID == "" && embeddingModelID == "" {
+	if chatModelID == "" && fastChatModelID == "" && embeddingModelID == "" && rerankModelID == "" {
 		return nil
 	}
 	if s.modelRepo == nil {
@@ -438,11 +448,23 @@ func (s *ontologyDatabaseService) validateModels(
 		if err != nil {
 			return fmt.Errorf("validate chat model: %w", err)
 		}
-		if model == nil {
+		if model == nil || model.TenantID != tenantID {
 			return apperrors.NewBadRequestError("chat model not found in current workspace")
 		}
 		if model.Type != types.ModelTypeKnowledgeQA {
 			return apperrors.NewBadRequestError("chat_model_id must reference a KnowledgeQA model")
+		}
+	}
+	if fastChatModelID != "" {
+		model, err := s.modelRepo.GetByID(ctx, tenantID, fastChatModelID)
+		if err != nil {
+			return fmt.Errorf("validate fast chat model: %w", err)
+		}
+		if model == nil || model.TenantID != tenantID {
+			return apperrors.NewBadRequestError("fast chat model not found in current workspace")
+		}
+		if model.Type != types.ModelTypeKnowledgeQA {
+			return apperrors.NewBadRequestError("fast_chat_model_id must reference a KnowledgeQA model")
 		}
 	}
 	if embeddingModelID != "" {
@@ -450,11 +472,23 @@ func (s *ontologyDatabaseService) validateModels(
 		if err != nil {
 			return fmt.Errorf("validate embedding model: %w", err)
 		}
-		if model == nil {
+		if model == nil || model.TenantID != tenantID {
 			return apperrors.NewBadRequestError("embedding model not found in current workspace")
 		}
 		if model.Type != types.ModelTypeEmbedding {
 			return apperrors.NewBadRequestError("embedding_model_id must reference an Embedding model")
+		}
+	}
+	if rerankModelID != "" {
+		model, err := s.modelRepo.GetByID(ctx, tenantID, rerankModelID)
+		if err != nil {
+			return fmt.Errorf("validate rerank model: %w", err)
+		}
+		if model == nil || model.TenantID != tenantID {
+			return apperrors.NewBadRequestError("rerank model not found in current workspace")
+		}
+		if model.Type != types.ModelTypeRerank {
+			return apperrors.NewBadRequestError("rerank_model_id must reference a Rerank model")
 		}
 	}
 	return nil
@@ -674,7 +708,9 @@ func toOntologyDatabaseDTO(db *types.OntologyDatabase) *interfaces.OntologyDatab
 		SSLMode:          db.SSLMode,
 		SchemaWhitelist:  whitelist,
 		ChatModelID:      db.ChatModelID,
+		FastChatModelID:  db.FastChatModelID,
 		EmbeddingModelID: db.EmbeddingModelID,
+		RerankModelID:    db.RerankModelID,
 		Description:      db.Description,
 		CompileStatus:    db.CompileStatus,
 		LastCompiledAt:   db.LastCompiledAt,

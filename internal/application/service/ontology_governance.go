@@ -153,7 +153,11 @@ func (s *ontologyGovernanceService) UpdateColumn(
 		descPtr = &d
 	}
 	col, err := s.catalogRepo.UpdateColumnGovernance(
-		ctx, tenantID, db.ID, cid, descPtr, input.DescriptionCertified, input.IsNotUseful,
+		ctx, tenantID, db.ID, cid, &interfaces.OntologyColumnGovernancePatch{
+			Description:          descPtr,
+			DescriptionCertified: input.DescriptionCertified,
+			IsNotUseful:          input.IsNotUseful,
+		},
 	)
 	if err != nil {
 		return nil, err

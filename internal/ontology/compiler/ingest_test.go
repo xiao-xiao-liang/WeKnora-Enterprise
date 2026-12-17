@@ -12,6 +12,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/ontology/connector"
 	"github.com/Tencent/WeKnora/internal/ontology/vector"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/require"
 )
 
@@ -275,6 +276,10 @@ func (r *stubIngestCatalogRepo) UpdateColumnProfile(_ context.Context, col *type
 	existing.Format = col.Format
 	existing.IsUnique = col.IsUnique
 	existing.DistinctRatio = col.DistinctRatio
+	if !existing.PIICertified && !col.PIICertified {
+		existing.PIIType = col.PIIType
+		existing.PIIPolicy = col.PIIPolicy
+	}
 	existing.UpdatedAt = col.UpdatedAt
 	return nil
 }
@@ -310,7 +315,7 @@ func (r *stubIngestCatalogRepo) GetColumnByID(_ context.Context, tenantID uint64
 	return &cp, nil
 }
 
-func (r *stubIngestCatalogRepo) UpdateColumnGovernance(context.Context, uint64, string, string, *string, *bool, *bool) (*types.OntologyColumn, error) {
+func (r *stubIngestCatalogRepo) UpdateColumnGovernance(context.Context, uint64, string, string, *interfaces.OntologyColumnGovernancePatch) (*types.OntologyColumn, error) {
 	return nil, types.ErrOntologyObjectNotFound
 }
 

@@ -21,7 +21,9 @@ type OntologyDatabaseCreateInput struct {
 	SSLMode          string   `json:"ssl_mode"`
 	SchemaWhitelist  []string `json:"schema_whitelist"`
 	ChatModelID      string   `json:"chat_model_id"`
+	FastChatModelID  string   `json:"fast_chat_model_id"`
 	EmbeddingModelID string   `json:"embedding_model_id"`
+	RerankModelID    string   `json:"rerank_model_id"`
 	Description      string   `json:"description"`
 	CreatedBy        string   `json:"created_by"`
 }
@@ -39,7 +41,9 @@ type OntologyDatabaseUpdateInput struct {
 	SSLMode          *string   `json:"ssl_mode"`
 	SchemaWhitelist  *[]string `json:"schema_whitelist"`
 	ChatModelID      *string   `json:"chat_model_id"`
+	FastChatModelID  *string   `json:"fast_chat_model_id"`
 	EmbeddingModelID *string   `json:"embedding_model_id"`
+	RerankModelID    *string   `json:"rerank_model_id"`
 	Description      *string   `json:"description"`
 }
 
@@ -76,7 +80,9 @@ type OntologyDatabaseDTO struct {
 	SSLMode          string     `json:"ssl_mode"`
 	SchemaWhitelist  []string   `json:"schema_whitelist"`
 	ChatModelID      string     `json:"chat_model_id"`
+	FastChatModelID  string     `json:"fast_chat_model_id"`
 	EmbeddingModelID string     `json:"embedding_model_id"`
+	RerankModelID    string     `json:"rerank_model_id"`
 	Description      string     `json:"description"`
 	CompileStatus    string     `json:"compile_status"`
 	LastCompiledAt   *time.Time `json:"last_compiled_at,omitempty"`
@@ -115,7 +121,7 @@ type OntologyCatalogRepository interface {
 	ListColumnsByTable(ctx context.Context, tenantID uint64, tableID string) ([]*types.OntologyColumn, error)
 	ListColumnsByDatabase(ctx context.Context, tenantID uint64, databaseID string) ([]*types.OntologyColumn, error)
 	GetColumnByID(ctx context.Context, tenantID uint64, databaseID, columnID string) (*types.OntologyColumn, error)
-	UpdateColumnGovernance(ctx context.Context, tenantID uint64, databaseID, columnID string, description *string, descriptionCertified *bool, isNotUseful *bool) (*types.OntologyColumn, error)
+	UpdateColumnGovernance(ctx context.Context, tenantID uint64, databaseID, columnID string, patch *OntologyColumnGovernancePatch) (*types.OntologyColumn, error)
 	UpsertColumn(ctx context.Context, col *types.OntologyColumn) error
 	UpdateColumnProfile(ctx context.Context, col *types.OntologyColumn) error
 	DeleteColumnsNotIn(ctx context.Context, tenantID uint64, tableID string, keepIDs []string) error
@@ -360,6 +366,16 @@ type OntologyTableGovernanceResult struct {
 	Table            *types.OntologyTable `json:"table"`
 	EmbeddingSynced  bool                 `json:"embedding_synced"`
 	EmbeddingWarning string               `json:"embedding_warning,omitempty"`
+}
+
+// OntologyColumnGovernancePatch 描述仓储层更新物理列治理元数据与 PII 策略的可选字段集合。
+type OntologyColumnGovernancePatch struct {
+	Description          *string
+	DescriptionCertified *bool
+	IsNotUseful          *bool
+	PIIType              *string
+	PIIPolicy            *string
+	PIICertified         *bool
 }
 
 // OntologyColumnGovernanceInput 描述人工编辑或认证物理列语义的参数。

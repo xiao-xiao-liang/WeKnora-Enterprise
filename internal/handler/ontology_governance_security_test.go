@@ -170,9 +170,7 @@ func (r *govSecCatalogRepo) UpdateColumnGovernance(
 	_ context.Context,
 	tenantID uint64,
 	databaseID, columnID string,
-	description *string,
-	descriptionCertified *bool,
-	isNotUseful *bool,
+	patch *interfaces.OntologyColumnGovernancePatch,
 ) (*types.OntologyColumn, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -180,14 +178,25 @@ func (r *govSecCatalogRepo) UpdateColumnGovernance(
 	if !ok || col.TenantID != tenantID || col.DatabaseID != databaseID {
 		return nil, types.ErrOntologyObjectNotFound
 	}
-	if description != nil {
-		col.Description = *description
-	}
-	if descriptionCertified != nil {
-		col.DescriptionCertified = *descriptionCertified
-	}
-	if isNotUseful != nil {
-		col.IsNotUseful = *isNotUseful
+	if patch != nil {
+		if patch.Description != nil {
+			col.Description = *patch.Description
+		}
+		if patch.DescriptionCertified != nil {
+			col.DescriptionCertified = *patch.DescriptionCertified
+		}
+		if patch.IsNotUseful != nil {
+			col.IsNotUseful = *patch.IsNotUseful
+		}
+		if patch.PIIType != nil {
+			col.PIIType = *patch.PIIType
+		}
+		if patch.PIIPolicy != nil {
+			col.PIIPolicy = *patch.PIIPolicy
+		}
+		if patch.PIICertified != nil {
+			col.PIICertified = *patch.PIICertified
+		}
 	}
 	cp := *col
 	return &cp, nil
