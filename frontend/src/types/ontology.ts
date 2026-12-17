@@ -14,7 +14,9 @@ export type OntologyCompileStage = '' | 'ingest' | 'per_table' | 'cross_table'
 
 export type OntologyTermGenerationStatus = 'generated' | 'fallback'
 
-export type OntologyFKSourceType = 'declared' | 'inferred'
+export type OntologyFKSourceType = 'declared' | 'inferred' | 'manual'
+
+export type OntologyCertifiedFilter = 'all' | 'certified' | 'draft'
 
 export interface OntologyApiResponse<T> {
   success: boolean
@@ -148,6 +150,7 @@ export interface OntologyColumn {
 export interface OntologyCatalogQuery {
   schema?: string
   search?: string
+  certified?: OntologyCertifiedFilter
   page?: number
   page_size?: number
 }
@@ -185,6 +188,7 @@ export interface OntologyCatalog {
 
 export interface OntologyTermsQuery {
   search?: string
+  certified?: OntologyCertifiedFilter
   page?: number
   page_size?: number
 }
@@ -220,6 +224,7 @@ export interface OntologyTermDetail {
   certified: boolean
   tables: OntologyTermTableRef[]
   attributes: OntologyColumnAttribute[]
+  sql_attributes?: OntologySQLAttribute[]
 }
 
 export interface OntologyTermFamily {
@@ -229,6 +234,7 @@ export interface OntologyTermFamily {
   name: string
   pattern: string
   term_ids: string[]
+  certified: boolean
   created_at: string
   updated_at: string
 }
@@ -246,6 +252,8 @@ export interface OntologySemanticFK {
   source_type: OntologyFKSourceType
   is_data_backed: boolean
   is_default_join: boolean
+  certified: boolean
+  is_rejected: boolean
 }
 
 export interface OntologyTerms {
@@ -256,4 +264,242 @@ export interface OntologyTerms {
   terms: OntologyTermDetail[]
   term_families: OntologyTermFamily[]
   semantic_fks: OntologySemanticFK[]
+}
+
+export interface OntologySyncResult {
+  embedding_synced: boolean
+  embedding_warning?: string
+}
+
+export interface OntologyTableRecord {
+  id: string
+  tenant_id?: number
+  database_id?: string
+  schema_id?: string
+  name: string
+  table_type?: string
+  pk?: string[]
+  is_junction_table: boolean
+  row_count_est?: number
+  description: string
+  description_certified: boolean
+  updated_at?: string
+}
+
+export interface OntologyTableGovernanceInput {
+  description?: string
+  description_certified?: boolean
+  is_junction_table?: boolean
+}
+
+export interface OntologyTableGovernanceResult extends OntologySyncResult {
+  table: OntologyTableRecord
+}
+
+export interface OntologyColumnGovernanceInput {
+  description?: string
+  description_certified?: boolean
+  is_not_useful?: boolean
+}
+
+export interface OntologyColumnGovernanceResult extends OntologySyncResult {
+  column: OntologyColumn
+}
+
+export interface OntologyTermRecord {
+  id: string
+  name: string
+  display_name: string
+  description: string
+  synonyms: string[]
+  generation_status?: OntologyTermGenerationStatus
+  certified: boolean
+  updated_at?: string
+}
+
+export interface OntologyTermGovernanceInput {
+  display_name?: string
+  description?: string
+  synonyms?: string[]
+  certified?: boolean
+}
+
+export interface OntologyTermGovernanceResult extends OntologySyncResult {
+  term: OntologyTermRecord
+}
+
+export interface OntologyColumnAttributeRecord {
+  id: string
+  term_id: string
+  column_id: string
+  name: string
+  description: string
+  certified: boolean
+  updated_at?: string
+}
+
+export interface OntologyColumnAttributeGovernanceInput {
+  name?: string
+  description?: string
+  certified?: boolean
+}
+
+export interface OntologyColumnAttributeGovernanceResult extends OntologySyncResult {
+  attribute: OntologyColumnAttributeRecord
+}
+
+export interface OntologySemanticFKCreateInput {
+  source_column_id: string
+  target_column_id: string
+  is_default_join?: boolean
+  certified?: boolean
+  verify_join?: boolean
+}
+
+export interface OntologySemanticFKUpdateInput {
+  is_default_join?: boolean
+  certified?: boolean
+  is_rejected?: boolean
+}
+
+export interface OntologySemanticFKDeleteResult {
+  deleted: boolean
+  soft_rejected: boolean
+  semantic_fk?: OntologySemanticFK | null
+}
+
+export interface OntologyTermFamilyCreateInput {
+  name: string
+  pattern?: string
+  term_ids: string[]
+  certified?: boolean
+}
+
+export interface OntologyTermFamilyUpdateInput {
+  name?: string
+  pattern?: string
+  term_ids?: string[]
+  certified?: boolean
+}
+
+export interface OntologySQLAttribute {
+  id: string
+  tenant_id?: number
+  database_id: string
+  term_id: string
+  term_name: string
+  name: string
+  description: string
+  sql_expression: string
+  certified: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface OntologySQLAttributesQuery {
+  term_id?: string
+  certified?: OntologyCertifiedFilter
+  search?: string
+  page?: number
+  page_size?: number
+}
+
+export interface OntologySQLAttributesResponse {
+  database_id: string
+  total: number
+  page: number
+  page_size: number
+  items: OntologySQLAttribute[]
+}
+
+export interface OntologySQLAttributeCreateInput {
+  term_id: string
+  name: string
+  description?: string
+  sql_expression: string
+  certified?: boolean
+}
+
+export interface OntologySQLAttributeUpdateInput {
+  term_id?: string
+  name?: string
+  description?: string
+  sql_expression?: string
+  certified?: boolean
+}
+
+export interface OntologySQLAttributeMutationResult extends OntologySyncResult {
+  sql_attribute: OntologySQLAttribute
+}
+
+export interface OntologySQLAttributeValidateInput {
+  term_id?: string
+  sql_expression: string
+  dry_run?: boolean
+}
+
+export interface OntologySQLAttributeValidateResult {
+  valid: boolean
+  mode: string
+  referenced_tables: string[]
+  referenced_columns: string[]
+  errors: string[]
+  preview_columns?: string[]
+  preview_rows?: Record<string, unknown>[]
+  truncated: boolean
+  latency_ms: number
+}
+
+export interface OntologyGraphTermRef {
+  id: string
+  name: string
+  display_name: string
+  certified: boolean
+}
+
+export interface OntologyGraphNode {
+  id: string
+  schema: string
+  name: string
+  table_type: string
+  is_junction_table: boolean
+  row_count_est: number
+  description: string
+  description_certified: boolean
+  column_count: number
+  linked_terms: OntologyGraphTermRef[]
+  family_ids: string[]
+}
+
+export interface OntologyGraphEdge {
+  id: string
+  source_table_id: string
+  source_column_id: string
+  source_column: string
+  target_table_id: string
+  target_column_id: string
+  target_column: string
+  source_type: OntologyFKSourceType
+  is_data_backed: boolean
+  is_default_join: boolean
+  certified: boolean
+  is_rejected: boolean
+}
+
+export interface OntologyGraphStats {
+  total_tables: number
+  certified_tables: number
+  total_terms: number
+  certified_terms: number
+  manual_fks: number
+  rejected_fks: number
+  sql_attributes_count: number
+}
+
+export interface OntologyGraph {
+  database_id: string
+  nodes: OntologyGraphNode[]
+  edges: OntologyGraphEdge[]
+  families: OntologyTermFamily[]
+  stats: OntologyGraphStats
 }

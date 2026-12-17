@@ -3,6 +3,10 @@ import type {
   OntologyApiResponse,
   OntologyCatalog,
   OntologyCatalogQuery,
+  OntologyColumnAttributeGovernanceInput,
+  OntologyColumnAttributeGovernanceResult,
+  OntologyColumnGovernanceInput,
+  OntologyColumnGovernanceResult,
   OntologyCompilationRun,
   OntologyCompileMode,
   OntologyCompileStatusDTO,
@@ -11,8 +15,28 @@ import type {
   OntologyDatabase,
   OntologyDatabaseCreateInput,
   OntologyDatabaseUpdateInput,
+  OntologyGraph,
   OntologyMessageResponse,
   OntologyRemoteSchemasResult,
+  OntologySQLAttributeCreateInput,
+  OntologySQLAttributeMutationResult,
+  OntologySQLAttributesQuery,
+  OntologySQLAttributesResponse,
+  OntologySQLAttributeUpdateInput,
+  OntologySQLAttributeValidateInput,
+  OntologySQLAttributeValidateResult,
+  OntologySemanticFK,
+  OntologySemanticFKCreateInput,
+  OntologySemanticFKDeleteResult,
+  OntologySemanticFKUpdateInput,
+  OntologySyncResult,
+  OntologyTableGovernanceInput,
+  OntologyTableGovernanceResult,
+  OntologyTermFamily,
+  OntologyTermFamilyCreateInput,
+  OntologyTermFamilyUpdateInput,
+  OntologyTermGovernanceInput,
+  OntologyTermGovernanceResult,
   OntologyTerms,
   OntologyTermsQuery,
 } from '@/types/ontology'
@@ -82,6 +106,7 @@ export function getOntologyCatalog(id: string, query?: OntologyCatalogQuery) {
   const params: Record<string, string | number> = {}
   if (query?.schema) params.schema = query.schema
   if (query?.search) params.search = query.search
+  if (query?.certified && query.certified !== 'all') params.certified = query.certified
   if (query?.page != null) params.page = query.page
   if (query?.page_size != null) params.page_size = query.page_size
   return get<OntologyApiResponse<OntologyCatalog>>(
@@ -93,10 +118,170 @@ export function getOntologyCatalog(id: string, query?: OntologyCatalogQuery) {
 export function getOntologyTerms(id: string, query?: OntologyTermsQuery) {
   const params: Record<string, string | number> = {}
   if (query?.search) params.search = query.search
+  if (query?.certified && query.certified !== 'all') params.certified = query.certified
   if (query?.page != null) params.page = query.page
   if (query?.page_size != null) params.page_size = query.page_size
   return get<OntologyApiResponse<OntologyTerms>>(
     `${BASE_PATH}/${encodeURIComponent(id)}/terms`,
     { params },
+  )
+}
+
+export function updateOntologyTable(
+  databaseId: string,
+  tableId: string,
+  payload: OntologyTableGovernanceInput,
+) {
+  return put<OntologyApiResponse<OntologyTableGovernanceResult>>(
+    `${BASE_PATH}/${encodeURIComponent(databaseId)}/tables/${encodeURIComponent(tableId)}`,
+    payload,
+  )
+}
+
+export function updateOntologyColumn(
+  databaseId: string,
+  columnId: string,
+  payload: OntologyColumnGovernanceInput,
+) {
+  return put<OntologyApiResponse<OntologyColumnGovernanceResult>>(
+    `${BASE_PATH}/${encodeURIComponent(databaseId)}/columns/${encodeURIComponent(columnId)}`,
+    payload,
+  )
+}
+
+export function updateOntologyTerm(
+  databaseId: string,
+  termId: string,
+  payload: OntologyTermGovernanceInput,
+) {
+  return put<OntologyApiResponse<OntologyTermGovernanceResult>>(
+    `${BASE_PATH}/${encodeURIComponent(databaseId)}/terms/${encodeURIComponent(termId)}`,
+    payload,
+  )
+}
+
+export function updateOntologyColumnAttribute(
+  databaseId: string,
+  attrId: string,
+  payload: OntologyColumnAttributeGovernanceInput,
+) {
+  return put<OntologyApiResponse<OntologyColumnAttributeGovernanceResult>>(
+    `${BASE_PATH}/${encodeURIComponent(databaseId)}/column-attributes/${encodeURIComponent(attrId)}`,
+    payload,
+  )
+}
+
+export function createOntologySemanticFK(
+  databaseId: string,
+  payload: OntologySemanticFKCreateInput,
+) {
+  return post<OntologyApiResponse<OntologySemanticFK>>(
+    `${BASE_PATH}/${encodeURIComponent(databaseId)}/semantic-fks`,
+    payload,
+    payload.verify_join ? { timeout: CONNECTION_PROBE_TIMEOUT_MS } : undefined,
+  )
+}
+
+export function updateOntologySemanticFK(
+  databaseId: string,
+  fkId: string,
+  payload: OntologySemanticFKUpdateInput,
+) {
+  return put<OntologyApiResponse<OntologySemanticFK>>(
+    `${BASE_PATH}/${encodeURIComponent(databaseId)}/semantic-fks/${encodeURIComponent(fkId)}`,
+    payload,
+  )
+}
+
+export function deleteOntologySemanticFK(databaseId: string, fkId: string) {
+  return del<OntologyApiResponse<OntologySemanticFKDeleteResult>>(
+    `${BASE_PATH}/${encodeURIComponent(databaseId)}/semantic-fks/${encodeURIComponent(fkId)}`,
+  )
+}
+
+export function createOntologyTermFamily(
+  databaseId: string,
+  payload: OntologyTermFamilyCreateInput,
+) {
+  return post<OntologyApiResponse<OntologyTermFamily>>(
+    `${BASE_PATH}/${encodeURIComponent(databaseId)}/term-families`,
+    payload,
+  )
+}
+
+export function updateOntologyTermFamily(
+  databaseId: string,
+  familyId: string,
+  payload: OntologyTermFamilyUpdateInput,
+) {
+  return put<OntologyApiResponse<OntologyTermFamily>>(
+    `${BASE_PATH}/${encodeURIComponent(databaseId)}/term-families/${encodeURIComponent(familyId)}`,
+    payload,
+  )
+}
+
+export function deleteOntologyTermFamily(databaseId: string, familyId: string) {
+  return del<OntologyMessageResponse>(
+    `${BASE_PATH}/${encodeURIComponent(databaseId)}/term-families/${encodeURIComponent(familyId)}`,
+  )
+}
+
+export function listOntologySQLAttributes(
+  databaseId: string,
+  query?: OntologySQLAttributesQuery,
+) {
+  const params: Record<string, string | number> = {}
+  if (query?.term_id) params.term_id = query.term_id
+  if (query?.certified && query.certified !== 'all') params.certified = query.certified
+  if (query?.search) params.search = query.search
+  if (query?.page != null) params.page = query.page
+  if (query?.page_size != null) params.page_size = query.page_size
+  return get<OntologyApiResponse<OntologySQLAttributesResponse>>(
+    `${BASE_PATH}/${encodeURIComponent(databaseId)}/sql-attributes`,
+    { params },
+  )
+}
+
+export function createOntologySQLAttribute(
+  databaseId: string,
+  payload: OntologySQLAttributeCreateInput,
+) {
+  return post<OntologyApiResponse<OntologySQLAttributeMutationResult>>(
+    `${BASE_PATH}/${encodeURIComponent(databaseId)}/sql-attributes`,
+    payload,
+  )
+}
+
+export function updateOntologySQLAttribute(
+  databaseId: string,
+  attrId: string,
+  payload: OntologySQLAttributeUpdateInput,
+) {
+  return put<OntologyApiResponse<OntologySQLAttributeMutationResult>>(
+    `${BASE_PATH}/${encodeURIComponent(databaseId)}/sql-attributes/${encodeURIComponent(attrId)}`,
+    payload,
+  )
+}
+
+export function deleteOntologySQLAttribute(databaseId: string, attrId: string) {
+  return del<OntologyApiResponse<OntologySyncResult>>(
+    `${BASE_PATH}/${encodeURIComponent(databaseId)}/sql-attributes/${encodeURIComponent(attrId)}`,
+  )
+}
+
+export function validateOntologySQLAttribute(
+  databaseId: string,
+  payload: OntologySQLAttributeValidateInput,
+) {
+  return post<OntologyApiResponse<OntologySQLAttributeValidateResult>>(
+    `${BASE_PATH}/${encodeURIComponent(databaseId)}/sql-attributes/validate`,
+    payload,
+    { timeout: CONNECTION_PROBE_TIMEOUT_MS },
+  )
+}
+
+export function getOntologyGraph(databaseId: string) {
+  return get<OntologyApiResponse<OntologyGraph>>(
+    `${BASE_PATH}/${encodeURIComponent(databaseId)}/graph`,
   )
 }

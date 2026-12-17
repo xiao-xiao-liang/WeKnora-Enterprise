@@ -45,20 +45,65 @@
         @compiled="handleCompiled"
       />
 
+      <div class="governance-summary-bar">
+        <div class="summary-metric-card">
+          <span class="summary-metric-label">{{ t('ontology.governance.summaryTables') }}</span>
+          <span class="summary-metric-value">
+            {{ governanceSummary.certifiedTables }} / {{ governanceSummary.totalTables }}
+          </span>
+        </div>
+        <div class="summary-metric-card">
+          <span class="summary-metric-label">{{ t('ontology.governance.summaryTerms') }}</span>
+          <span class="summary-metric-value">
+            {{ governanceSummary.certifiedTerms }} / {{ governanceSummary.totalTerms }}
+          </span>
+        </div>
+        <div class="summary-metric-card">
+          <span class="summary-metric-label">{{ t('ontology.governance.summaryFKs') }}</span>
+          <span class="summary-metric-value">
+            {{ governanceSummary.manualFKs }} / {{ governanceSummary.defaultJoinFKs }}
+          </span>
+        </div>
+        <div class="summary-metric-card">
+          <span class="summary-metric-label">{{ t('ontology.governance.summarySQLAttrs') }}</span>
+          <span class="summary-metric-value">{{ governanceSummary.sqlAttributesCount }}</span>
+        </div>
+      </div>
+
+      <t-alert
+        v-if="embeddingSyncWarning"
+        theme="warning"
+        close
+        :message="embeddingSyncWarning"
+        @close="embeddingSyncWarning = ''"
+      />
+
       <div class="explorer-card">
         <t-tabs v-model="activeTab" @change="handleTabChange">
           <t-tab-panel value="catalog" :label="t('ontology.detail.tabs.catalog')">
             <div class="tab-toolbar">
-              <t-input
-                v-model="catalogSearch"
-                class="tab-search-input"
-                clearable
-                :placeholder="t('ontology.detail.catalogSearchPlaceholder')"
-                @enter="loadCatalog(1)"
-                @clear="loadCatalog(1)"
-              >
-                <template #prefix-icon><t-icon name="search" /></template>
-              </t-input>
+              <div class="tab-toolbar-left">
+                <t-input
+                  v-model="catalogSearch"
+                  class="tab-search-input"
+                  clearable
+                  :placeholder="t('ontology.detail.catalogSearchPlaceholder')"
+                  @enter="loadCatalog(1)"
+                  @clear="loadCatalog(1)"
+                >
+                  <template #prefix-icon><t-icon name="search" /></template>
+                </t-input>
+                <t-radio-group
+                  v-model="catalogCertified"
+                  variant="default-filled"
+                  size="small"
+                  @change="loadCatalog(1)"
+                >
+                  <t-radio-button value="all">{{ t('ontology.governance.filterAll') }}</t-radio-button>
+                  <t-radio-button value="certified">{{ t('ontology.governance.filterCertified') }}</t-radio-button>
+                  <t-radio-button value="draft">{{ t('ontology.governance.filterDraft') }}</t-radio-button>
+                </t-radio-group>
+              </div>
               <div class="tab-summary">
                 <t-tag size="small" variant="light">
                   {{ t('ontology.detail.schemasCount', { count: catalog?.total_schemas ?? 0 }) }}
@@ -104,6 +149,7 @@
                       >
                         <t-icon name="table" size="14px" />
                         <span class="table-name" :title="table.name">{{ table.name }}</span>
+                        <span v-if="table.description_certified" class="certified-dot" :title="t('ontology.detail.certified')" />
                         <span v-if="table.is_junction_table" class="junction-dot" :title="t('ontology.detail.junctionTable')" />
                         <span class="table-rows">{{ table.row_count_est }}</span>
                       </button>
@@ -131,18 +177,37 @@
                 />
                 <template v-else>
                   <div class="table-meta-header">
-                    <div class="table-meta-title-row">
-                      <h3>{{ selectedTable.schema_name }}.{{ selectedTable.name }}</h3>
-                      <t-tag size="small" variant="light">{{ selectedTable.table_type }}</t-tag>
-                      <t-tag size="small" variant="light">
-                        {{ t('ontology.detail.rowsEstimate', { count: selectedTable.row_count_est }) }}
-                      </t-tag>
-                      <t-tag v-if="selectedTable.is_junction_table" size="small" theme="warning" variant="light">
-                        {{ t('ontology.detail.junctionTable') }}
-                      </t-tag>
-                      <t-tag v-if="selectedTable.description_certified" size="small" theme="success" variant="light">
-                        {{ t('ontology.detail.certified') }}
-                      </t-tag>
+                    <div class="table-meta-header-top">
+                      <div class="table-meta-title-row">
+                        <h3>{{ selectedTable.schema_name }}.{{ selectedTable.name }}</h3>
+                        <t-tag size="small" variant="light">{{ selectedTable.table_type }}</t-tag>
+                        <t-tag size="small" variant="light">
+                          {{ t('ontology.detail.rowsEstimate', { count: selectedTable.row_count_est }) }}
+                        </t-tag>
+                        <t-tag v-if="selectedTable.is_junction_table" size="small" theme="warning" variant="light">
+                          {{ t('ontology.detail.junctionTable') }}
+                        </t-tag>
+                        <t-tag
+                          size="small"
+                          :theme="selectedTable.description_certified ? 'success' : 'default'"
+                          variant="light"
+                        >
+                          {{
+                            selectedTable.description_certified
+                              ? t('ontology.detail.certified')
+                              : t('ontology.governance.draft')
+                          }}
+                        </t-tag>
+                      </div>
+                      <t-button
+                        v-if="canManage"
+                        size="small"
+                        variant="outline"
+                        @click="openTableEditor(selectedTable)"
+                      >
+                        <template #icon><t-icon name="edit-1" /></template>
+                        {{ t('ontology.governance.editTableBtn') }}
+                      </t-button>
                     </div>
                     <p class="table-meta-desc">
                       {{ selectedTable.description || t('ontology.noDescription') }}
@@ -159,6 +224,7 @@
                           <th>{{ t('ontology.detail.columns.format') }}</th>
                           <th>{{ t('ontology.detail.columns.samples') }}</th>
                           <th>{{ t('ontology.detail.columns.description') }}</th>
+                          <th v-if="canManage">{{ t('ontology.governance.actions') }}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -174,6 +240,9 @@
                               </t-tag>
                               <t-tag v-if="col.is_not_useful" size="small" theme="warning" variant="light">
                                 {{ t('ontology.detail.notUseful') }}
+                              </t-tag>
+                              <t-tag v-if="col.description_certified" size="small" theme="success" variant="outline">
+                                {{ t('ontology.detail.certified') }}
                               </t-tag>
                               <span v-if="col.is_nullable" class="nullable-hint">{{ t('ontology.detail.nullable') }}</span>
                             </div>
@@ -195,6 +264,15 @@
                             <span v-else class="muted-text">—</span>
                           </td>
                           <td>{{ col.description || '—' }}</td>
+                          <td v-if="canManage">
+                            <t-button
+                              size="small"
+                              variant="text"
+                              @click="openColumnEditor(selectedTable, col)"
+                            >
+                              {{ t('ontology.governance.edit') }}
+                            </t-button>
+                          </td>
                         </tr>
                       </tbody>
                     </table>
@@ -215,7 +293,9 @@
                           {{
                             fk.source_type === 'declared'
                               ? t('ontology.detail.fkTypeDeclared')
-                              : t('ontology.detail.fkTypeInferred')
+                              : fk.source_type === 'manual'
+                                ? t('ontology.governance.fkTypeManual')
+                                : t('ontology.detail.fkTypeInferred')
                           }}
                         </t-tag>
                         <t-tag v-if="fk.is_data_backed" size="small" theme="success" variant="light">
@@ -223,6 +303,12 @@
                         </t-tag>
                         <t-tag v-if="fk.is_default_join" size="small" theme="primary" variant="light">
                           {{ t('ontology.detail.fkDefaultJoin') }}
+                        </t-tag>
+                        <t-tag v-if="fk.certified" size="small" theme="success" variant="outline">
+                          {{ t('ontology.detail.certified') }}
+                        </t-tag>
+                        <t-tag v-if="fk.is_rejected" size="small" theme="danger" variant="light">
+                          {{ t('ontology.governance.rejected') }}
                         </t-tag>
                       </div>
                     </div>
@@ -234,16 +320,28 @@
 
           <t-tab-panel value="terms" :label="t('ontology.detail.tabs.terms')">
             <div class="tab-toolbar">
-              <t-input
-                v-model="termsSearch"
-                class="tab-search-input"
-                clearable
-                :placeholder="t('ontology.detail.termsSearchPlaceholder')"
-                @enter="loadTerms(1)"
-                @clear="loadTerms(1)"
-              >
-                <template #prefix-icon><t-icon name="search" /></template>
-              </t-input>
+              <div class="tab-toolbar-left">
+                <t-input
+                  v-model="termsSearch"
+                  class="tab-search-input"
+                  clearable
+                  :placeholder="t('ontology.detail.termsSearchPlaceholder')"
+                  @enter="loadTerms(1)"
+                  @clear="loadTerms(1)"
+                >
+                  <template #prefix-icon><t-icon name="search" /></template>
+                </t-input>
+                <t-radio-group
+                  v-model="termsCertified"
+                  variant="default-filled"
+                  size="small"
+                  @change="loadTerms(1)"
+                >
+                  <t-radio-button value="all">{{ t('ontology.governance.filterAll') }}</t-radio-button>
+                  <t-radio-button value="certified">{{ t('ontology.governance.filterCertified') }}</t-radio-button>
+                  <t-radio-button value="draft">{{ t('ontology.governance.filterDraft') }}</t-radio-button>
+                </t-radio-group>
+              </div>
               <div class="tab-summary">
                 <t-tag size="small" variant="light">
                   {{ terms?.total_terms ?? 0 }} Terms
@@ -259,14 +357,21 @@
 
             <div v-if="loadingTerms" class="tab-loading"><t-loading /></div>
             <EmptyState
-              v-else-if="!terms || (terms.terms.length === 0 && terms.semantic_fks.length === 0)"
+              v-else-if="!terms || (terms.terms.length === 0 && terms.semantic_fks.length === 0 && terms.term_families.length === 0 && !canManage)"
               compact
               icon="book"
               :title="t('ontology.detail.noTermsTitle')"
               :description="t('ontology.detail.noTermsDesc')"
             />
             <div v-else class="terms-view">
-              <div v-if="terms.terms.length > 0" class="term-cards-grid">
+              <EmptyState
+                v-if="terms.terms.length === 0"
+                compact
+                icon="book"
+                :title="t('ontology.detail.noTermsTitle')"
+                :description="t('ontology.detail.noTermsDesc')"
+              />
+              <div v-else class="term-cards-grid">
                 <div v-for="term in terms.terms" :key="term.id" class="term-card">
                   <div class="term-card-header">
                     <div>
@@ -276,12 +381,24 @@
                       </span>
                     </div>
                     <div class="term-badges">
-                      <t-tag v-if="term.certified" size="small" theme="success" variant="light">
-                        {{ t('ontology.detail.certified') }}
+                      <t-tag
+                        size="small"
+                        :theme="term.certified ? 'success' : 'default'"
+                        variant="light"
+                      >
+                        {{ term.certified ? t('ontology.detail.certified') : t('ontology.governance.draft') }}
                       </t-tag>
                       <t-tag v-if="term.generation_status === 'fallback'" size="small" theme="warning" variant="light">
                         {{ t('ontology.detail.fallback') }}
                       </t-tag>
+                      <t-button
+                        v-if="canManage"
+                        size="small"
+                        variant="text"
+                        @click="openTermEditor(term)"
+                      >
+                        {{ t('ontology.governance.edit') }}
+                      </t-button>
                     </div>
                   </div>
                   <p class="term-desc">{{ term.description || t('ontology.noDescription') }}</p>
@@ -300,6 +417,19 @@
                     </t-tag>
                   </div>
 
+                  <div v-if="term.sql_attributes?.length" class="term-meta-line">
+                    <span class="term-meta-label">{{ t('ontology.detail.tabs.sqlAttributes') }}:</span>
+                    <t-tag
+                      v-for="sa in term.sql_attributes"
+                      :key="sa.id"
+                      size="small"
+                      :theme="sa.certified ? 'success' : 'default'"
+                      variant="light"
+                    >
+                      {{ sa.name }}
+                    </t-tag>
+                  </div>
+
                   <div v-if="term.attributes?.length" class="term-attrs-wrap">
                     <div class="term-meta-label">{{ t('ontology.detail.attributes') }}:</div>
                     <table class="ontology-table ontology-table--compact">
@@ -312,7 +442,12 @@
                       </thead>
                       <tbody>
                         <tr v-for="attr in term.attributes" :key="attr.id">
-                          <td>{{ attr.name }}</td>
+                          <td>
+                            <span>{{ attr.name }}</span>
+                            <t-tag v-if="attr.certified" size="small" theme="success" variant="outline" style="margin-left: 4px">
+                              {{ t('ontology.detail.certified') }}
+                            </t-tag>
+                          </td>
                           <td>
                             <span class="mono-text">
                               {{ attr.schema_name }}.{{ attr.table_name }}.{{ attr.column_name }}
@@ -337,64 +472,30 @@
                 />
               </div>
 
-              <div v-if="terms.semantic_fks.length > 0" class="terms-section-block">
-                <h4>{{ t('ontology.detail.allSemanticFKs') }}</h4>
-                <div class="data-table-scroll">
-                  <table class="ontology-table">
-                    <thead>
-                      <tr>
-                        <th>{{ t('ontology.detail.fkSource') }}</th>
-                        <th>{{ t('ontology.detail.fkTarget') }}</th>
-                        <th>{{ t('ontology.detail.fkType') }}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr v-for="fk in terms.semantic_fks" :key="fk.id">
-                        <td>
-                          <span class="mono-text">
-                            {{ fk.source_schema }}.{{ fk.source_table }}.{{ fk.source_column }}
-                          </span>
-                        </td>
-                        <td>
-                          <span class="mono-text">
-                            {{ fk.target_schema }}.{{ fk.target_table }}.{{ fk.target_column }}
-                          </span>
-                        </td>
-                        <td>
-                          <div class="fk-tags">
-                            <t-tag size="small" variant="light">
-                              {{
-                                fk.source_type === 'declared'
-                                  ? t('ontology.detail.fkTypeDeclared')
-                                  : t('ontology.detail.fkTypeInferred')
-                              }}
-                            </t-tag>
-                            <t-tag v-if="fk.is_data_backed" size="small" theme="success" variant="light">
-                              {{ t('ontology.detail.fkDataBacked') }}
-                            </t-tag>
-                            <t-tag v-if="fk.is_default_join" size="small" theme="primary" variant="light">
-                              {{ t('ontology.detail.fkDefaultJoin') }}
-                            </t-tag>
-                          </div>
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <div v-if="terms.term_families.length > 0" class="terms-section-block">
-                <h4>{{ t('ontology.detail.termFamilies') }}</h4>
-                <div class="family-list">
-                  <div v-for="fam in terms.term_families" :key="fam.id" class="family-chip">
-                    <span class="family-name">{{ fam.name }}</span>
-                    <span v-if="fam.pattern" class="family-pattern">
-                      {{ t('ontology.detail.familyPattern') }}: {{ fam.pattern }}
-                    </span>
-                  </div>
-                </div>
-              </div>
+              <SemanticFKManager
+                :database-id="databaseId"
+                :fks="terms.semantic_fks || []"
+                :families="terms.term_families || []"
+                :terms="terms.terms || []"
+                :all-terms="allTermsForSelect"
+                :terms-has-more="termsSelectorHasMore"
+                :catalog="catalog"
+                :can-manage="canManage"
+                @changed="handleFKOrFamilyChanged"
+              />
             </div>
+          </t-tab-panel>
+
+          <t-tab-panel value="sql_attributes" :label="t('ontology.detail.tabs.sqlAttributes')">
+            <SQLAttributeWorkbench
+              ref="sqlWorkbenchRef"
+              :database-id="databaseId"
+              :terms="allTermsForSelect"
+              :terms-has-more="termsSelectorHasMore"
+              :can-manage="canManage"
+              @changed="handleSQLAttributesChanged"
+              @sync-warning="handleSyncWarning"
+            />
           </t-tab-panel>
         </t-tabs>
       </div>
@@ -404,6 +505,23 @@
       v-model:visible="editModalVisible"
       :database="database"
       @saved="handleDatabaseSaved"
+    />
+
+    <TableColumnEditorDrawer
+      v-model:visible="tableColumnDrawerVisible"
+      :database-id="databaseId"
+      :mode="editorMode"
+      :table="editingTable"
+      :column="editingColumn"
+      @saved="handleTableColumnSaved"
+    />
+
+    <TermEditorDrawer
+      v-model:visible="termDrawerVisible"
+      :database-id="databaseId"
+      :term="editingTerm"
+      :can-manage="canManage"
+      @saved="handleTermSaved"
     />
   </div>
 </template>
@@ -418,19 +536,33 @@ import { useAuthStore } from '@/stores/auth'
 import {
   getOntologyCatalog,
   getOntologyDatabase,
+  getOntologyGraph,
   getOntologyTerms,
   testSavedOntologyConnection,
   type OntologyCatalog,
   type OntologyCatalogTable,
+  type OntologyCertifiedFilter,
+  type OntologyColumn,
   type OntologyDatabase,
+  type OntologyGraph,
+  type OntologySyncResult,
+  type OntologyTermDetail,
   type OntologyTerms,
 } from '@/api/ontology'
 import CompilationProgress from './CompilationProgress.vue'
 import DatabaseFormModal from './DatabaseFormModal.vue'
+import SQLAttributeWorkbench from './components/SQLAttributeWorkbench.vue'
+import SemanticFKManager from './components/SemanticFKManager.vue'
+import TableColumnEditorDrawer from './components/TableColumnEditorDrawer.vue'
+import TermEditorDrawer from './components/TermEditorDrawer.vue'
 import {
+  buildEmbeddingSyncWarning,
+  buildGovernanceSummary,
+  collectPaginatedPages,
   extractSampleValues,
   findSemanticFKsForTable,
   formatDistinctRatio,
+  mergeOntologyTerms,
 } from './ontologyState'
 
 const { t } = useI18n()
@@ -446,21 +578,50 @@ const loadingDB = ref(false)
 const testing = ref(false)
 const editModalVisible = ref(false)
 
-const activeTab = ref<'catalog' | 'terms'>('catalog')
+const activeTab = ref<'catalog' | 'terms' | 'sql_attributes'>('catalog')
+const embeddingSyncWarning = ref('')
+const graphData = ref<OntologyGraph | null>(null)
 
 const catalog = ref<OntologyCatalog | null>(null)
 const loadingCatalog = ref(false)
 const catalogSearch = ref('')
+const catalogCertified = ref<OntologyCertifiedFilter>('all')
 const catalogPage = ref(1)
 const catalogPageSize = 50
 const expandedSchemas = ref<Record<string, boolean>>({})
 const selectedTableId = ref('')
 
 const terms = ref<OntologyTerms | null>(null)
+const allTermsForSelect = ref<OntologyTermDetail[]>([])
+const termsSelectorHasMore = ref(false)
+let termsSelectLoadSeq = 0
 const loadingTerms = ref(false)
 const termsSearch = ref('')
+const termsCertified = ref<OntologyCertifiedFilter>('all')
 const termsPage = ref(1)
 const termsPageSize = 50
+
+const tableColumnDrawerVisible = ref(false)
+const editorMode = ref<'table' | 'column'>('table')
+const editingTable = ref<OntologyCatalogTable | null>(null)
+const editingColumn = ref<OntologyColumn | null>(null)
+
+const termDrawerVisible = ref(false)
+const editingTermId = ref('')
+const sqlWorkbenchRef = ref<InstanceType<typeof SQLAttributeWorkbench> | null>(null)
+
+const governanceSummary = computed(() =>
+  buildGovernanceSummary(graphData.value, catalog.value, terms.value),
+)
+
+const editingTerm = computed<OntologyTermDetail | null>(() => {
+  if (!editingTermId.value) return null
+  return (
+    terms.value?.terms.find((item) => item.id === editingTermId.value) ||
+    allTermsForSelect.value.find((item) => item.id === editingTermId.value) ||
+    null
+  )
+})
 
 const allCatalogTables = computed<OntologyCatalogTable[]>(() => {
   if (!catalog.value) return []
@@ -510,6 +671,45 @@ async function loadDatabase() {
   }
 }
 
+async function loadGraph() {
+  if (!databaseId.value) return
+  try {
+    const res = await getOntologyGraph(databaseId.value)
+    graphData.value = res.data
+  } catch {
+    graphData.value = null
+  }
+}
+
+async function loadAllTermsForSelect() {
+  const targetDbId = databaseId.value
+  if (!targetDbId) return
+  const seq = ++termsSelectLoadSeq
+  try {
+    const result = await collectPaginatedPages(
+      (page, pageSize) =>
+        getOntologyTerms(targetDbId, {
+          page,
+          page_size: pageSize,
+        }),
+      (res) => ({
+        items: res.data?.terms || [],
+        total: res.data?.total_terms ?? 0,
+      }),
+      {
+        shouldContinue: () => seq === termsSelectLoadSeq && databaseId.value === targetDbId,
+      },
+    )
+    if (seq !== termsSelectLoadSeq || databaseId.value !== targetDbId) {
+      return
+    }
+    allTermsForSelect.value = mergeOntologyTerms([], result.items)
+    termsSelectorHasMore.value = result.hasMore
+  } catch {
+    // Non-fatal fallback: keep existing list or empty.
+  }
+}
+
 async function loadCatalog(page = catalogPage.value) {
   if (!databaseId.value) return
   catalogPage.value = page
@@ -517,6 +717,7 @@ async function loadCatalog(page = catalogPage.value) {
   try {
     const res = await getOntologyCatalog(databaseId.value, {
       search: catalogSearch.value.trim() || undefined,
+      certified: catalogCertified.value,
       page,
       page_size: catalogPageSize,
     })
@@ -543,6 +744,7 @@ async function loadTerms(page = termsPage.value) {
   try {
     const res = await getOntologyTerms(databaseId.value, {
       search: termsSearch.value.trim() || undefined,
+      certified: termsCertified.value,
       page,
       page_size: termsPageSize,
     })
@@ -575,10 +777,73 @@ function handleTabChange(val: string | number) {
   if (val === 'terms' && !terms.value) {
     void loadTerms(1)
   }
+  if (val === 'sql_attributes' && allTermsForSelect.value.length === 0) {
+    void loadAllTermsForSelect()
+  }
+}
+
+function handleSyncWarning(warning: string) {
+  if (warning) {
+    embeddingSyncWarning.value = warning
+  }
+}
+
+function applySyncOutcome(sync?: OntologySyncResult) {
+  const warning = buildEmbeddingSyncWarning(
+    sync,
+    t('ontology.governance.embeddingNotSyncedFallback'),
+  )
+  if (warning) {
+    embeddingSyncWarning.value = warning
+  }
+}
+
+function openTableEditor(table: OntologyCatalogTable) {
+  editorMode.value = 'table'
+  editingTable.value = table
+  editingColumn.value = null
+  tableColumnDrawerVisible.value = true
+}
+
+function openColumnEditor(table: OntologyCatalogTable, column: OntologyColumn) {
+  editorMode.value = 'column'
+  editingTable.value = table
+  editingColumn.value = column
+  tableColumnDrawerVisible.value = true
+}
+
+function openTermEditor(term: OntologyTermDetail) {
+  editingTermId.value = term.id
+  termDrawerVisible.value = true
+}
+
+async function handleTableColumnSaved(payload: { mode: 'table' | 'column'; sync: OntologySyncResult }) {
+  applySyncOutcome(payload.sync)
+  await Promise.all([loadCatalog(catalogPage.value), loadGraph()])
+}
+
+async function handleTermSaved(payload: { sync?: OntologySyncResult }) {
+  applySyncOutcome(payload.sync)
+  await Promise.all([loadTerms(termsPage.value), loadAllTermsForSelect(), loadGraph()])
+}
+
+async function handleFKOrFamilyChanged() {
+  await Promise.all([loadTerms(termsPage.value), loadAllTermsForSelect(), loadGraph()])
+}
+
+async function handleSQLAttributesChanged() {
+  await Promise.all([loadTerms(termsPage.value), loadGraph()])
 }
 
 async function handleCompiled() {
-  await Promise.all([loadDatabase(), loadCatalog(1), loadTerms(1)])
+  await Promise.all([
+    loadDatabase(),
+    loadCatalog(1),
+    loadTerms(1),
+    loadAllTermsForSelect(),
+    loadGraph(),
+  ])
+  sqlWorkbenchRef.value?.reload()
 }
 
 async function handleDatabaseSaved(updated: OntologyDatabase) {
@@ -592,8 +857,18 @@ watch(
     selectedTableId.value = ''
     catalog.value = null
     terms.value = null
+    graphData.value = null
+    allTermsForSelect.value = []
+    termsSelectorHasMore.value = false
+    termsSelectLoadSeq++
+    embeddingSyncWarning.value = ''
     await loadDatabase()
-    await Promise.all([loadCatalog(1), loadTerms(1)])
+    await Promise.all([
+      loadCatalog(1),
+      loadTerms(1),
+      loadAllTermsForSelect(),
+      loadGraph(),
+    ])
   },
   { immediate: true },
 )
@@ -682,6 +957,38 @@ watch(
   flex: 1;
 }
 
+.governance-summary-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+
+  @media (max-width: 900px) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.summary-metric-card {
+  padding: 10px 14px;
+  border: 1px solid var(--td-component-stroke);
+  border-radius: var(--app-radius-sm);
+  background: var(--td-bg-color-container);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.summary-metric-label {
+  font-size: var(--app-text-xs);
+  color: var(--td-text-color-secondary);
+}
+
+.summary-metric-value {
+  font-size: var(--app-text-lg);
+  font-weight: 600;
+  color: var(--td-text-color-primary);
+  font-family: var(--app-font-mono, monospace);
+}
+
 .explorer-card {
   flex: 1;
   min-height: 420px;
@@ -702,8 +1009,15 @@ watch(
   margin: 12px 0;
 }
 
+.tab-toolbar-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
 .tab-search-input {
-  width: 280px;
+  width: 260px;
 }
 
 .tab-summary {
@@ -809,6 +1123,14 @@ watch(
   white-space: nowrap;
 }
 
+.certified-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--td-success-color);
+  flex-shrink: 0;
+}
+
 .junction-dot {
   width: 6px;
   height: 6px;
@@ -836,6 +1158,14 @@ watch(
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.table-meta-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
 .table-meta-title-row {

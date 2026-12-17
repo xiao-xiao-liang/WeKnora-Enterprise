@@ -1,4 +1,6 @@
 import type {
+  OntologyCatalog,
+  OntologyCertifiedFilter,
   OntologyCompileStage,
   OntologyCompileStatus,
   OntologyCompileStatusDTO,
@@ -7,7 +9,11 @@ import type {
   OntologyDatabaseCreateInput,
   OntologyDatabaseUpdateInput,
   OntologyDialect,
+  OntologyGraph,
   OntologySemanticFK,
+  OntologySyncResult,
+  OntologyTermDetail,
+  OntologyTerms,
 } from '@/types/ontology'
 
 export const ONTOLOGY_SSL_MODES = [
@@ -309,5 +315,337 @@ export function findSemanticFKsForTable(
     (fk) =>
       (fk.source_schema === schemaName && fk.source_table === tableName) ||
       (fk.target_schema === schemaName && fk.target_table === tableName),
+  )
+}
+
+export function normalizeCertifiedFilter(val?: string | null): OntologyCertifiedFilter {
+  if (val === 'certified' || val === 'draft') return val
+  return 'all'
+}
+
+export function normalizeSynonymList(items: string[]): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const raw of items) {
+    const trimmed = String(raw || '').trim()
+    if (!trimmed) continue
+    const lower = trimmed.toLowerCase()
+    if (seen.has(lower)) continue
+    seen.add(lower)
+    result.push(trimmed)
+  }
+  return result
+}
+
+export function parseSynonymsInput(raw: string): string[] {
+  if (!raw) return []
+  return normalizeSynonymList(raw.split(/[,，;；\n]+/))
+}
+
+export function buildEmbeddingSyncWarning(
+  sync?: OntologySyncResult | null,
+  fallback = '',
+): string {
+  if (!sync || sync.embedding_synced !== false) return ''
+  const detail = (sync.embedding_warning || '').trim()
+  return detail || fallback.trim()
+}
+
+export interface OntologyGovernanceSummary {
+  totalTables: number
+  certifiedTables: number
+  totalTerms: number
+  certifiedTerms: number
+  manualFKs: number
+  defaultJoinFKs: number
+  rejectedFKs: number
+  sqlAttributesCount: number
+}
+
+export function buildGovernanceSummary(
+  graph?: OntologyGraph | null,
+  catalog?: OntologyCatalog | null,
+  terms?: OntologyTerms | null,
+): OntologyGovernanceSummary {
+  if (graph?.stats) {
+    const defaultJoinFKs = (graph.edges || []).filter((e) => e.is_default_join && !e.is_rejected).length
+    return {
+      totalTables: graph.stats.total_tables ?? 0,
+      certifiedTables: graph.stats.certified_tables ?? 0,
+      totalTerms: graph.stats.total_terms ?? 0,
+      certifiedTerms: graph.stats.certified_terms ?? 0,
+      manualFKs: graph.stats.manual_fks ?? 0,
+      defaultJoinFKs,
+      rejectedFKs: graph.stats.rejected_fks ?? 0,
+      sqlAttributesCount: graph.stats.sql_attributes_count ?? 0,
+    }
+  }
+
+  const tables = catalog?.schemas?.flatMap((s) => s.tables || []) || []
+  const fks = terms?.semantic_fks || []
+  const sqlAttrsCount = (terms?.terms || []).reduce(
+    (sum, t) => sum + (t.sql_attributes?.length || 0),
+    0,
+  )
+
+  return {
+    totalTables: catalog?.total_tables ?? tables.length,
+    certifiedTables: tables.filter((t) => t.description_certified).length,
+    totalTerms: terms?.total_terms ?? (terms?.terms?.length || 0),
+    certifiedTerms: (terms?.terms || []).filter((t) => t.certified).length,
+    manualFKs: fks.filter((f) => f.source_type === 'manual' && !f.is_rejected).length,
+    defaultJoinFKs: fks.filter((f) => f.is_default_join && !f.is_rejected).length,
+    rejectedFKs: fks.filter((f) => f.is_rejected).length,
+    sqlAttributesCount: sqlAttrsCount,
+  }
+}
+
+export interface CatalogColumnOption {
+  id: string
+  name: string
+  dataType: string
+  isPrimaryKey: boolean
+  isNotUseful: boolean
+}
+
+export interface CatalogTableSelectorOption {
+  tableId: string
+  schemaName: string
+  tableName: string
+  fullName: string
+  columns: CatalogColumnOption[]
+}
+
+export function buildCatalogColumnOptions(
+  catalog?: OntologyCatalog | null,
+): CatalogTableSelectorOption[] {
+  if (!catalog?.schemas?.length) return []
+  const options: CatalogTableSelectorOption[] = []
+  for (const schema of catalog.schemas) {
+    for (const table of schema.tables || []) {
+      const schemaName = table.schema_name || schema.name
+      const pkSet = new Set(Array.isArray(table.pk) ? table.pk : [])
+      const columns: CatalogColumnOption[] = [...(table.columns || [])]
+        .sort((a, b) => a.ordinal_position - b.ordinal_position || a.name.localeCompare(b.name))
+        .map((col) => ({
+          id: col.id,
+          name: col.name,
+          dataType: col.data_type,
+          isPrimaryKey: pkSet.has(col.name),
+          isNotUseful: col.is_not_useful,
+        }))
+      options.push({
+        tableId: table.id,
+        schemaName,
+        tableName: table.name,
+        fullName: `${schemaName}.${table.name}`,
+        columns,
+      })
+    }
+  }
+  return options.sort((a, b) => a.fullName.localeCompare(b.fullName))
+}
+
+export function validateManualFKSelection(
+  sourceColumnId: string,
+  targetColumnId: string,
+): 'sourceRequired' | 'targetRequired' | 'sameColumn' | null {
+  const src = sourceColumnId.trim()
+  const dst = targetColumnId.trim()
+  if (!src) return 'sourceRequired'
+  if (!dst) return 'targetRequired'
+  if (src === dst) return 'sameColumn'
+  return null
+}
+
+export function validateTermFamilyForm(input: {
+  name: string
+  term_ids: string[]
+}): Record<string, string> {
+  const errors: Record<string, string> = {}
+  if (!input.name.trim()) {
+    errors.name = 'ontology.governance.familyErrors.nameRequired'
+  }
+  const uniqueIds = new Set((input.term_ids || []).map((id) => id.trim()).filter(Boolean))
+  if (uniqueIds.size === 0) {
+    errors.term_ids = 'ontology.governance.familyErrors.termsRequired'
+  }
+  return errors
+}
+
+export function validateSQLAttributeForm(input: {
+  term_id: string
+  name: string
+  sql_expression: string
+}): Record<string, string> {
+  const errors: Record<string, string> = {}
+  if (!input.term_id.trim()) {
+    errors.term_id = 'ontology.sqlAttr.errors.termRequired'
+  }
+  if (!input.name.trim()) {
+    errors.name = 'ontology.sqlAttr.errors.nameRequired'
+  }
+  if (!input.sql_expression.trim()) {
+    errors.sql_expression = 'ontology.sqlAttr.errors.sqlRequired'
+  }
+  return errors
+}
+
+export function formatPreviewCellValue(value: unknown): string {
+  if (value === null || value === undefined) return 'NULL'
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value)
+    } catch {
+      return String(value)
+    }
+  }
+  return String(value)
+}
+
+export function filterSemanticFKsByRejected(
+  fks: OntologySemanticFK[],
+  showRejected: boolean,
+): OntologySemanticFK[] {
+  if (showRejected) return fks
+  return fks.filter((fk) => !fk.is_rejected)
+}
+
+export const ONTOLOGY_SELECTOR_PAGE_SIZE = 200
+export const ONTOLOGY_SELECTOR_MAX_PAGES = 25
+
+export interface PaginatedCollectResult<TItem> {
+  items: TItem[]
+  total: number
+  hasMore: boolean
+  loadedPages: number
+}
+
+export async function collectPaginatedPages<TPage, TItem>(
+  fetchPage: (page: number, pageSize: number) => Promise<TPage>,
+  extractPage: (res: TPage) => { items: TItem[]; total: number },
+  options?: {
+    pageSize?: number
+    maxPages?: number
+    shouldContinue?: () => boolean
+  },
+): Promise<PaginatedCollectResult<TItem>> {
+  const pageSize = options?.pageSize ?? ONTOLOGY_SELECTOR_PAGE_SIZE
+  const maxPages = options?.maxPages ?? ONTOLOGY_SELECTOR_MAX_PAGES
+  const shouldContinue = options?.shouldContinue
+
+  const items: TItem[] = []
+  let total = 0
+  let loadedPages = 0
+  let lastPageCount = 0
+
+  for (let page = 1; page <= maxPages; page++) {
+    if (shouldContinue && !shouldContinue()) {
+      break
+    }
+    const res = await fetchPage(page, pageSize)
+    if (shouldContinue && !shouldContinue()) {
+      break
+    }
+    loadedPages = page
+    const extracted = extractPage(res)
+    const pageItems = Array.isArray(extracted.items) ? extracted.items : []
+    total = Math.max(total, extracted.total || 0)
+    lastPageCount = pageItems.length
+    if (pageItems.length === 0) {
+      break
+    }
+    items.push(...pageItems)
+    if (total > 0 && items.length >= total) {
+      break
+    }
+    if (total === 0 && pageItems.length < pageSize) {
+      break
+    }
+  }
+
+  const resolvedTotal = Math.max(total, items.length)
+  const hasMore = loadedPages >= maxPages && lastPageCount > 0 && items.length < resolvedTotal
+  return {
+    items,
+    total: resolvedTotal,
+    hasMore,
+    loadedPages,
+  }
+}
+
+export function mergeCatalogTableOptions(
+  existing: CatalogTableSelectorOption[],
+  incoming: CatalogTableSelectorOption[],
+): CatalogTableSelectorOption[] {
+  const map = new Map<string, CatalogTableSelectorOption>()
+  for (const item of existing) {
+    map.set(item.tableId, item)
+  }
+  for (const item of incoming) {
+    map.set(item.tableId, item)
+  }
+  return Array.from(map.values()).sort((a, b) => a.fullName.localeCompare(b.fullName))
+}
+
+export function mergeOntologyTerms(
+  existing: OntologyTermDetail[],
+  incoming: OntologyTermDetail[],
+): OntologyTermDetail[] {
+  const map = new Map<string, OntologyTermDetail>()
+  for (const item of existing) {
+    map.set(item.id, item)
+  }
+  for (const item of incoming) {
+    map.set(item.id, item)
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    const labelA = a.display_name || a.name || a.id
+    const labelB = b.display_name || b.name || b.id
+    const cmp = labelA.localeCompare(labelB)
+    return cmp !== 0 ? cmp : a.id.localeCompare(b.id)
+  })
+}
+
+export interface OntologySelectOption {
+  label: string
+  value: string
+}
+
+export function ensureSelectedTermOption(
+  options: OntologySelectOption[],
+  termId?: string | null,
+  fallbackLabel?: string | null,
+): OntologySelectOption[] {
+  const id = (termId || '').trim()
+  if (!id || options.some((opt) => opt.value === id)) {
+    return options
+  }
+  const label = (fallbackLabel || '').trim() || id
+  return [{ label, value: id }, ...options]
+}
+
+export function filterSelectOptionsWithSelected(
+  options: OntologySelectOption[],
+  keyword: string,
+  selectedValues?: string | string[] | null,
+  remoteMatchedIds?: ReadonlySet<string>,
+): OntologySelectOption[] {
+  const kw = (keyword || '').trim().toLowerCase()
+  if (!kw) {
+    return options
+  }
+  const selectedSet = new Set<string>(
+    Array.isArray(selectedValues)
+      ? selectedValues.filter((v): v is string => typeof v === 'string' && v !== '')
+      : selectedValues
+        ? [selectedValues]
+        : [],
+  )
+  return options.filter(
+    (opt) =>
+      opt.label.toLowerCase().includes(kw) ||
+      selectedSet.has(opt.value) ||
+      Boolean(remoteMatchedIds?.has(opt.value)),
   )
 }
