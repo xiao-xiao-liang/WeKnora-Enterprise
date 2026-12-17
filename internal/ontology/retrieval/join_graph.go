@@ -35,6 +35,7 @@ type JoinEdge struct {
 	SourceType     string `json:"source_type"`
 	IsDataBacked   bool   `json:"is_data_backed"`
 	IsDefaultJoin  bool   `json:"is_default_join"`
+	Certified      bool   `json:"certified"`
 }
 
 // JoinHop 表示 Join 路径中定向的一跳表连接。
@@ -54,6 +55,7 @@ type JoinHop struct {
 	SourceType    string `json:"source_type"`
 	IsDataBacked  bool   `json:"is_data_backed"`
 	IsDefaultJoin bool   `json:"is_default_join"`
+	Certified     bool   `json:"certified"`
 }
 
 // TablePair 表示规范化后的无序表 ID 对，用于跨轮去重已输出的 Join 路线。
@@ -100,7 +102,7 @@ type tableJoinMeta struct {
 }
 
 // BuildJoinGraph 基于内存目录元数据、声明外键与语义外键构建无向连接图。
-// 非声明外键且未通过实数验证（is_data_backed = false）的语义外键会被严格剔除。
+// 人工拒绝（is_rejected = true）的边将被彻底屏蔽；非声明/非人工/未认证且未通过实数验证的语义外键会被剔除。
 func BuildJoinGraph(
 	databaseID string,
 	tables []*types.OntologyTable,
@@ -159,9 +161,31 @@ func BuildJoinGraph(
 		return colPairKey{a: c2, b: c1}
 	}
 
+	rejectedPairs := make(map[colPairKey]struct{})
+	for _, sfk := range semanticFKs {
+		if sfk == nil || !sfk.IsRejected {
+			continue
+		}
+		if graph.databaseID != "" && sfk.DatabaseID != "" && sfk.DatabaseID != graph.databaseID {
+			continue
+		}
+		srcID := strings.TrimSpace(sfk.SourceColumnID)
+		tgtID := strings.TrimSpace(sfk.TargetColumnID)
+		if srcID == "" || tgtID == "" {
+			continue
+		}
+		rejectedPairs[makeColPairKey(srcID, tgtID)] = struct{}{}
+	}
+
 	dedupEdges := make(map[colPairKey]JoinEdge)
-	addCandidate := func(srcColID, tgtColID, srcType string, isDataBacked, isDefault bool) {
-		if srcType != types.OntologyFKSourceDeclared && !isDataBacked {
+	addCandidate := func(srcColID, tgtColID, srcType string, isDataBacked, isDefault, certified bool) {
+		if _, rejected := rejectedPairs[makeColPairKey(srcColID, tgtColID)]; rejected {
+			return
+		}
+		if srcType != types.OntologyFKSourceDeclared &&
+			srcType != types.OntologyFKSourceManual &&
+			!certified &&
+			!isDataBacked {
 			return
 		}
 		sc, ok1 := colMeta[srcColID]
@@ -188,11 +212,12 @@ func BuildJoinGraph(
 			SourceType:     srcType,
 			IsDataBacked:   isDataBacked,
 			IsDefaultJoin:  isDefault,
+			Certified:      certified,
 		}
 		key := makeColPairKey(sc.id, tc.id)
 		if existing, exists := dedupEdges[key]; exists {
-			if edgePriority(edge.SourceType, edge.IsDataBacked, edge.IsDefaultJoin) <=
-				edgePriority(existing.SourceType, existing.IsDataBacked, existing.IsDefaultJoin) {
+			if edgePriority(edge.SourceType, edge.IsDataBacked, edge.IsDefaultJoin, edge.Certified) <=
+				edgePriority(existing.SourceType, existing.IsDataBacked, existing.IsDefaultJoin, existing.Certified) {
 				return
 			}
 		}
@@ -206,11 +231,11 @@ func BuildJoinGraph(
 		if graph.databaseID != "" && fk.DatabaseID != "" && fk.DatabaseID != graph.databaseID {
 			continue
 		}
-		addCandidate(fk.SourceColumnID, fk.TargetColumnID, types.OntologyFKSourceDeclared, true, false)
+		addCandidate(fk.SourceColumnID, fk.TargetColumnID, types.OntologyFKSourceDeclared, true, false, false)
 	}
 
 	for _, sfk := range semanticFKs {
-		if sfk == nil {
+		if sfk == nil || sfk.IsRejected {
 			continue
 		}
 		if graph.databaseID != "" && sfk.DatabaseID != "" && sfk.DatabaseID != graph.databaseID {
@@ -220,7 +245,7 @@ func BuildJoinGraph(
 		if srcType == "" {
 			srcType = types.OntologyFKSourceInferred
 		}
-		addCandidate(sfk.SourceColumnID, sfk.TargetColumnID, srcType, sfk.IsDataBacked, sfk.IsDefaultJoin)
+		addCandidate(sfk.SourceColumnID, sfk.TargetColumnID, srcType, sfk.IsDataBacked, sfk.IsDefaultJoin, sfk.Certified)
 	}
 
 	for _, e := range dedupEdges {
@@ -240,6 +265,7 @@ func BuildJoinGraph(
 			SourceType:    e.SourceType,
 			IsDataBacked:  e.IsDataBacked,
 			IsDefaultJoin: e.IsDefaultJoin,
+			Certified:     e.Certified,
 		}
 		reverse := JoinHop{
 			FromTableID:   e.TargetTableID,
@@ -257,6 +283,7 @@ func BuildJoinGraph(
 			SourceType:    e.SourceType,
 			IsDataBacked:  e.IsDataBacked,
 			IsDefaultJoin: e.IsDefaultJoin,
+			Certified:     e.Certified,
 		}
 		graph.adjacency[e.SourceTableID] = append(graph.adjacency[e.SourceTableID], forward)
 		graph.adjacency[e.TargetTableID] = append(graph.adjacency[e.TargetTableID], reverse)
@@ -265,8 +292,8 @@ func BuildJoinGraph(
 	// 按边优先级降序、目标表/列名升序固定邻接顺序，保证寻路确定性。
 	for tid, hops := range graph.adjacency {
 		sort.Slice(hops, func(i, j int) bool {
-			pi := edgePriority(hops[i].SourceType, hops[i].IsDataBacked, hops[i].IsDefaultJoin)
-			pj := edgePriority(hops[j].SourceType, hops[j].IsDataBacked, hops[j].IsDefaultJoin)
+			pi := edgePriority(hops[i].SourceType, hops[i].IsDataBacked, hops[i].IsDefaultJoin, hops[i].Certified)
+			pj := edgePriority(hops[j].SourceType, hops[j].IsDataBacked, hops[j].IsDefaultJoin, hops[j].Certified)
 			if pi != pj {
 				return pi > pj
 			}
@@ -328,8 +355,7 @@ func LoadJoinGraph(ctx context.Context, db *gorm.DB, tenantID uint64, databaseID
 
 	var semanticFKs []*types.OntologySemanticFK
 	if err := db.WithContext(ctx).
-		Where("tenant_id = ? AND database_id = ? AND (source_type = ? OR is_data_backed = TRUE)",
-			tenantID, dbID, types.OntologyFKSourceDeclared).
+		Where("tenant_id = ? AND database_id = ?", tenantID, dbID).
 		Find(&semanticFKs).Error; err != nil {
 		return nil, fmt.Errorf("load join graph semantic foreign keys: %w", err)
 	}
@@ -375,7 +401,7 @@ func (g *JoinGraph) FindJoinPath(fromTableID, toTableID string, maxHops int) []J
 				if _, alreadyVisited := best[edge.ToTableID]; alreadyVisited {
 					continue
 				}
-				rank := edgePriority(edge.SourceType, edge.IsDataBacked, edge.IsDefaultJoin)
+				rank := edgePriority(edge.SourceType, edge.IsDataBacked, edge.IsDefaultJoin, edge.Certified)
 				candMin := currState.minRank
 				if rank < candMin {
 					candMin = rank
@@ -535,7 +561,10 @@ func FormatJoinHop(hop JoinHop, dialect string) string {
 
 	leftExpr := formatJoinOperand(leftCol, hop.FromDataType, hop.ToDataType, dialect)
 	rightExpr := formatJoinOperand(rightCol, hop.ToDataType, hop.FromDataType, dialect)
-	if hop.SourceType != types.OntologyFKSourceDeclared && !hop.IsDataBacked {
+	if hop.SourceType != types.OntologyFKSourceDeclared &&
+		hop.SourceType != types.OntologyFKSourceManual &&
+		!hop.Certified &&
+		!hop.IsDataBacked {
 		return fmt.Sprintf("%s = %s /* unverified */", leftExpr, rightExpr)
 	}
 	return fmt.Sprintf("%s = %s", leftExpr, rightExpr)
@@ -570,20 +599,20 @@ func isStringColumnType(dataType string) bool {
 	}
 }
 
-func edgePriority(sourceType string, isDataBacked, isDefaultJoin bool) int {
-	if sourceType == types.OntologyFKSourceDeclared {
-		if isDefaultJoin {
-			return 4
-		}
-		return 3
-	}
-	if !isDataBacked {
-		return 0
+func edgePriority(sourceType string, isDataBacked, isDefaultJoin, certified bool) int {
+	base := 0
+	switch {
+	case sourceType == types.OntologyFKSourceManual || certified:
+		base = 3
+	case sourceType == types.OntologyFKSourceDeclared:
+		base = 2
+	case isDataBacked:
+		base = 1
 	}
 	if isDefaultJoin {
-		return 2
+		return base + 4
 	}
-	return 1
+	return base
 }
 
 func qualifyTableName(schema, table string) string {

@@ -1645,12 +1645,23 @@ func (e *memOntologyEnv) ListTermFamilies(_ context.Context, tenantID uint64, da
 func (e *memOntologyEnv) ReplaceTermFamilies(_ context.Context, tenantID uint64, databaseID string, families []*types.OntologyTermFamily) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	certNames := make(map[string]struct{})
 	for id, fam := range e.termFamilies {
 		if fam.TenantID == tenantID && fam.DatabaseID == databaseID {
+			if fam.Certified {
+				certNames[fam.Name] = struct{}{}
+				continue
+			}
 			delete(e.termFamilies, id)
 		}
 	}
 	for _, fam := range families {
+		if fam == nil || fam.Certified {
+			continue
+		}
+		if _, ok := certNames[fam.Name]; ok {
+			continue
+		}
 		cp := *fam
 		cp.TermIDs = append(types.OntologyStringList{}, fam.TermIDs...)
 		e.termFamilies[cp.ID] = &cp
@@ -1674,16 +1685,47 @@ func (e *memOntologyEnv) ListSemanticFKs(_ context.Context, tenantID uint64, dat
 func (e *memOntologyEnv) ReplaceSemanticFKs(_ context.Context, tenantID uint64, databaseID string, fks []*types.OntologySemanticFK) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	protected := make(map[string]*types.OntologySemanticFK)
 	for id, fk := range e.semanticFKs {
 		if fk.TenantID == tenantID && fk.DatabaseID == databaseID {
+			if fk.SourceType == types.OntologyFKSourceManual || fk.Certified || fk.IsRejected {
+				protected[fk.SourceColumnID+"\x00"+fk.TargetColumnID] = fk
+				continue
+			}
 			delete(e.semanticFKs, id)
 		}
 	}
 	for _, fk := range fks {
+		if fk == nil {
+			continue
+		}
+		dirKey := fk.SourceColumnID + "\x00" + fk.TargetColumnID
+		if pf, ok := protected[dirKey]; ok {
+			if !pf.IsRejected && !fk.IsRejected && pf.ID != "" && fk.ID == pf.ID {
+				pf.IsDefaultJoin = fk.IsDefaultJoin
+			}
+			continue
+		}
+		if fk.SourceType == types.OntologyFKSourceManual || fk.Certified || fk.IsRejected {
+			continue
+		}
 		cp := *fk
 		e.semanticFKs[cp.ID] = &cp
 	}
 	return nil
+}
+
+func (e *memOntologyEnv) ListSQLAttributes(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologySQLAttribute, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	var out []*types.OntologySQLAttribute
+	for _, sa := range e.sqlAttrs {
+		if sa.TenantID == tenantID && sa.DatabaseID == databaseID {
+			cp := *sa
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
 }
 
 // --- vector.Store ---

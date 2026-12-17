@@ -1047,6 +1047,13 @@ func (r *stubServiceSemanticRepo) ReplaceSemanticFKs(_ context.Context, tenantID
 	return nil
 }
 
+func (r *stubServiceSemanticRepo) ListSQLAttributes(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologySQLAttribute, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	return []*types.OntologySQLAttribute{}, nil
+}
+
 type stubServiceDBService struct {
 	conn connector.Connector
 }

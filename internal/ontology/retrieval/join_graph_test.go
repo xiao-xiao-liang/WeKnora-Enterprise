@@ -640,10 +640,10 @@ func TestExpansionStore_PostgresSQLAndLiteDegradation(t *testing.T) {
 		WithArgs(uint64(11), "db-1").
 		WillReturnRows(sqlmock.NewRows([]string{"tenant_id", "database_id", "source_column_id", "target_column_id"}))
 
-	mock.ExpectQuery(`SELECT \* FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND \(source_type = \$3 OR is_data_backed = TRUE\)`).
-		WithArgs(uint64(11), "db-1", types.OntologyFKSourceDeclared).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "source_column_id", "target_column_id", "source_type", "is_data_backed", "is_default_join"}).
-			AddRow("sfk-1", uint64(11), "db-1", "c-1", "c-2", types.OntologyFKSourceInferred, true, true))
+	mock.ExpectQuery(`SELECT \* FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2`).
+		WithArgs(uint64(11), "db-1").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "source_column_id", "target_column_id", "source_type", "is_data_backed", "is_default_join", "certified", "is_rejected"}).
+			AddRow("sfk-1", uint64(11), "db-1", "c-1", "c-2", types.OntologyFKSourceInferred, true, true, false, false))
 
 	g, err := LoadJoinGraph(ctx, pgDB, 11, "db-1")
 	require.NoError(t, err)
@@ -673,6 +673,60 @@ func TestExpansionStore_PostgresSQLAndLiteDegradation(t *testing.T) {
 	require.Equal(t, []string{"SalesOrder"}, overview.Terms[0].Synonyms)
 
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestBuildJoinGraph_GovernanceRejectedManualCertifiedAndPriority(t *testing.T) {
+	schemas := map[string]string{"sc-1": "public"}
+	tables := []*types.OntologyTable{
+		{ID: "t-a", DatabaseID: "db-1", SchemaID: "sc-1", Name: "a"},
+		{ID: "t-b", DatabaseID: "db-1", SchemaID: "sc-1", Name: "b"},
+		{ID: "t-c", DatabaseID: "db-1", SchemaID: "sc-1", Name: "c"},
+	}
+	columns := []*types.OntologyColumn{
+		{ID: "a-decl-rej", TableID: "t-a", Name: "bad_decl_id", DataType: "bigint"},
+		{ID: "a-manual", TableID: "t-a", Name: "manual_id", DataType: "bigint"},
+		{ID: "a-decl", TableID: "t-a", Name: "decl_id", DataType: "bigint"},
+		{ID: "a-inf", TableID: "t-a", Name: "inf_id", DataType: "bigint"},
+		{ID: "b-id", TableID: "t-b", Name: "id", DataType: "bigint"},
+		{ID: "b-to-c", TableID: "t-b", Name: "c_id", DataType: "bigint"},
+		{ID: "c-id", TableID: "t-c", Name: "id", DataType: "bigint"},
+	}
+	declaredFKs := []*types.OntologyForeignKey{
+		{DatabaseID: "db-1", SourceColumnID: "a-decl-rej", TargetColumnID: "b-id"},
+		{DatabaseID: "db-1", SourceColumnID: "a-decl", TargetColumnID: "b-id"},
+	}
+	semanticFKs := []*types.OntologySemanticFK{
+		// Rejects the physical declared FK (in reverse direction) -> must be dropped from graph.
+		{DatabaseID: "db-1", SourceColumnID: "b-id", TargetColumnID: "a-decl-rej", SourceType: types.OntologyFKSourceDeclared, IsRejected: true},
+		// Manual unbacked edge -> allowed without /* unverified */ and beats declared.
+		{DatabaseID: "db-1", SourceColumnID: "a-manual", TargetColumnID: "b-id", SourceType: types.OntologyFKSourceManual, IsDataBacked: false, Certified: true},
+		// Default inferred edge -> beats non-default manual/declared.
+		{DatabaseID: "db-1", SourceColumnID: "b-to-c", TargetColumnID: "c-id", SourceType: types.OntologyFKSourceInferred, IsDataBacked: true, IsDefaultJoin: true},
+		{DatabaseID: "db-1", SourceColumnID: "a-inf", TargetColumnID: "b-id", SourceType: types.OntologyFKSourceInferred, IsDataBacked: true},
+	}
+
+	// Verify rejected declared FK blocks path when no alternative edge exists.
+	gBlocked := BuildJoinGraph("db-1", tables, schemas, columns, declaredFKs[:1], semanticFKs[:1])
+	require.Nil(t, gBlocked.FindJoinPath("t-a", "t-b", 6))
+
+	// Verify manual beats declared, and no /* unverified */ marker on manual edge.
+	gFull := BuildJoinGraph("db-1", tables, schemas, columns, declaredFKs, semanticFKs)
+	hops := gFull.FindJoinPath("t-a", "t-c", 6)
+	require.Len(t, hops, 2)
+	require.Equal(t, "manual_id", hops[0].FromColumn)
+	require.Equal(t, types.OntologyFKSourceManual, hops[0].SourceType)
+	require.True(t, hops[0].Certified)
+	require.NotContains(t, FormatJoinHop(hops[0], types.OntologyDialectPostgres), "unverified")
+
+	// Verify is_default_join beats manual/certified non-default edge.
+	gDefaultWins := BuildJoinGraph("db-1", tables, schemas, columns, declaredFKs, []*types.OntologySemanticFK{
+		{DatabaseID: "db-1", SourceColumnID: "a-manual", TargetColumnID: "b-id", SourceType: types.OntologyFKSourceManual, IsDataBacked: false, Certified: true, IsDefaultJoin: false},
+		{DatabaseID: "db-1", SourceColumnID: "a-inf", TargetColumnID: "b-id", SourceType: types.OntologyFKSourceInferred, IsDataBacked: true, IsDefaultJoin: true},
+		{DatabaseID: "db-1", SourceColumnID: "b-to-c", TargetColumnID: "c-id", SourceType: types.OntologyFKSourceInferred, IsDataBacked: true},
+	})
+	hopsDefault := gDefaultWins.FindJoinPath("t-a", "t-c", 6)
+	require.Len(t, hopsDefault, 2)
+	require.Equal(t, "inf_id", hopsDefault[0].FromColumn)
 }
 
 type stubExpansionStore struct {

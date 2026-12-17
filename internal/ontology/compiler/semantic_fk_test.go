@@ -302,6 +302,7 @@ type stubFullSemanticRepo struct {
 	colAttrsList map[string]*types.OntologyColumnAttribute
 	families     []*types.OntologyTermFamily
 	semanticFKs  []*types.OntologySemanticFK
+	sqlAttrs     []*types.OntologySQLAttribute
 }
 
 func newStubFullSemanticRepo() *stubFullSemanticRepo {
@@ -351,32 +352,63 @@ func (r *stubFullSemanticRepo) UpsertColumnAttribute(ctx context.Context, attr *
 	return nil
 }
 
-func (r *stubFullSemanticRepo) ResetTableUncertifiedSemantics(ctx context.Context, tenantID uint64, databaseID, tableID string) error {
-	if err := r.stubTableSemanticStore.ResetTableUncertifiedSemantics(ctx, tenantID, databaseID, tableID); err != nil {
-		return err
-	}
+func (r *stubFullSemanticRepo) ResetTableUncertifiedSemantics(_ context.Context, _ uint64, databaseID, tableID string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	keptTerms := map[string]struct{}{}
-	for _, tList := range r.tableTerms {
-		if tList.TableID != tableID {
-			keptTerms[tList.TermID] = struct{}{}
+	r.resetCalledFor = append(r.resetCalledFor, tableID)
+
+	protectedTerms := map[string]struct{}{}
+	for _, term := range r.terms {
+		if term != nil && term.Certified {
+			protectedTerms[term.ID] = struct{}{}
 		}
 	}
-	var nextLinks []*types.OntologyTableTerm
-	for _, link := range r.tableTerms {
-		term := r.terms[link.TermID]
-		if link.TableID == tableID && term != nil && !term.Certified {
+	for _, sa := range r.sqlAttrs {
+		if sa != nil && sa.TermID != "" {
+			protectedTerms[sa.TermID] = struct{}{}
+		}
+	}
+	for _, attr := range r.colAttrsList {
+		if attr != nil && attr.Certified && attr.TermID != "" {
+			protectedTerms[attr.TermID] = struct{}{}
+		}
+	}
+
+	var keptStubTerms []*types.OntologyTerm
+	for _, term := range r.stubTableSemanticStore.tableTerms[tableID] {
+		if _, protected := protectedTerms[term.ID]; protected {
+			keptStubTerms = append(keptStubTerms, term)
 			continue
 		}
+		delete(r.stubTableSemanticStore.termsByDBName, databaseID+"\x00"+term.Name)
+	}
+	r.stubTableSemanticStore.tableTerms[tableID] = keptStubTerms
+
+	for key, attr := range r.stubTableSemanticStore.colAttrs {
+		if !attr.Certified {
+			delete(r.stubTableSemanticStore.colAttrs, key)
+		}
+	}
+
+	var nextLinks []*types.OntologyTableTerm
+	stillLinkedTerms := map[string]struct{}{}
+	for _, link := range r.tableTerms {
+		if link.TableID == tableID {
+			if _, protected := protectedTerms[link.TermID]; !protected {
+				continue
+			}
+		}
 		nextLinks = append(nextLinks, link)
+		stillLinkedTerms[link.TermID] = struct{}{}
 	}
 	r.tableTerms = nextLinks
-	for tid, term := range r.terms {
-		if !term.Certified {
-			if _, ok := keptTerms[tid]; !ok {
-				delete(r.terms, tid)
-			}
+
+	for tid := range r.terms {
+		if _, protected := protectedTerms[tid]; protected {
+			continue
+		}
+		if _, linked := stillLinkedTerms[tid]; !linked {
+			delete(r.terms, tid)
 		}
 	}
 	for aid, attr := range r.colAttrsList {
@@ -443,11 +475,26 @@ func (r *stubFullSemanticRepo) ListTermFamilies(_ context.Context, _ uint64, _ s
 func (r *stubFullSemanticRepo) ReplaceTermFamilies(_ context.Context, _ uint64, _ string, families []*types.OntologyTermFamily) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.families = make([]*types.OntologyTermFamily, 0, len(families))
-	for _, f := range families {
-		cp := *f
-		r.families = append(r.families, &cp)
+	kept := make([]*types.OntologyTermFamily, 0, len(families))
+	certNames := make(map[string]struct{})
+	for _, f := range r.families {
+		if f != nil && f.Certified {
+			cp := *f
+			kept = append(kept, &cp)
+			certNames[f.Name] = struct{}{}
+		}
 	}
+	for _, f := range families {
+		if f == nil || f.Certified {
+			continue
+		}
+		if _, conflict := certNames[f.Name]; conflict {
+			continue
+		}
+		cp := *f
+		kept = append(kept, &cp)
+	}
+	r.families = kept
 	return nil
 }
 
@@ -465,12 +512,47 @@ func (r *stubFullSemanticRepo) ListSemanticFKs(_ context.Context, _ uint64, _ st
 func (r *stubFullSemanticRepo) ReplaceSemanticFKs(_ context.Context, _ uint64, _ string, fks []*types.OntologySemanticFK) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.semanticFKs = make([]*types.OntologySemanticFK, 0, len(fks))
-	for _, fk := range fks {
-		cp := *fk
-		r.semanticFKs = append(r.semanticFKs, &cp)
+	kept := make([]*types.OntologySemanticFK, 0, len(fks))
+	protected := make(map[string]*types.OntologySemanticFK)
+	for _, fk := range r.semanticFKs {
+		if fk != nil && (fk.SourceType == types.OntologyFKSourceManual || fk.Certified || fk.IsRejected) {
+			cp := *fk
+			kept = append(kept, &cp)
+			protected[fk.SourceColumnID+"\x00"+fk.TargetColumnID] = &cp
+		}
 	}
+	for _, fk := range fks {
+		if fk == nil {
+			continue
+		}
+		dirKey := fk.SourceColumnID + "\x00" + fk.TargetColumnID
+		if pf, exists := protected[dirKey]; exists {
+			if !pf.IsRejected && !fk.IsRejected && pf.ID != "" && fk.ID == pf.ID {
+				pf.IsDefaultJoin = fk.IsDefaultJoin
+			}
+			continue
+		}
+		if fk.SourceType == types.OntologyFKSourceManual || fk.Certified || fk.IsRejected {
+			continue
+		}
+		cp := *fk
+		kept = append(kept, &cp)
+	}
+	r.semanticFKs = kept
 	return nil
+}
+
+func (r *stubFullSemanticRepo) ListSQLAttributes(_ context.Context, tenantID uint64, databaseID string) ([]*types.OntologySQLAttribute, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]*types.OntologySQLAttribute, 0, len(r.sqlAttrs))
+	for _, sa := range r.sqlAttrs {
+		if sa != nil && (tenantID == 0 || sa.TenantID == tenantID) && (databaseID == "" || sa.DatabaseID == databaseID) {
+			cp := *sa
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
 }
 
 var _ json.Marshaler = (*types.JSON)(nil)
@@ -617,4 +699,154 @@ func TestResolveSemanticFKs_IncrementalPreservesSkippedTableInferredFKs(t *testi
 	require.Equal(t, 0, fullRes.PreservedInferredCount)
 	require.Len(t, fullRes.SemanticFKs, 1)
 	require.Equal(t, "c-inv-cust", fullRes.SemanticFKs[0].SourceColumnID)
+}
+
+func TestResolveSemanticFKs_GovernanceProtectionAndDefaultJoin(t *testing.T) {
+	ctx := context.Background()
+	db := &types.OntologyDatabase{
+		ID:          "db-gov",
+		TenantID:    77,
+		ChatModelID: "chat-1",
+	}
+	schema := &types.OntologySchema{ID: "sch-1", TenantID: 77, DatabaseID: "db-gov", Name: "public"}
+	tables := []*types.OntologyTable{
+		{ID: "t-orders", TenantID: 77, DatabaseID: "db-gov", SchemaID: "sch-1", Name: "orders", PK: types.OntologyStringList{"id"}},
+		{ID: "t-users", TenantID: 77, DatabaseID: "db-gov", SchemaID: "sch-1", Name: "users", PK: types.OntologyStringList{"id"}},
+	}
+	boolTrue := true
+	columns := []*types.OntologyColumn{
+		{ID: "c-ord-user", TenantID: 77, DatabaseID: "db-gov", TableID: "t-orders", Name: "user_id", DataType: "bigint"},
+		{ID: "c-ord-owner", TenantID: 77, DatabaseID: "db-gov", TableID: "t-orders", Name: "owner_id", DataType: "bigint"},
+		{ID: "c-ord-rej", TenantID: 77, DatabaseID: "db-gov", TableID: "t-orders", Name: "bad_ref_id", DataType: "bigint"},
+		{ID: "c-ord-decl-rej", TenantID: 77, DatabaseID: "db-gov", TableID: "t-orders", Name: "legacy_user_id", DataType: "bigint"},
+		{ID: "c-usr-id", TenantID: 77, DatabaseID: "db-gov", TableID: "t-users", Name: "id", DataType: "bigint", IsUnique: &boolTrue},
+	}
+
+	conn := &stubVerifyJoinConnector{
+		verifyFn: func(_, _, lc, _, _, rc string) (bool, error) {
+			return lc == "bad_ref_id" && rc == "id", nil
+		},
+	}
+	chatModel := &stubSemanticChatModel{
+		fn: func(_ context.Context, messages []chat.Message, _ *chat.ChatOptions) (*types.ChatResponse, error) {
+			if strings.Contains(messages[0].Content, "select the target column") {
+				return &types.ChatResponse{Content: `{"target_column_id":"c-usr-id","rationale":"would resurrect"}`}, nil
+			}
+			return &types.ChatResponse{Content: `{"default_fk_id":"sfk-decl","rationale":"prefer declared"}`}, nil
+		},
+	}
+
+	res, err := ResolveSemanticFKs(ctx, conn, db, SemanticFKInput{
+		Mode:    types.OntologyCompileModeFull,
+		Schemas: []*types.OntologySchema{schema},
+		Tables:  tables,
+		Columns: columns,
+		DeclaredFKs: []*types.OntologyForeignKey{
+			{TenantID: 77, DatabaseID: "db-gov", SourceColumnID: "c-ord-user", TargetColumnID: "c-usr-id"},
+			// This physical FK was rejected by a user, so it must stay blocked.
+			{TenantID: 77, DatabaseID: "db-gov", SourceColumnID: "c-ord-decl-rej", TargetColumnID: "c-usr-id"},
+		},
+		ExistingSemanticFKs: []*types.OntologySemanticFK{
+			{
+				ID:             "sfk-manual-default",
+				TenantID:       77,
+				DatabaseID:     "db-gov",
+				SourceColumnID: "c-ord-owner",
+				TargetColumnID: "c-usr-id",
+				SourceType:     types.OntologyFKSourceManual,
+				IsDataBacked:   false,
+				IsDefaultJoin:  true,
+				Certified:      true,
+			},
+			// Rejected in reverse direction (c-usr-id -> c-ord-rej) to test symmetric blocking.
+			{
+				ID:             "sfk-rejected-inferred",
+				TenantID:       77,
+				DatabaseID:     "db-gov",
+				SourceColumnID: "c-usr-id",
+				TargetColumnID: "c-ord-rej",
+				SourceType:     types.OntologyFKSourceInferred,
+				IsRejected:     true,
+			},
+			{
+				ID:             "sfk-rejected-declared",
+				TenantID:       77,
+				DatabaseID:     "db-gov",
+				SourceColumnID: "c-ord-decl-rej",
+				TargetColumnID: "c-usr-id",
+				SourceType:     types.OntologyFKSourceDeclared,
+				IsRejected:     true,
+			},
+		},
+		TableSemantics: []TableSemanticResult{
+			{
+				TableID: "t-orders",
+				FKSuggestions: []FKSuggestion{
+					{ColumnName: "bad_ref_id", Rationale: "blocked"},
+				},
+			},
+		},
+	}, SemanticFKConfig{
+		ChatLoader: &stubChatModelLoader{chatModel: chatModel},
+	})
+	require.NoError(t, err)
+	require.Empty(t, conn.verifyCalls, "rejected column pair must be filtered before VerifyJoin")
+	require.Len(t, res.SemanticFKs, 2)
+
+	byEdge := map[string]*types.OntologySemanticFK{}
+	for _, fk := range res.SemanticFKs {
+		byEdge[fk.SourceColumnID+"->"+fk.TargetColumnID] = fk
+	}
+	require.Contains(t, byEdge, "c-ord-owner->c-usr-id")
+	require.Contains(t, byEdge, "c-ord-user->c-usr-id")
+	require.NotContains(t, byEdge, "c-ord-rej->c-usr-id")
+	require.NotContains(t, byEdge, "c-ord-decl-rej->c-usr-id")
+	require.True(t, byEdge["c-ord-owner->c-usr-id"].IsDefaultJoin, "certified manual default join must beat declared FK")
+	require.False(t, byEdge["c-ord-user->c-usr-id"].IsDefaultJoin)
+}
+
+func TestDescribeAndEmbedColumnAttributes_SyncsAndPrunesSQLAttributes(t *testing.T) {
+	ctx := context.Background()
+	db := &types.OntologyDatabase{
+		ID:               "db-sqlattr",
+		TenantID:         56,
+		EmbeddingModelID: "emb-1",
+	}
+	terms := []*types.OntologyTerm{
+		{ID: "term-1", TenantID: 56, DatabaseID: "db-sqlattr", Name: "Order", DisplayName: "Order"},
+	}
+	sqlAttrs := []*types.OntologySQLAttribute{
+		{
+			ID:            "sa-1",
+			TenantID:      56,
+			DatabaseID:    "db-sqlattr",
+			TermID:        "term-1",
+			Name:          "net_gmv",
+			Description:   "Net paid GMV",
+			SQLExpression: "SUM(amount - discount)",
+			Certified:     true,
+		},
+	}
+
+	vecStore := newStubIngestVectorStore(true)
+	require.NoError(t, vecStore.UpsertBatch(ctx, []vector.Record{
+		{TenantID: 56, DatabaseID: "db-sqlattr", ObjectType: types.OntologyObjectTypeSQLAttribute, ObjectID: "sa-stale", Content: "stale", Embedding: []float32{0.1, 0.2}},
+	}))
+
+	res, err := DescribeAndEmbedColumnAttributes(ctx, db, AttributeEnrichInput{
+		Mode:          types.OntologyCompileModeFull,
+		Terms:         terms,
+		SQLAttributes: sqlAttrs,
+	}, AttributeEnrichConfig{
+		VectorStore:     vecStore,
+		EmbeddingLoader: &stubEmbeddingModelLoader{embedder: &stubIngestEmbedder{}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.SQLAttributeEmbeddings)
+	require.NotContains(t, vecStore.records, "db-sqlattr\x00"+types.OntologyObjectTypeSQLAttribute+"\x00sa-stale")
+	rec, ok := vecStore.records["db-sqlattr\x00"+types.OntologyObjectTypeSQLAttribute+"\x00sa-1"]
+	require.True(t, ok)
+	require.Contains(t, rec.Content, "sql_attribute: net_gmv")
+	require.Contains(t, rec.Content, "term: Order")
+	require.Contains(t, rec.Content, "SUM(amount - discount)")
 }

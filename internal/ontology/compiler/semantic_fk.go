@@ -74,6 +74,7 @@ type AttributeEnrichInput struct {
 	Columns           []*types.OntologyColumn
 	Terms             []*types.OntologyTerm
 	ColumnAttributes  []*types.OntologyColumnAttribute
+	SQLAttributes     []*types.OntologySQLAttribute
 	SemanticFKs       []*types.OntologySemanticFK
 	SiblingTableNames map[string][]string
 }
@@ -91,9 +92,10 @@ type AttributeEnrichConfig struct {
 
 // AttributeEnrichResult 汇总列属性描述补全及语义向量入库统计。
 type AttributeEnrichResult struct {
-	DescriptionsUpdated int
-	TermEmbeddings      int
-	AttributeEmbeddings int
+	DescriptionsUpdated    int
+	TermEmbeddings         int
+	AttributeEmbeddings    int
+	SQLAttributeEmbeddings int
 }
 
 type llmSemanticFKTargetPayload struct {
@@ -255,8 +257,54 @@ func ResolveSemanticFKs(
 	}
 	seenEdges := make(map[string]*types.OntologySemanticFK)
 	declaredSourceCols := make(map[string]struct{})
+	rejectedPairs := make(map[string]struct{})
 
-	// Step 1: 物理声明外键直通
+	// Step 0: 全量读取既有语义外键，收集人工拒绝列对（双向）并保留 manual / certified 活跃边。
+	for _, fk := range input.ExistingSemanticFKs {
+		if fk == nil {
+			continue
+		}
+		srcCol := colByID[fk.SourceColumnID]
+		tgtCol := colByID[fk.TargetColumnID]
+		if fk.IsRejected {
+			if srcCol != nil && tgtCol != nil && srcCol.ID != tgtCol.ID {
+				rejectedPairs[undirectedColPairKey(srcCol.ID, tgtCol.ID)] = struct{}{}
+			} else if strings.TrimSpace(fk.SourceColumnID) != "" && strings.TrimSpace(fk.TargetColumnID) != "" {
+				rejectedPairs[undirectedColPairKey(fk.SourceColumnID, fk.TargetColumnID)] = struct{}{}
+			}
+			continue
+		}
+		if fk.SourceType != types.OntologyFKSourceManual && !fk.Certified {
+			continue
+		}
+		if srcCol == nil || tgtCol == nil || srcCol.ID == tgtCol.ID || srcCol.TableID == tgtCol.TableID {
+			continue
+		}
+		edgeKey := srcCol.ID + "->" + tgtCol.ID
+		if _, exists := seenEdges[edgeKey]; exists {
+			continue
+		}
+		cp := *fk
+		if strings.TrimSpace(cp.ID) == "" {
+			cp.ID = uuid.NewString()
+		}
+		cp.TenantID = db.TenantID
+		cp.DatabaseID = db.ID
+		if cp.CreatedAt.IsZero() {
+			cp.CreatedAt = now
+		}
+		cp.UpdatedAt = now
+		seenEdges[edgeKey] = &cp
+		res.SemanticFKs = append(res.SemanticFKs, &cp)
+		switch cp.SourceType {
+		case types.OntologyFKSourceDeclared:
+			res.DeclaredCount++
+		case types.OntologyFKSourceInferred:
+			res.InferredCount++
+		}
+	}
+
+	// Step 1: 物理声明外键直通（跳过已被人工拒绝的列对）
 	for _, fk := range input.DeclaredFKs {
 		if fk == nil {
 			continue
@@ -264,6 +312,9 @@ func ResolveSemanticFKs(
 		srcCol := colByID[fk.SourceColumnID]
 		tgtCol := colByID[fk.TargetColumnID]
 		if srcCol == nil || tgtCol == nil || srcCol.ID == tgtCol.ID || tgtCol.IsNotUseful {
+			continue
+		}
+		if _, rejected := rejectedPairs[undirectedColPairKey(srcCol.ID, tgtCol.ID)]; rejected {
 			continue
 		}
 		declaredSourceCols[srcCol.ID] = struct{}{}
@@ -300,16 +351,19 @@ func ResolveSemanticFKs(
 		}
 	}
 
-	// Step 1.5: 增量模式下保留被跳过表的既有推断外键（排除已删除表/列、无用列、已升级为声明外键或跨族违规边）
+	// Step 1.5: 增量模式下保留被跳过表的既有推断外键（排除已删除表/列、无用列、已认证/已拒绝、已升级为声明外键或跨族违规边）
 	preservedDefaults := make(map[string]bool)
 	if compileMode != types.OntologyCompileModeFull && len(skippedTableIDs) > 0 && len(input.ExistingSemanticFKs) > 0 {
 		for _, fk := range input.ExistingSemanticFKs {
-			if fk == nil || fk.SourceType != types.OntologyFKSourceInferred {
+			if fk == nil || fk.IsRejected || fk.Certified || fk.SourceType != types.OntologyFKSourceInferred {
 				continue
 			}
 			srcCol := colByID[fk.SourceColumnID]
 			tgtCol := colByID[fk.TargetColumnID]
 			if srcCol == nil || tgtCol == nil || srcCol.ID == tgtCol.ID || srcCol.TableID == tgtCol.TableID {
+				continue
+			}
+			if _, rejected := rejectedPairs[undirectedColPairKey(srcCol.ID, tgtCol.ID)]; rejected {
 				continue
 			}
 			if srcCol.IsNotUseful || tgtCol.IsNotUseful {
@@ -461,6 +515,7 @@ func ResolveSemanticFKs(
 					attrByID,
 					pkSetByTable,
 					input.TableFamilyIndex,
+					rejectedPairs,
 				)
 				if len(candidates) == 0 {
 					return nil
@@ -510,9 +565,12 @@ func ResolveSemanticFKs(
 				if !ok || chosen.col == nil || chosen.table == nil {
 					return nil
 				}
-				// 防守式复检跨表/同族与无用列约束
+				// 防守式复检跨表/同族、无用列及人工拒绝列对约束
 				if chosen.col.IsNotUseful || chosen.table.ID == job.srcTable.ID ||
 					IsCrossFamilyForbidden(job.srcTable.ID, chosen.table.ID, input.TableFamilyIndex) {
+					return nil
+				}
+				if _, rejected := rejectedPairs[undirectedColPairKey(job.srcCol.ID, chosen.col.ID)]; rejected {
 					return nil
 				}
 
@@ -613,11 +671,15 @@ func retrieveFKTargetCandidates(
 	attrByID map[string]*types.OntologyColumnAttribute,
 	pkSetByTable map[string]map[string]struct{},
 	familyIndex map[string]string,
+	rejectedPairs map[string]struct{},
 ) []fkTargetCandidate {
 	candidatesByColID := make(map[string]fkTargetCandidate)
 
 	tryAccept := func(col *types.OntologyColumn, score float64) {
 		if col == nil || col.IsNotUseful || col.TableID == srcTable.ID {
+			return
+		}
+		if _, rejected := rejectedPairs[undirectedColPairKey(srcCol.ID, col.ID)]; rejected {
 			return
 		}
 		if IsCrossFamilyForbidden(srcTable.ID, col.TableID, familyIndex) {
@@ -676,6 +738,9 @@ func retrieveFKTargetCandidates(
 		srcTokens := identifierTokenSet(srcCol.Name)
 		for _, col := range colByID {
 			if col == nil || col.IsNotUseful || col.TableID == srcTable.ID {
+				continue
+			}
+			if _, rejected := rejectedPairs[undirectedColPairKey(srcCol.ID, col.ID)]; rejected {
 				continue
 			}
 			if IsCrossFamilyForbidden(srcTable.ID, col.TableID, familyIndex) {
@@ -795,16 +860,21 @@ func selectDefaultJoinsWithPreserved(
 	if len(fks) == 0 {
 		return
 	}
+	lockedDefaults := make(map[string]bool)
 	for _, fk := range fks {
-		if fk != nil {
-			fk.IsDefaultJoin = false
+		if fk == nil {
+			continue
 		}
+		if !fk.IsRejected && fk.IsDefaultJoin && (fk.Certified || fk.SourceType == types.OntologyFKSourceManual) {
+			lockedDefaults[fk.ID] = true
+		}
+		fk.IsDefaultJoin = false
 	}
 
 	pairGroups := make(map[string][]*types.OntologySemanticFK)
 	pairMeta := make(map[string][2]string)
 	for _, fk := range fks {
-		if fk == nil {
+		if fk == nil || fk.IsRejected {
 			continue
 		}
 		srcCol := colByID[fk.SourceColumnID]
@@ -842,10 +912,50 @@ func selectDefaultJoinsWithPreserved(
 		return fmt.Sprintf("%s.%s", tbl.Name, col.Name)
 	}
 
+	lockedDefaultRank := func(e *types.OntologySemanticFK) int {
+		switch {
+		case e.Certified && e.SourceType == types.OntologyFKSourceManual:
+			return 3
+		case e.Certified:
+			return 2
+		case e.SourceType == types.OntologyFKSourceManual:
+			return 1
+		default:
+			return 0
+		}
+	}
+	candidateRank := func(e *types.OntologySemanticFK) int {
+		if e.Certified || e.SourceType == types.OntologyFKSourceManual {
+			return 3
+		}
+		if e.SourceType == types.OntologyFKSourceDeclared {
+			return 2
+		}
+		return 1
+	}
+
 	for _, key := range keys {
 		edges := pairGroups[key]
 		if len(edges) == 1 {
 			edges[0].IsDefaultJoin = true
+			continue
+		}
+		var bestLocked *types.OntologySemanticFK
+		for _, e := range edges {
+			if !lockedDefaults[e.ID] {
+				continue
+			}
+			if bestLocked == nil {
+				bestLocked = e
+				continue
+			}
+			ri, rj := lockedDefaultRank(e), lockedDefaultRank(bestLocked)
+			if ri > rj || (ri == rj && e.ID < bestLocked.ID) {
+				bestLocked = e
+			}
+		}
+		if bestLocked != nil {
+			bestLocked.IsDefaultJoin = true
 			continue
 		}
 		if len(preservedDefaults) > 0 {
@@ -869,21 +979,26 @@ func selectDefaultJoinsWithPreserved(
 			}
 		}
 		sort.Slice(edges, func(i, j int) bool {
-			if (edges[i].SourceType == types.OntologyFKSourceDeclared) != (edges[j].SourceType == types.OntologyFKSourceDeclared) {
-				return edges[i].SourceType == types.OntologyFKSourceDeclared
+			ri, rj := candidateRank(edges[i]), candidateRank(edges[j])
+			if ri != rj {
+				return ri > rj
 			}
 			return edges[i].ID < edges[j].ID
 		})
 
 		declaredCount := 0
+		hasLockedEdge := false
 		var singleDeclared *types.OntologySemanticFK
 		for _, e := range edges {
+			if e.Certified || e.SourceType == types.OntologyFKSourceManual {
+				hasLockedEdge = true
+			}
 			if e.SourceType == types.OntologyFKSourceDeclared {
 				declaredCount++
 				singleDeclared = e
 			}
 		}
-		if declaredCount == 1 && singleDeclared != nil {
+		if !hasLockedEdge && declaredCount == 1 && singleDeclared != nil {
 			singleDeclared.IsDefaultJoin = true
 			continue
 		}
@@ -1186,15 +1301,53 @@ func DescribeAndEmbedColumnAttributes(
 		}
 		res.AttributeEmbeddings = attrCount
 
+		sqlAttrKeepIDs := make([]string, 0, len(input.SQLAttributes))
+		sqlAttrItems := make([]vector.Record, 0, len(input.SQLAttributes))
+		for _, sa := range input.SQLAttributes {
+			if sa == nil || strings.TrimSpace(sa.ID) == "" {
+				continue
+			}
+			text := BuildSQLAttributeEmbeddingText(termByID[sa.TermID], sa)
+			if text == "" {
+				continue
+			}
+			sqlAttrKeepIDs = append(sqlAttrKeepIDs, sa.ID)
+			sqlAttrItems = append(sqlAttrItems, vector.Record{
+				TenantID:   db.TenantID,
+				DatabaseID: db.ID,
+				ObjectType: types.OntologyObjectTypeSQLAttribute,
+				ObjectID:   sa.ID,
+				Content:    text,
+			})
+		}
+
+		sqlAttrCount, err := embedAndUpsertRecords(modelCtx, embedder, cfg.VectorStore, sqlAttrItems, batchSize)
+		if err != nil {
+			return nil, fmt.Errorf("embed sql attributes: %w", err)
+		}
+		res.SQLAttributeEmbeddings = sqlAttrCount
+
 		if err := cfg.VectorStore.DeleteByObjectTypeNotIn(ctx, db.TenantID, db.ID, types.OntologyObjectTypeTerm, termKeepIDs); err != nil {
 			return nil, fmt.Errorf("prune stale term embeddings: %w", err)
 		}
 		if err := cfg.VectorStore.DeleteByObjectTypeNotIn(ctx, db.TenantID, db.ID, types.OntologyObjectTypeColumnAttribute, attrKeepIDs); err != nil {
 			return nil, fmt.Errorf("prune stale column attribute embeddings: %w", err)
 		}
+		if err := cfg.VectorStore.DeleteByObjectTypeNotIn(ctx, db.TenantID, db.ID, types.OntologyObjectTypeSQLAttribute, sqlAttrKeepIDs); err != nil {
+			return nil, fmt.Errorf("prune stale sql attribute embeddings: %w", err)
+		}
 	}
 
 	return res, nil
+}
+
+func undirectedColPairKey(c1, c2 string) string {
+	c1 = strings.TrimSpace(c1)
+	c2 = strings.TrimSpace(c2)
+	if c1 <= c2 {
+		return c1 + "\x00" + c2
+	}
+	return c2 + "\x00" + c1
 }
 
 func embedAndUpsertRecords(

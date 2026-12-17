@@ -440,3 +440,196 @@ func TestCompileDatabase_IncrementalRunPreservesExistingInferredFKs(t *testing.T
 	}
 	require.True(t, foundPreserved, "existing inferred FK on skipped table orders must be preserved across incremental compile")
 }
+
+func TestCompileDatabase_FullRecompilePreservesGovernanceAndSyncsSQLAttributes(t *testing.T) {
+	ctx := context.Background()
+	db := &types.OntologyDatabase{
+		ID:               "db-gov-e2e",
+		TenantID:         404,
+		Dialect:          types.OntologyDialectPostgres,
+		ChatModelID:      "chat-1",
+		EmbeddingModelID: "emb-1",
+	}
+
+	isNotNull := false
+	conn := &stubFullPipelineConnector{
+		snapshot: &connector.CatalogSnapshot{
+			Schemas: []connector.SchemaInfo{{Name: "public"}},
+			Tables: []connector.TableInfo{
+				{
+					Schema:      "public",
+					Name:        "customers",
+					TableType:   connector.TableTypeBaseTable,
+					PrimaryKeys: []string{"id"},
+					RowCountEst: 2,
+					Columns: []connector.ColumnInfo{
+						{Schema: "public", Table: "customers", Name: "id", DataType: "bigint", IsNullable: &isNotNull, OrdinalPosition: 1},
+					},
+				},
+				{
+					Schema:      "public",
+					Name:        "orders_2024",
+					TableType:   connector.TableTypeBaseTable,
+					PrimaryKeys: []string{"id"},
+					RowCountEst: 2,
+					Columns: []connector.ColumnInfo{
+						{Schema: "public", Table: "orders_2024", Name: "id", DataType: "bigint", IsNullable: &isNotNull, OrdinalPosition: 1},
+						{Schema: "public", Table: "orders_2024", Name: "customer_id", DataType: "bigint", IsNullable: &isNotNull, OrdinalPosition: 2},
+					},
+				},
+				{
+					Schema:      "public",
+					Name:        "orders_2025",
+					TableType:   connector.TableTypeBaseTable,
+					PrimaryKeys: []string{"id"},
+					RowCountEst: 2,
+					Columns: []connector.ColumnInfo{
+						{Schema: "public", Table: "orders_2025", Name: "id", DataType: "bigint", IsNullable: &isNotNull, OrdinalPosition: 1},
+						{Schema: "public", Table: "orders_2025", Name: "customer_id", DataType: "bigint", IsNullable: &isNotNull, OrdinalPosition: 2},
+					},
+				},
+			},
+		},
+		samples: map[string]*connector.QueryResult{
+			"public.customers":   {Columns: []string{"id"}, RowCount: 2, Rows: []map[string]any{{"id": 1}, {"id": 2}}},
+			"public.orders_2024": {Columns: []string{"id", "customer_id"}, RowCount: 2, Rows: []map[string]any{{"id": 10, "customer_id": 1}, {"id": 11, "customer_id": 2}}},
+			"public.orders_2025": {Columns: []string{"id", "customer_id"}, RowCount: 2, Rows: []map[string]any{{"id": 20, "customer_id": 1}, {"id": 21, "customer_id": 2}}},
+		},
+		distinctVals: map[string][]any{
+			"public.customers.id":           {1, 2},
+			"public.orders_2024.customer_id": {1, 2},
+			"public.orders_2025.customer_id": {1, 2},
+		},
+	}
+
+	catalogRepo := newStubIngestCatalogRepo(true)
+	semanticRepo := newStubFullSemanticRepo()
+	vecStore := newStubIngestVectorStore(true)
+	chatModel := &stubSemanticChatModel{
+		fn: func(_ context.Context, messages []chat.Message, _ *chat.ChatOptions) (*types.ChatResponse, error) {
+			sys := messages[0].Content
+			user := messages[1].Content
+			switch {
+			case strings.Contains(sys, "fk_suggestions"):
+				return &types.ChatResponse{Content: `{"fk_suggestions":[],"pk_column_names":["id"],"is_junction_table":false,"junction_table_rationale":"","not_useful_column_names":[]}`}, nil
+			case strings.Contains(sys, "documenting columns"):
+				return &types.ChatResponse{Content: `{"descriptions":[]}`}, nil
+			case strings.Contains(sys, "propose business Terms"):
+				if strings.Contains(user, "Table: customers") {
+					return &types.ChatResponse{Content: `{"terms":[{"name":"Customer","display_name":"Customer","description":"Customers","synonyms":[],"attributes":[{"source_column":"id","display_name":"ID"}]}]}`}, nil
+				}
+				return &types.ChatResponse{Content: `{"terms":[{"name":"Orders","display_name":"Orders","description":"Orders","synonyms":[],"attributes":[{"source_column":"id","display_name":"ID"}]}]}`}, nil
+			default:
+				return &types.ChatResponse{Content: `{"descriptions":[]}`}, nil
+			}
+		},
+	}
+
+	deps := CompileDeps{
+		CatalogRepo:     catalogRepo,
+		SemanticRepo:    semanticRepo,
+		VectorStore:     vecStore,
+		ChatLoader:      &stubChatModelLoader{chatModel: chatModel},
+		EmbeddingLoader: &stubEmbeddingModelLoader{embedder: &stubIngestEmbedder{}},
+	}
+
+	// First compile creates catalog/terms/columns.
+	_, err := CompileDatabase(ctx, conn, db, types.OntologyCompileModeFull, nil, deps)
+	require.NoError(t, err)
+
+	var custIDCol, ord24CustCol, ord25CustCol string
+	for _, col := range catalogRepo.columns {
+		tbl := catalogRepo.tables[col.TableID]
+		if tbl == nil {
+			continue
+		}
+		if tbl.Name == "customers" && col.Name == "id" {
+			custIDCol = col.ID
+		}
+		if tbl.Name == "orders_2024" && col.Name == "customer_id" {
+			ord24CustCol = col.ID
+		}
+		if tbl.Name == "orders_2025" && col.Name == "customer_id" {
+			ord25CustCol = col.ID
+		}
+	}
+	var orderTermID string
+	for _, term := range semanticRepo.terms {
+		if term.Name == "Orders" {
+			orderTermID = term.ID
+		}
+	}
+	require.NotEmpty(t, custIDCol)
+	require.NotEmpty(t, ord24CustCol)
+	require.NotEmpty(t, ord25CustCol)
+	require.NotEmpty(t, orderTermID)
+
+	// Seed governance artifacts: certified term family, manual FK, rejected FK, and SQL attribute.
+	semanticRepo.families = []*types.OntologyTermFamily{
+		{
+			ID:         "fam-cert",
+			TenantID:   404,
+			DatabaseID: "db-gov-e2e",
+			Name:       "orders",
+			Pattern:    "orders_*",
+			TermIDs:    types.OntologyStringList{orderTermID},
+			Certified:  true,
+		},
+	}
+	semanticRepo.semanticFKs = []*types.OntologySemanticFK{
+		{
+			ID:             "sfk-manual",
+			TenantID:       404,
+			DatabaseID:     "db-gov-e2e",
+			SourceColumnID: ord24CustCol,
+			TargetColumnID: custIDCol,
+			SourceType:     types.OntologyFKSourceManual,
+			IsDefaultJoin:  false,
+			Certified:      true,
+		},
+		{
+			ID:             "sfk-rejected",
+			TenantID:       404,
+			DatabaseID:     "db-gov-e2e",
+			SourceColumnID: ord25CustCol,
+			TargetColumnID: custIDCol,
+			SourceType:     types.OntologyFKSourceInferred,
+			IsRejected:     true,
+		},
+	}
+	semanticRepo.sqlAttrs = []*types.OntologySQLAttribute{
+		{
+			ID:            "sa-gmv",
+			TenantID:      404,
+			DatabaseID:    "db-gov-e2e",
+			TermID:        orderTermID,
+			Name:          "order_count",
+			Description:   "Total order count",
+			SQLExpression: "COUNT(*)",
+			Certified:     true,
+		},
+	}
+
+	// Full recompile must keep certified family, manual/rejected FKs, and sync sql_attribute embeddings.
+	stats, err := CompileDatabase(ctx, conn, db, types.OntologyCompileModeFull, nil, deps)
+	require.NoError(t, err)
+	require.Equal(t, 1, stats["sql_attributes"])
+	require.Equal(t, 1, stats["sql_attribute_embeddings"])
+
+	require.Len(t, semanticRepo.families, 1)
+	require.Equal(t, "fam-cert", semanticRepo.families[0].ID)
+	require.True(t, semanticRepo.families[0].Certified)
+
+	fkIDs := map[string]*types.OntologySemanticFK{}
+	for _, fk := range semanticRepo.semanticFKs {
+		fkIDs[fk.ID] = fk
+	}
+	require.Contains(t, fkIDs, "sfk-manual")
+	require.True(t, fkIDs["sfk-manual"].Certified)
+	require.True(t, fkIDs["sfk-manual"].IsDefaultJoin, "manual FK promoted as default join must be persisted in repository")
+	require.Contains(t, fkIDs, "sfk-rejected")
+	require.True(t, fkIDs["sfk-rejected"].IsRejected)
+
+	_, hasSQLAttrVec := vecStore.records["db-gov-e2e\x00"+types.OntologyObjectTypeSQLAttribute+"\x00sa-gmv"]
+	require.True(t, hasSQLAttrVec)
+}

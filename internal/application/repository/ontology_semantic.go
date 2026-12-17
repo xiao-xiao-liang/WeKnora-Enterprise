@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -80,8 +81,16 @@ func (r *ontologySemanticRepository) ResetTableUncertifiedSemantics(
 			`DELETE FROM ont_table_terms
 			 WHERE tenant_id = ? AND table_id = ?
 			   AND term_id IN (
-			       SELECT id FROM ont_terms
-			       WHERE tenant_id = ? AND database_id = ? AND certified = FALSE
+			       SELECT t.id FROM ont_terms t
+			       WHERE t.tenant_id = ? AND t.database_id = ? AND t.certified = FALSE
+			         AND NOT EXISTS (
+			             SELECT 1 FROM ont_sql_attributes sa
+			             WHERE sa.tenant_id = t.tenant_id AND sa.term_id = t.id
+			         )
+			         AND NOT EXISTS (
+			             SELECT 1 FROM ont_column_attributes ca
+			             WHERE ca.tenant_id = t.tenant_id AND ca.term_id = t.id AND ca.certified = TRUE
+			         )
 			   )`,
 			tenantID, tableID, tenantID, databaseID,
 		).Error; err != nil {
@@ -94,6 +103,14 @@ func (r *ontologySemanticRepository) ResetTableUncertifiedSemantics(
 			   AND NOT EXISTS (
 			       SELECT 1 FROM ont_table_terms tt
 			       WHERE tt.tenant_id = ont_terms.tenant_id AND tt.term_id = ont_terms.id
+			   )
+			   AND NOT EXISTS (
+			       SELECT 1 FROM ont_sql_attributes sa
+			       WHERE sa.tenant_id = ont_terms.tenant_id AND sa.term_id = ont_terms.id
+			   )
+			   AND NOT EXISTS (
+			       SELECT 1 FROM ont_column_attributes ca
+			       WHERE ca.tenant_id = ont_terms.tenant_id AND ca.term_id = ont_terms.id AND ca.certified = TRUE
 			   )`,
 			tenantID, databaseID,
 		).Error; err != nil {
@@ -413,22 +430,62 @@ func (r *ontologySemanticRepository) ReplaceTermFamilies(
 	}
 	now := time.Now().UTC()
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var certifiedRows []*types.OntologyTermFamily
 		if err := tx.
-			Where("tenant_id = ? AND database_id = ?", tenantID, databaseID).
+			Where("tenant_id = ? AND database_id = ? AND certified = TRUE", tenantID, databaseID).
+			Find(&certifiedRows).Error; err != nil {
+			return fmt.Errorf("load certified ontology term families: %w", err)
+		}
+		certifiedIDs := make(map[string]struct{}, len(certifiedRows))
+		certifiedNames := make(map[string]struct{}, len(certifiedRows))
+		for _, cf := range certifiedRows {
+			if cf == nil {
+				continue
+			}
+			if id := strings.TrimSpace(cf.ID); id != "" {
+				certifiedIDs[id] = struct{}{}
+			}
+			if name := strings.TrimSpace(cf.Name); name != "" {
+				certifiedNames[name] = struct{}{}
+			}
+		}
+
+		if err := tx.
+			Where("tenant_id = ? AND database_id = ? AND certified = FALSE", tenantID, databaseID).
 			Delete(&types.OntologyTermFamily{}).Error; err != nil {
-			return fmt.Errorf("clear ontology term families: %w", err)
+			return fmt.Errorf("clear uncertified ontology term families: %w", err)
 		}
 		if len(families) == 0 {
 			return nil
 		}
 		rows := make([]*types.OntologyTermFamily, 0, len(families))
+		seenNames := make(map[string]struct{}, len(families))
 		for _, fam := range families {
-			if fam == nil || strings.TrimSpace(fam.Name) == "" {
+			if fam == nil || fam.Certified {
 				continue
 			}
+			name := strings.TrimSpace(fam.Name)
+			if name == "" {
+				continue
+			}
+			if _, ok := certifiedNames[name]; ok {
+				continue
+			}
+			if _, ok := seenNames[name]; ok {
+				continue
+			}
+			if id := strings.TrimSpace(fam.ID); id != "" {
+				if _, ok := certifiedIDs[id]; ok {
+					continue
+				}
+			}
+			seenNames[name] = struct{}{}
+
 			cp := *fam
 			cp.TenantID = tenantID
 			cp.DatabaseID = databaseID
+			cp.Name = name
+			cp.Certified = false
 			if strings.TrimSpace(cp.ID) == "" {
 				cp.ID = uuid.NewString()
 			}
@@ -485,34 +542,117 @@ func (r *ontologySemanticRepository) ReplaceSemanticFKs(
 		return errors.New("tenant_id and database_id are required")
 	}
 	now := time.Now().UTC()
+	undirectedKey := func(a, b string) string {
+		if a <= b {
+			return a + "\x00" + b
+		}
+		return b + "\x00" + a
+	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var protectedRows []*types.OntologySemanticFK
 		if err := tx.
-			Where("tenant_id = ? AND database_id = ?", tenantID, databaseID).
+			Where("tenant_id = ? AND database_id = ? AND (source_type = ? OR certified = TRUE OR is_rejected = TRUE)",
+				tenantID, databaseID, types.OntologyFKSourceManual).
+			Find(&protectedRows).Error; err != nil {
+			return fmt.Errorf("load protected ontology semantic fks: %w", err)
+		}
+		protectedByDir := make(map[string]*types.OntologySemanticFK, len(protectedRows))
+		rejectedUndirected := make(map[string]struct{})
+		for _, pf := range protectedRows {
+			if pf == nil {
+				continue
+			}
+			src := strings.TrimSpace(pf.SourceColumnID)
+			tgt := strings.TrimSpace(pf.TargetColumnID)
+			if src == "" || tgt == "" {
+				continue
+			}
+			protectedByDir[src+"\x00"+tgt] = pf
+			if pf.IsRejected {
+				rejectedUndirected[undirectedKey(src, tgt)] = struct{}{}
+			}
+		}
+
+		if err := tx.
+			Where("tenant_id = ? AND database_id = ? AND source_type <> ? AND certified = FALSE AND is_rejected = FALSE",
+				tenantID, databaseID, types.OntologyFKSourceManual).
 			Delete(&types.OntologySemanticFK{}).Error; err != nil {
-			return fmt.Errorf("clear ontology semantic fks: %w", err)
+			return fmt.Errorf("clear unlocked ontology semantic fks: %w", err)
 		}
 		if len(fks) == 0 {
 			return nil
 		}
 		rows := make([]*types.OntologySemanticFK, 0, len(fks))
+		seenDirected := make(map[string]struct{}, len(fks))
+		defaultUpdates := make(map[string]bool)
 		for _, fk := range fks {
-			if fk == nil || strings.TrimSpace(fk.SourceColumnID) == "" || strings.TrimSpace(fk.TargetColumnID) == "" {
+			if fk == nil {
 				continue
 			}
+			src := strings.TrimSpace(fk.SourceColumnID)
+			tgt := strings.TrimSpace(fk.TargetColumnID)
+			if src == "" || tgt == "" {
+				continue
+			}
+			srcType := strings.TrimSpace(fk.SourceType)
+			if srcType == "" {
+				srcType = types.OntologyFKSourceDeclared
+			}
+			dirKey := src + "\x00" + tgt
+			if pf, ok := protectedByDir[dirKey]; ok {
+				if !pf.IsRejected && !fk.IsRejected &&
+					strings.TrimSpace(pf.ID) != "" &&
+					strings.TrimSpace(fk.ID) == strings.TrimSpace(pf.ID) &&
+					fk.IsDefaultJoin != pf.IsDefaultJoin {
+					defaultUpdates[pf.ID] = fk.IsDefaultJoin
+				}
+				continue
+			}
+			if srcType == types.OntologyFKSourceManual || fk.Certified || fk.IsRejected {
+				continue
+			}
+			if _, ok := rejectedUndirected[undirectedKey(src, tgt)]; ok {
+				continue
+			}
+			if _, ok := seenDirected[dirKey]; ok {
+				continue
+			}
+			seenDirected[dirKey] = struct{}{}
+
 			cp := *fk
 			cp.TenantID = tenantID
 			cp.DatabaseID = databaseID
+			cp.SourceColumnID = src
+			cp.TargetColumnID = tgt
+			cp.SourceType = srcType
+			cp.Certified = false
+			cp.IsRejected = false
 			if strings.TrimSpace(cp.ID) == "" {
 				cp.ID = uuid.NewString()
-			}
-			if strings.TrimSpace(cp.SourceType) == "" {
-				cp.SourceType = types.OntologyFKSourceDeclared
 			}
 			if cp.CreatedAt.IsZero() {
 				cp.CreatedAt = now
 			}
 			cp.UpdatedAt = now
 			rows = append(rows, &cp)
+		}
+		if len(defaultUpdates) > 0 {
+			updateIDs := make([]string, 0, len(defaultUpdates))
+			for id := range defaultUpdates {
+				updateIDs = append(updateIDs, id)
+			}
+			sort.Strings(updateIDs)
+			for _, id := range updateIDs {
+				if err := tx.Model(&types.OntologySemanticFK{}).
+					Where("tenant_id = ? AND database_id = ? AND id = ? AND is_rejected = FALSE",
+						tenantID, databaseID, id).
+					Updates(map[string]any{
+						"is_default_join": defaultUpdates[id],
+						"updated_at":      now,
+					}).Error; err != nil {
+					return fmt.Errorf("update protected semantic fk default join: %w", err)
+				}
+			}
 		}
 		if len(rows) == 0 {
 			return nil
@@ -522,4 +662,25 @@ func (r *ontologySemanticRepository) ReplaceSemanticFKs(
 		}
 		return nil
 	})
+}
+
+func (r *ontologySemanticRepository) ListSQLAttributes(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID string,
+) ([]*types.OntologySQLAttribute, error) {
+	if !r.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	if tenantID == 0 || strings.TrimSpace(databaseID) == "" {
+		return []*types.OntologySQLAttribute{}, nil
+	}
+	var items []*types.OntologySQLAttribute
+	if err := r.db.WithContext(ctx).
+		Where("tenant_id = ? AND database_id = ?", tenantID, databaseID).
+		Order("name ASC, id ASC").
+		Find(&items).Error; err != nil {
+		return nil, fmt.Errorf("list ontology sql attributes: %w", err)
+	}
+	return items, nil
 }

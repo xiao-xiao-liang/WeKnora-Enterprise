@@ -467,6 +467,9 @@ func (r *handlerTestOntologySemanticRepo) ListSemanticFKs(_ context.Context, ten
 func (r *handlerTestOntologySemanticRepo) ReplaceSemanticFKs(context.Context, uint64, string, []*types.OntologySemanticFK) error {
 	return nil
 }
+func (r *handlerTestOntologySemanticRepo) ListSQLAttributes(context.Context, uint64, string) ([]*types.OntologySQLAttribute, error) {
+	return nil, nil
+}
 
 type handlerTestTaskEnqueuer struct {
 	mu    sync.Mutex

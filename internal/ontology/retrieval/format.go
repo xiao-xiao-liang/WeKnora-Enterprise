@@ -1704,8 +1704,8 @@ func (s *pgExpansionStore) LoadTableDetails(
 			Joins("JOIN ont_columns AS tc ON tc.id = sfk.target_column_id AND tc.tenant_id = sfk.tenant_id").
 			Joins("JOIN ont_tables AS tbl ON tbl.id = tc.table_id AND tbl.tenant_id = sfk.tenant_id").
 			Joins("LEFT JOIN ont_schemas AS sc ON sc.id = tbl.schema_id AND sc.tenant_id = sfk.tenant_id").
-			Where("sfk.tenant_id = ? AND sfk.database_id IN ? AND sfk.source_column_id IN ? AND (sfk.source_type = ? OR sfk.is_data_backed = TRUE)",
-				tenantID, dbIDs, colIDs, types.OntologyFKSourceDeclared).
+			Where("sfk.tenant_id = ? AND sfk.database_id IN ? AND sfk.source_column_id IN ? AND sfk.is_rejected = FALSE AND (sfk.source_type IN (?, ?) OR sfk.certified = TRUE OR sfk.is_data_backed = TRUE)",
+				tenantID, dbIDs, colIDs, types.OntologyFKSourceDeclared, types.OntologyFKSourceManual).
 			Scan(&fkRefs).Error; err != nil {
 			return nil, fmt.Errorf("load column fk references: %w", err)
 		}

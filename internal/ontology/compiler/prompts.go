@@ -532,3 +532,25 @@ func BuildColumnAttributeEmbeddingText(
 	}
 	return b.String()
 }
+
+// BuildSQLAttributeEmbeddingText 构造标准指标口径写入向量库的可检索文本。
+func BuildSQLAttributeEmbeddingText(
+	term *types.OntologyTerm,
+	attr *types.OntologySQLAttribute,
+) string {
+	if attr == nil {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "sql_attribute: %s", strings.TrimSpace(attr.Name))
+	if term != nil && strings.TrimSpace(term.Name) != "" {
+		fmt.Fprintf(&b, ", term: %s", strings.TrimSpace(term.Name))
+	}
+	if desc := strings.TrimSpace(attr.Description); desc != "" {
+		fmt.Fprintf(&b, ", description: %s", desc)
+	}
+	if expr := strings.TrimSpace(attr.SQLExpression); expr != "" {
+		fmt.Fprintf(&b, ", sql: %s", expr)
+	}
+	return b.String()
+}

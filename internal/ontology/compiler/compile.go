@@ -252,15 +252,21 @@ func CompileDatabase(
 		return nil, fmt.Errorf("stage 3 list column attributes: %w", err)
 	}
 
-	// 3.1 纯规则识别同构表族
+	existingFamilies, err := deps.SemanticRepo.ListTermFamilies(ctx, db.TenantID, db.ID)
+	if err != nil {
+		return nil, fmt.Errorf("stage 3 list existing term families: %w", err)
+	}
+
+	// 3.1 纯规则识别同构表族（保留已认证表族并跳过其已认领术语）
 	familyRes := DetectTermFamilies(db, TermFamilyInput{
-		Schemas:     ingestRes.Schemas,
-		Tables:      ingestRes.Tables,
-		Columns:     ingestRes.Columns,
-		DeclaredFKs: ingestRes.ForeignKeys,
-		Terms:       terms,
-		TableTerms:  tableTerms,
-		Now:         deps.Now,
+		Schemas:          ingestRes.Schemas,
+		Tables:           ingestRes.Tables,
+		Columns:          ingestRes.Columns,
+		DeclaredFKs:      ingestRes.ForeignKeys,
+		Terms:            terms,
+		TableTerms:       tableTerms,
+		ExistingFamilies: existingFamilies,
+		Now:              deps.Now,
 	})
 	if err := deps.SemanticRepo.ReplaceTermFamilies(ctx, db.TenantID, db.ID, familyRes.Families); err != nil {
 		return nil, fmt.Errorf("stage 3 persist term families: %w", err)
@@ -271,13 +277,10 @@ func CompileDatabase(
 		return nil, fmt.Errorf("report cross_table families done: %w", err)
 	}
 
-	// 3.2 跨表语义外键实数验证与默认 Join 选择（增量模式保留 Stage 2 跳过表的既有有效推断外键）
-	var existingSemanticFKs []*types.OntologySemanticFK
-	if compileMode == types.OntologyCompileModeIncremental {
-		existingSemanticFKs, err = deps.SemanticRepo.ListSemanticFKs(ctx, db.TenantID, db.ID)
-		if err != nil {
-			return nil, fmt.Errorf("stage 3 list existing semantic fks: %w", err)
-		}
+	// 3.2 跨表语义外键实数验证与默认 Join 选择（全量与增量均加载既有外键以保护 manual / certified / is_rejected）
+	existingSemanticFKs, err := deps.SemanticRepo.ListSemanticFKs(ctx, db.TenantID, db.ID)
+	if err != nil {
+		return nil, fmt.Errorf("stage 3 list existing semantic fks: %w", err)
 	}
 	sfkRes, err := ResolveSemanticFKs(ctx, conn, db, SemanticFKInput{
 		Mode:                compileMode,
@@ -313,7 +316,12 @@ func CompileDatabase(
 		return nil, fmt.Errorf("report cross_table semantic fks done: %w", err)
 	}
 
-	// 3.3 生成列属性一句话描述并全量向量化 term / column_attribute
+	sqlAttrs, err := deps.SemanticRepo.ListSQLAttributes(ctx, db.TenantID, db.ID)
+	if err != nil {
+		return nil, fmt.Errorf("stage 3 list sql attributes: %w", err)
+	}
+
+	// 3.3 生成列属性一句话描述并全量向量化 term / column_attribute / sql_attribute
 	enrichRes, err := DescribeAndEmbedColumnAttributes(ctx, db, AttributeEnrichInput{
 		Mode:              compileMode,
 		Schemas:           ingestRes.Schemas,
@@ -321,6 +329,7 @@ func CompileDatabase(
 		Columns:           ingestRes.Columns,
 		Terms:             terms,
 		ColumnAttributes:  colAttrs,
+		SQLAttributes:     sqlAttrs,
 		SemanticFKs:       sfkRes.SemanticFKs,
 		SiblingTableNames: familyRes.SiblingTableNames,
 	}, AttributeEnrichConfig{
@@ -338,10 +347,12 @@ func CompileDatabase(
 
 	stats["terms"] = len(terms)
 	stats["column_attributes"] = len(colAttrs)
+	stats["sql_attributes"] = len(sqlAttrs)
 	stats["attribute_descriptions_updated"] = enrichRes.DescriptionsUpdated
 	stats["term_embeddings"] = enrichRes.TermEmbeddings
 	stats["attribute_embeddings"] = enrichRes.AttributeEmbeddings
-	stats["embeddings"] = ingestRes.EmbeddingsWritten + enrichRes.TermEmbeddings + enrichRes.AttributeEmbeddings
+	stats["sql_attribute_embeddings"] = enrichRes.SQLAttributeEmbeddings
+	stats["embeddings"] = ingestRes.EmbeddingsWritten + enrichRes.TermEmbeddings + enrichRes.AttributeEmbeddings + enrichRes.SQLAttributeEmbeddings
 
 	if err := reportStage(types.OntologyCompileStageCrossTable, 95); err != nil {
 		return nil, fmt.Errorf("report cross_table enrich done: %w", err)

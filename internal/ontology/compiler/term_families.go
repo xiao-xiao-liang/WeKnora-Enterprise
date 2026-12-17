@@ -24,13 +24,14 @@ var prefixSeedExcludeTokens = map[string]struct{}{
 
 // TermFamilyInput 封装 Stage 3 同构表族识别所需的目录、外键与术语映射输入。
 type TermFamilyInput struct {
-	Schemas     []*types.OntologySchema
-	Tables      []*types.OntologyTable
-	Columns     []*types.OntologyColumn
-	DeclaredFKs []*types.OntologyForeignKey
-	Terms       []*types.OntologyTerm
-	TableTerms  []*types.OntologyTableTerm
-	Now         func() time.Time
+	Schemas          []*types.OntologySchema
+	Tables           []*types.OntologyTable
+	Columns          []*types.OntologyColumn
+	DeclaredFKs      []*types.OntologyForeignKey
+	Terms            []*types.OntologyTerm
+	TableTerms       []*types.OntologyTableTerm
+	ExistingFamilies []*types.OntologyTermFamily
+	Now              func() time.Time
 }
 
 // TermFamilyGroup 描述单个同构表族及其包含的物理表。
@@ -56,7 +57,7 @@ func DetectTermFamilies(db *types.OntologyDatabase, input TermFamilyInput) *Term
 		TableFamilyIndex:  map[string]string{},
 		SiblingTableNames: map[string][]string{},
 	}
-	if db == nil || strings.TrimSpace(db.ID) == "" || len(input.Tables) < 2 {
+	if db == nil || strings.TrimSpace(db.ID) == "" {
 		return res
 	}
 
@@ -103,6 +104,7 @@ func DetectTermFamilies(db *types.OntologyDatabase, input TermFamilyInput) *Term
 	}
 
 	termIDsByTable := make(map[string][]string)
+	tableIDsByTerm := make(map[string][]string)
 	for _, link := range input.TableTerms {
 		if link == nil || link.TableID == "" || link.TermID == "" {
 			continue
@@ -111,6 +113,7 @@ func DetectTermFamilies(db *types.OntologyDatabase, input TermFamilyInput) *Term
 			continue
 		}
 		termIDsByTable[link.TableID] = append(termIDsByTable[link.TableID], link.TermID)
+		tableIDsByTerm[link.TermID] = append(tableIDsByTerm[link.TermID], link.TableID)
 	}
 
 	// 构建表间无向声明外键邻接与有向键结构特征，用于镜像外键判定
@@ -154,6 +157,78 @@ func DetectTermFamilies(db *types.OntologyDatabase, input TermFamilyInput) *Term
 	}
 
 	assignedTables := map[string]string{}
+	claimedTermIDs := map[string]struct{}{}
+	for _, fam := range input.ExistingFamilies {
+		if fam == nil || !fam.Certified {
+			continue
+		}
+		cp := *fam
+		cp.TenantID = db.TenantID
+		cp.DatabaseID = db.ID
+		cp.Name = strings.TrimSpace(fam.Name)
+		if fam.TermIDs != nil {
+			cp.TermIDs = append(types.OntologyStringList{}, fam.TermIDs...)
+		} else {
+			cp.TermIDs = types.OntologyStringList{}
+		}
+		if cp.Name != "" {
+			usedNames[cp.Name] = struct{}{}
+		}
+		seenTables := map[string]struct{}{}
+		uniqueTables := make([]string, 0)
+		for _, termID := range cp.TermIDs {
+			trimmedTerm := strings.TrimSpace(termID)
+			if trimmedTerm == "" {
+				continue
+			}
+			claimedTermIDs[trimmedTerm] = struct{}{}
+			for _, tid := range tableIDsByTerm[trimmedTerm] {
+				if _, dup := seenTables[tid]; dup {
+					continue
+				}
+				if _, already := assignedTables[tid]; already {
+					continue
+				}
+				if _, ok := tableByID[tid]; !ok {
+					continue
+				}
+				seenTables[tid] = struct{}{}
+				uniqueTables = append(uniqueTables, tid)
+			}
+		}
+		sort.Slice(uniqueTables, func(i, j int) bool {
+			ti := tableByID[uniqueTables[i]]
+			tj := tableByID[uniqueTables[j]]
+			if ti.Name != tj.Name {
+				return ti.Name < tj.Name
+			}
+			return ti.ID < tj.ID
+		})
+		res.Families = append(res.Families, &cp)
+		res.Groups = append(res.Groups, TermFamilyGroup{
+			Family:   &cp,
+			TableIDs: uniqueTables,
+		})
+		for _, tid := range uniqueTables {
+			assignedTables[tid] = cp.ID
+			res.TableFamilyIndex[tid] = cp.ID
+			siblings := make([]string, 0, max(0, len(uniqueTables)-1))
+			for _, otherID := range uniqueTables {
+				if otherID == tid {
+					continue
+				}
+				if otherTbl := tableByID[otherID]; otherTbl != nil {
+					siblings = append(siblings, otherTbl.Name)
+				}
+			}
+			res.SiblingTableNames[tid] = siblings
+		}
+	}
+
+	if len(input.Tables) < 2 {
+		return res
+	}
+
 	addFamily := func(rawName, pattern string, tableIDs []string) {
 		uniqueTables := make([]string, 0, len(tableIDs))
 		seen := map[string]struct{}{}
@@ -185,6 +260,9 @@ func DetectTermFamilies(db *types.OntologyDatabase, input TermFamilyInput) *Term
 		termSet := map[string]struct{}{}
 		for _, tid := range uniqueTables {
 			for _, termID := range termIDsByTable[tid] {
+				if _, claimed := claimedTermIDs[termID]; claimed {
+					continue
+				}
 				termSet[termID] = struct{}{}
 			}
 		}
@@ -234,6 +312,9 @@ func DetectTermFamilies(db *types.OntologyDatabase, input TermFamilyInput) *Term
 	suffixBuckets := map[string][]suffixCandidate{}
 	for _, tbl := range input.Tables {
 		if tbl == nil {
+			continue
+		}
+		if _, already := assignedTables[tbl.ID]; already {
 			continue
 		}
 		base, suffix, ok := splitLastToken(tbl.Name)

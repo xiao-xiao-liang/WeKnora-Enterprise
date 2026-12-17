@@ -189,6 +189,7 @@ type OntologySemanticRepository interface {
 	ReplaceTermFamilies(ctx context.Context, tenantID uint64, databaseID string, families []*types.OntologyTermFamily) error
 	ListSemanticFKs(ctx context.Context, tenantID uint64, databaseID string) ([]*types.OntologySemanticFK, error)
 	ReplaceSemanticFKs(ctx context.Context, tenantID uint64, databaseID string, fks []*types.OntologySemanticFK) error
+	ListSQLAttributes(ctx context.Context, tenantID uint64, databaseID string) ([]*types.OntologySQLAttribute, error)
 }
 
 // OntologyCatalogQuery 描述物理目录树浏览与过滤分页参数。
