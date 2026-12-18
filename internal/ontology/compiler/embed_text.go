@@ -64,9 +64,11 @@ func FormatColumnEmbeddingText(
 	if desc := strings.TrimSpace(column.Description); desc != "" {
 		fmt.Fprintf(&b, ", column_description: %s", desc)
 	}
-	samples := parseSampleValueStrings(column.SampleValues, maxSampleValuesInText)
-	if len(samples) > 0 {
-		fmt.Fprintf(&b, ", sample_values: %s", strings.Join(samples, ", "))
+	if strings.TrimSpace(column.PIIPolicy) != types.OntologyPIIPolicyBlock {
+		samples := parseSampleValueStrings(column.SampleValues, maxSampleValuesInText)
+		if len(samples) > 0 {
+			fmt.Fprintf(&b, ", sample_values: %s", strings.Join(samples, ", "))
+		}
 	}
 	return b.String()
 }

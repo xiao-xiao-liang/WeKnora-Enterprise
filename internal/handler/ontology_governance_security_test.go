@@ -197,6 +197,16 @@ func (r *govSecCatalogRepo) UpdateColumnGovernance(
 		if patch.PIICertified != nil {
 			col.PIICertified = *patch.PIICertified
 		}
+		if patch.UpdateSampleValues {
+			if len(patch.SampleValues) > 0 {
+				col.SampleValues = patch.SampleValues
+			} else {
+				col.SampleValues = nil
+			}
+		}
+		if patch.ClearDistinctValues {
+			col.DistinctValues = nil
+		}
 	}
 	cp := *col
 	return &cp, nil

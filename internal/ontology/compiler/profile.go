@@ -13,6 +13,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/ontology/connector"
+	"github.com/Tencent/WeKnora/internal/ontology/pii"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
@@ -69,6 +70,8 @@ type ColumnProfile struct {
 	DistinctRatio  *float64 `json:"distinct_ratio,omitempty"`
 	IsUnique       *bool    `json:"is_unique,omitempty"`
 	Format         string   `json:"format,omitempty"`
+	PIIType        string   `json:"pii_type,omitempty"`
+	PIIPolicy      string   `json:"pii_policy,omitempty"`
 	SampleValues   []any    `json:"sample_values,omitempty"`
 	DistinctValues []any    `json:"distinct_values,omitempty"`
 	AllNull        bool     `json:"all_null"`
@@ -182,7 +185,21 @@ func ProfileTable(
 
 		nonNullValues := extractColumnNonNullValues(sampleRes.Rows, colName)
 		prof.SampledNonNull = len(nonNullValues)
+
+		if !col.PIICertified {
+			det := pii.DetectColumn(col.Name, col.DataType, nonNullValues)
+			col.PIIType = det.PIIType
+			col.PIIPolicy = det.Policy
+		}
+		prof.PIIType = col.PIIType
+		prof.PIIPolicy = col.PIIPolicy
+		effPolicy := effectiveColumnPIIPolicy(col)
+
 		if len(nonNullValues) == 0 {
+			if effPolicy == types.OntologyPIIPolicyBlock || effPolicy == types.OntologyPIIPolicyMask {
+				col.SampleValues = nil
+				col.DistinctValues = nil
+			}
 			nullSampleCols = append(nullSampleCols, colName)
 			continue
 		}
@@ -207,9 +224,26 @@ func ProfileTable(
 		prof.Format = dateFmt
 		col.Format = dateFmt
 
+		// PII 样本清洗：block 列禁止落库任何样本或唯一值；mask 列仅保存掩码样本且不落库 distinct_values。
+		if effPolicy == types.OntologyPIIPolicyBlock {
+			prof.SampleValues = nil
+			prof.DistinctValues = nil
+			col.SampleValues = nil
+			col.DistinctValues = nil
+			continue
+		}
+
 		// 日期列、UUID 列或识别出日期格式的列不将样本值混入 sample_values 枚举展示
 		if !isExcludedSampleType(col.DataType) && dateFmt == "" {
 			samples := collectColumnSampleValues(ctx, conn, schemaName, table.Name, col, distinctCount, isUnique, topSamples, nonNullValues, lowCardMax, probeDistinct)
+			if effPolicy == types.OntologyPIIPolicyMask {
+				maskType := strings.TrimSpace(col.PIIType)
+				if maskType == "" {
+					maskType = types.OntologyPIITypeCustom
+				}
+				samples = pii.MaskSampleValues(maskType, samples)
+				col.DistinctValues = nil
+			}
 			if len(samples) > 0 {
 				prof.SampleValues = samples
 				col.SampleValues = encodeJSONArray(samples)
@@ -218,6 +252,10 @@ func ProfileTable(
 			}
 		} else {
 			col.SampleValues = nil
+		}
+		if effPolicy == types.OntologyPIIPolicyMask {
+			prof.DistinctValues = nil
+			col.DistinctValues = nil
 		}
 	}
 
@@ -284,6 +322,13 @@ func ProfileTable(
 			prof := result.Profiles[col.Name]
 			if prof != nil && prof.SkippedLOB {
 				continue
+			}
+			switch effectiveColumnPIIPolicy(col) {
+			case types.OntologyPIIPolicyBlock:
+				col.SampleValues = nil
+				col.DistinctValues = nil
+			case types.OntologyPIIPolicyMask:
+				col.DistinctValues = nil
 			}
 			col.UpdatedAt = now
 			if err := cfg.CatalogRepo.UpdateColumnProfile(ctx, col); err != nil {
@@ -502,6 +547,9 @@ func identifyKeyColumns(
 		if isNonKeyType(col.DataType) || (prof != nil && prof.Format != "") {
 			continue
 		}
+		if effPolicy := effectiveColumnPIIPolicy(col); effPolicy == types.OntologyPIIPolicyBlock || effPolicy == types.OntologyPIIPolicyMask {
+			continue
+		}
 
 		lower := strings.ToLower(col.Name)
 		_, isExplicit := explicitKeys[lower]
@@ -570,6 +618,21 @@ func containsAnyToken(value string, tokens []string) bool {
 		}
 	}
 	return false
+}
+
+func effectiveColumnPIIPolicy(col *types.OntologyColumn) string {
+	if col == nil {
+		return ""
+	}
+	policy := strings.TrimSpace(col.PIIPolicy)
+	if policy != "" {
+		return policy
+	}
+	piiType := strings.TrimSpace(col.PIIType)
+	if piiType == "" {
+		return ""
+	}
+	return types.DefaultPIIPolicyForType(piiType)
 }
 
 func encodeJSONArray(values []any) types.JSON {

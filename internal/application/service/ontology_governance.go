@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/ontology/compiler"
+	"github.com/Tencent/WeKnora/internal/ontology/pii"
 	"github.com/Tencent/WeKnora/internal/ontology/sqlguard"
 	"github.com/Tencent/WeKnora/internal/ontology/vector"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -152,13 +154,95 @@ func (s *ontologyGovernanceService) UpdateColumn(
 		d := strings.TrimSpace(*input.Description)
 		descPtr = &d
 	}
-	col, err := s.catalogRepo.UpdateColumnGovernance(
-		ctx, tenantID, db.ID, cid, &interfaces.OntologyColumnGovernancePatch{
-			Description:          descPtr,
-			DescriptionCertified: input.DescriptionCertified,
-			IsNotUseful:          input.IsNotUseful,
-		},
-	)
+
+	var piiTypePtr *string
+	if input.PIIType != nil {
+		t := strings.ToLower(strings.TrimSpace(*input.PIIType))
+		if !types.IsValidOntologyPIIType(t) {
+			return nil, apperrors.NewBadRequestError(fmt.Sprintf("invalid pii_type: %q", *input.PIIType))
+		}
+		piiTypePtr = &t
+	}
+	var piiPolicyPtr *string
+	if input.PIIPolicy != nil {
+		p := strings.ToLower(strings.TrimSpace(*input.PIIPolicy))
+		if !types.IsValidOntologyPIIPolicy(p) {
+			return nil, apperrors.NewBadRequestError(fmt.Sprintf("invalid pii_policy: %q", *input.PIIPolicy))
+		}
+		piiPolicyPtr = &p
+	}
+
+	patch := &interfaces.OntologyColumnGovernancePatch{
+		Description:          descPtr,
+		DescriptionCertified: input.DescriptionCertified,
+		IsNotUseful:          input.IsNotUseful,
+		PIIType:              piiTypePtr,
+		PIIPolicy:            piiPolicyPtr,
+		PIICertified:         input.PIICertified,
+	}
+
+	if piiTypePtr != nil || piiPolicyPtr != nil || input.PIICertified != nil {
+		existingCol, getErr := s.catalogRepo.GetColumnByID(ctx, tenantID, db.ID, cid)
+		if getErr != nil {
+			return nil, getErr
+		}
+		effectiveType := strings.ToLower(strings.TrimSpace(existingCol.PIIType))
+		effectivePolicy := strings.ToLower(strings.TrimSpace(existingCol.PIIPolicy))
+		if piiTypePtr != nil {
+			effectiveType = *piiTypePtr
+		}
+		if piiPolicyPtr != nil {
+			effectivePolicy = *piiPolicyPtr
+		}
+		if piiTypePtr != nil && piiPolicyPtr == nil {
+			if effectiveType == types.OntologyPIITypeNone {
+				clearPolicy := ""
+				effectivePolicy = clearPolicy
+				patch.PIIPolicy = &clearPolicy
+			} else if effectivePolicy == "" || effectivePolicy == types.OntologyPIIPolicyAllow {
+				defPolicy := types.DefaultPIIPolicyForType(effectiveType)
+				effectivePolicy = defPolicy
+				patch.PIIPolicy = &defPolicy
+			}
+		}
+		if (effectivePolicy == types.OntologyPIIPolicyMask || effectivePolicy == types.OntologyPIIPolicyBlock) && effectiveType == "" {
+			customType := types.OntologyPIITypeCustom
+			effectiveType = customType
+			patch.PIIType = &customType
+		}
+
+		// 当列策略处于或升级为 mask / block 时，立即清洗已落库样本与唯一值。
+		switch effectivePolicy {
+		case types.OntologyPIIPolicyBlock:
+			patch.UpdateSampleValues = true
+			patch.SampleValues = nil
+			patch.ClearDistinctValues = true
+		case types.OntologyPIIPolicyMask:
+			patch.ClearDistinctValues = true
+			if len(existingCol.SampleValues) > 0 {
+				var vals []any
+				if err := json.Unmarshal(existingCol.SampleValues, &vals); err != nil {
+					patch.UpdateSampleValues = true
+					patch.SampleValues = nil
+				} else if len(vals) > 0 {
+					maskType := effectiveType
+					if maskType == "" {
+						maskType = types.OntologyPIITypeCustom
+					}
+					masked := pii.MaskSampleValues(maskType, vals)
+					if raw, mErr := json.Marshal(masked); mErr == nil {
+						patch.UpdateSampleValues = true
+						patch.SampleValues = types.JSON(raw)
+					} else {
+						patch.UpdateSampleValues = true
+						patch.SampleValues = nil
+					}
+				}
+			}
+		}
+	}
+
+	col, err := s.catalogRepo.UpdateColumnGovernance(ctx, tenantID, db.ID, cid, patch)
 	if err != nil {
 		return nil, err
 	}
@@ -714,12 +798,20 @@ func (s *ontologyGovernanceService) GetGraph(
 	}
 	colCountByTable := make(map[string]int, len(tables))
 	colByID := make(map[string]*types.OntologyColumn, len(cols))
+	piiColumnsCount := 0
 	for _, col := range cols {
 		if col == nil {
 			continue
 		}
 		colByID[col.ID] = col
 		colCountByTable[col.TableID]++
+		policy := strings.ToLower(strings.TrimSpace(col.PIIPolicy))
+		if policy == "" && strings.TrimSpace(col.PIIType) != "" {
+			policy = types.DefaultPIIPolicyForType(strings.TrimSpace(col.PIIType))
+		}
+		if policy == types.OntologyPIIPolicyMask || policy == types.OntologyPIIPolicyBlock {
+			piiColumnsCount++
+		}
 	}
 
 	termByID := make(map[string]*types.OntologyTerm, len(terms))
@@ -868,6 +960,7 @@ func (s *ontologyGovernanceService) GetGraph(
 			ManualFKs:          manualFKs,
 			RejectedFKs:        rejectedFKs,
 			SQLAttributesCount: len(sqlAttrs),
+			PIIColumnsCount:    piiColumnsCount,
 		},
 	}, nil
 }

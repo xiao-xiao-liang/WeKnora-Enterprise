@@ -711,6 +711,16 @@ func (r *ontologyCatalogRepository) UpdateColumnGovernance(
 		if patch.PIICertified != nil {
 			updates["pii_certified"] = *patch.PIICertified
 		}
+		if patch.UpdateSampleValues {
+			if len(patch.SampleValues) > 0 {
+				updates["sample_values"] = patch.SampleValues
+			} else {
+				updates["sample_values"] = nil
+			}
+		}
+		if patch.ClearDistinctValues {
+			updates["distinct_values"] = nil
+		}
 	}
 
 	res := r.db.WithContext(ctx).

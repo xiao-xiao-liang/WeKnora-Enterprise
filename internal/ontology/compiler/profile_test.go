@@ -405,3 +405,145 @@ func TestProfileTable_CapsSampleLimitAt1000(t *testing.T) {
 		})
 	}
 }
+
+func TestProfileTable_PIIDetectionAndSampleScrubbing(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubIngestCatalogRepo(true)
+
+	tbl := &types.OntologyTable{
+		ID:         "tbl-users",
+		TenantID:   10,
+		DatabaseID: "db-1",
+		SchemaID:   "sch-1",
+		Name:       "users",
+		PK:         types.OntologyStringList{"id"},
+	}
+
+	cols := []*types.OntologyColumn{
+		{ID: "c-id", TenantID: 10, DatabaseID: "db-1", TableID: "tbl-users", Name: "id", DataType: "bigint"},
+		{ID: "c-pwd", TenantID: 10, DatabaseID: "db-1", TableID: "tbl-users", Name: "password_hash", DataType: "varchar(128)"},
+		{ID: "c-phone", TenantID: 10, DatabaseID: "db-1", TableID: "tbl-users", Name: "mobile", DataType: "varchar(20)"},
+		{ID: "c-email", TenantID: 10, DatabaseID: "db-1", TableID: "tbl-users", Name: "email", DataType: "varchar(128)"},
+		// Certified allow must not be overwritten even if samples look like phones.
+		{
+			ID:           "c-cert-allow",
+			TenantID:     10,
+			DatabaseID:   "db-1",
+			TableID:      "tbl-users",
+			Name:         "hotline",
+			DataType:     "varchar(32)",
+			PIIType:      types.OntologyPIITypeNone,
+			PIIPolicy:    types.OntologyPIIPolicyAllow,
+			PIICertified: true,
+		},
+		// Certified block must scrub samples even if column name is generic.
+		{
+			ID:           "c-cert-block",
+			TenantID:     10,
+			DatabaseID:   "db-1",
+			TableID:      "tbl-users",
+			Name:         "internal_note",
+			DataType:     "varchar(64)",
+			PIIType:      types.OntologyPIITypeCustom,
+			PIIPolicy:    types.OntologyPIIPolicyBlock,
+			PIICertified: true,
+			SampleValues: types.JSON(`["stale-secret"]`),
+		},
+		// Certified mask with empty PIIType must still fall back to custom masking without leaking plaintext.
+		{
+			ID:           "c-cert-mask-empty-type",
+			TenantID:     10,
+			DatabaseID:   "db-1",
+			TableID:      "tbl-users",
+			Name:         "remark_tag",
+			DataType:     "varchar(64)",
+			PIIType:      "",
+			PIIPolicy:    types.OntologyPIIPolicyMask,
+			PIICertified: true,
+		},
+	}
+	for _, c := range cols {
+		require.NoError(t, repo.UpsertColumn(ctx, c))
+	}
+
+	conn := &stubProfileConnector{
+		sampleResult: &connector.QueryResult{
+			Columns: []string{"id", "password_hash", "mobile", "email", "hotline", "internal_note", "remark_tag"},
+			Rows: []map[string]any{
+				{
+					"id":            int64(1),
+					"password_hash": "$2a$10$secretvalue1",
+					"mobile":        "13812345678",
+					"email":         "alice@example.com",
+					"hotline":       "13900001111",
+					"internal_note": "confidential-1",
+					"remark_tag":    "secret-tag-1",
+				},
+				{
+					"id":            int64(2),
+					"password_hash": "$2a$10$secretvalue2",
+					"mobile":        "13987654321",
+					"email":         "bob@example.com",
+					"hotline":       "13900002222",
+					"internal_note": "confidential-2",
+					"remark_tag":    "secret-tag-2",
+				},
+			},
+			RowCount: 2,
+		},
+		distinctValuesFn: func(_, _, column string, _ int, orderAsc bool) ([]any, error) {
+			if orderAsc {
+				return []any{"raw-" + column}, nil
+			}
+			return nil, nil
+		},
+	}
+
+	res, err := ProfileTable(ctx, conn, "public", tbl, cols, ProfileConfig{CatalogRepo: repo})
+	require.NoError(t, err)
+
+	// secret column => block, zero samples & zero distinct_values, never probed.
+	require.Equal(t, types.OntologyPIITypeSecret, cols[1].PIIType)
+	require.Equal(t, types.OntologyPIIPolicyBlock, cols[1].PIIPolicy)
+	require.Nil(t, cols[1].SampleValues)
+	require.Nil(t, cols[1].DistinctValues)
+	require.Nil(t, res.Profiles["password_hash"].SampleValues)
+
+	// phone & email => mask, only masked samples stored, zero distinct_values even though unique=true.
+	require.Equal(t, types.OntologyPIITypePhone, cols[2].PIIType)
+	require.Equal(t, types.OntologyPIIPolicyMask, cols[2].PIIPolicy)
+	require.Nil(t, cols[2].DistinctValues)
+	require.NotContains(t, string(cols[2].SampleValues), "13812345678")
+	require.Contains(t, string(cols[2].SampleValues), "138****5678")
+
+	require.Equal(t, types.OntologyPIITypeEmail, cols[3].PIIType)
+	require.Equal(t, types.OntologyPIIPolicyMask, cols[3].PIIPolicy)
+	require.Nil(t, cols[3].DistinctValues)
+	require.NotContains(t, string(cols[3].SampleValues), "alice@example.com")
+	require.Contains(t, string(cols[3].SampleValues), "a***@example.com")
+
+	// Certified allow preserved.
+	require.Equal(t, types.OntologyPIIPolicyAllow, cols[4].PIIPolicy)
+	require.True(t, cols[4].PIICertified)
+	require.Contains(t, string(cols[4].SampleValues), "13900001111")
+
+	// Certified block preserved and scrubbed.
+	require.Equal(t, types.OntologyPIIPolicyBlock, cols[5].PIIPolicy)
+	require.Nil(t, cols[5].SampleValues)
+	require.Nil(t, cols[5].DistinctValues)
+
+	// Certified mask with empty PIIType still masks samples and clears distinct_values.
+	require.Equal(t, types.OntologyPIIPolicyMask, cols[6].PIIPolicy)
+	require.Nil(t, cols[6].DistinctValues)
+	require.NotContains(t, string(cols[6].SampleValues), "secret-tag-1")
+	require.Contains(t, string(cols[6].SampleValues), "s**********1")
+
+	// ProbeDistinctValues must only have been called for non-PII unique key columns (id, hotline), not mobile/email/password_hash/internal_note/remark_tag.
+	for _, call := range conn.distinctCalls {
+		require.NotEqual(t, "password_hash", call.column)
+		require.NotEqual(t, "mobile", call.column)
+		require.NotEqual(t, "email", call.column)
+		require.NotEqual(t, "internal_note", call.column)
+		require.NotEqual(t, "remark_tag", call.column)
+	}
+}

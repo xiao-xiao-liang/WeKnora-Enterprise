@@ -928,21 +928,24 @@ func TestOntologyGovernanceRepositories_PostgresOperations(t *testing.T) {
 		})
 		require.ErrorIs(t, err, types.ErrOntologyObjectNotFound)
 
-		// UpdateColumnGovernance persists PII type, policy, and certified flag, and validates enums.
+		// UpdateColumnGovernance persists PII type, policy, certified flag, and atomic sample/distinct scrub.
 		piiType := types.OntologyPIITypePhone
 		piiPolicy := types.OntologyPIIPolicyBlock
 		piiCert := true
-		mock.ExpectExec(`UPDATE "ont_columns" SET "pii_certified"=\$1,"pii_policy"=\$2,"pii_type"=\$3,"updated_at"=\$4 WHERE id = \$5 AND tenant_id = \$6 AND database_id = \$7`).
-			WithArgs(true, piiPolicy, piiType, sqlmock.AnyArg(), "col-1", uint64(42), "db-1").
+		mock.ExpectExec(`UPDATE "ont_columns" SET "distinct_values"=\$1,"pii_certified"=\$2,"pii_policy"=\$3,"pii_type"=\$4,"sample_values"=\$5,"updated_at"=\$6 WHERE id = \$7 AND tenant_id = \$8 AND database_id = \$9`).
+			WithArgs(nil, true, piiPolicy, piiType, nil, sqlmock.AnyArg(), "col-1", uint64(42), "db-1").
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectQuery(`SELECT \* FROM "ont_columns" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3`).
 			WithArgs("col-1", uint64(42), "db-1", 1).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "table_id", "name", "pii_type", "pii_policy", "pii_certified"}).
 				AddRow("col-1", uint64(42), "db-1", "tbl-1", "mobile", piiType, piiPolicy, true))
 		col, err := repo.UpdateColumnGovernance(ctx, 42, "db-1", "col-1", &interfaces.OntologyColumnGovernancePatch{
-			PIIType:      &piiType,
-			PIIPolicy:    &piiPolicy,
-			PIICertified: &piiCert,
+			PIIType:             &piiType,
+			PIIPolicy:           &piiPolicy,
+			PIICertified:        &piiCert,
+			UpdateSampleValues:  true,
+			SampleValues:        nil,
+			ClearDistinctValues: true,
 		})
 		require.NoError(t, err)
 		require.Equal(t, types.OntologyPIITypePhone, col.PIIType)

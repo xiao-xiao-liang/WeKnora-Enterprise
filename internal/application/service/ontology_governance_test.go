@@ -502,4 +502,119 @@ func TestOntologyGovernanceService_SemanticFKsFamiliesGraphAndBrowseFilters(t *t
 	require.Error(t, err)
 }
 
+func TestOntologyGovernanceService_PIIGovernanceScrubAndGraphStats(t *testing.T) {
+	ctx := context.Background()
+	_, catalogRepo, _, vecStore, _, govSvc, _ := setupGovernanceTestEnv(t)
+
+	// Seed plaintext samples & distinct values on an existing column.
+	require.NoError(t, catalogRepo.UpsertColumn(ctx, &types.OntologyColumn{
+		ID:             "col-usr-phone",
+		TenantID:       10,
+		DatabaseID:     "db-1",
+		TableID:        "tbl-users",
+		Name:           "phone",
+		DataType:       "varchar(20)",
+		SampleValues:   types.JSON(`["13812345678","13987654321"]`),
+		DistinctValues: types.JSON(`["13812345678","13987654321"]`),
+	}))
+	require.NoError(t, catalogRepo.UpsertColumn(ctx, &types.OntologyColumn{
+		ID:             "col-usr-secret",
+		TenantID:       10,
+		DatabaseID:     "db-1",
+		TableID:        "tbl-users",
+		Name:           "api_secret",
+		DataType:       "varchar(128)",
+		SampleValues:   types.JSON(`["sk-plaintext-1","sk-plaintext-2"]`),
+		DistinctValues: types.JSON(`["sk-plaintext-1","sk-plaintext-2"]`),
+	}))
+
+	// 1. Reject invalid pii_type / pii_policy.
+	badType := "passport"
+	_, err := govSvc.UpdateColumn(ctx, 10, "db-1", "col-usr-phone", &interfaces.OntologyColumnGovernanceInput{
+		PIIType: &badType,
+	})
+	require.Error(t, err)
+
+	badPolicy := "encrypt"
+	_, err = govSvc.UpdateColumn(ctx, 10, "db-1", "col-usr-phone", &interfaces.OntologyColumnGovernanceInput{
+		PIIPolicy: &badPolicy,
+	})
+	require.Error(t, err)
+
+	// 2. Upgrade phone column to mask + pii_certified=true => masks samples, clears distinct_values, re-embeds cleanly.
+	phoneType := types.OntologyPIITypePhone
+	maskPolicy := types.OntologyPIIPolicyMask
+	certTrue := true
+	maskRes, err := govSvc.UpdateColumn(ctx, 10, "db-1", "col-usr-phone", &interfaces.OntologyColumnGovernanceInput{
+		PIIType:      &phoneType,
+		PIIPolicy:    &maskPolicy,
+		PIICertified: &certTrue,
+	})
+	require.NoError(t, err)
+	require.Equal(t, types.OntologyPIITypePhone, maskRes.Column.PIIType)
+	require.Equal(t, types.OntologyPIIPolicyMask, maskRes.Column.PIIPolicy)
+	require.True(t, maskRes.Column.PIICertified)
+	require.Nil(t, maskRes.Column.DistinctValues)
+	require.Contains(t, string(maskRes.Column.SampleValues), "138****5678")
+	require.NotContains(t, string(maskRes.Column.SampleValues), "13812345678")
+	colVec := vecStore.records[types.OntologyObjectTypeColumn+":col-usr-phone"]
+	require.Contains(t, colVec.Content, "138****5678")
+	require.NotContains(t, colVec.Content, "13812345678")
+
+	// 3. Upgrade secret column to block => clears both sample_values & distinct_values, re-embeds without samples.
+	secretType := types.OntologyPIITypeSecret
+	blockRes, err := govSvc.UpdateColumn(ctx, 10, "db-1", "col-usr-secret", &interfaces.OntologyColumnGovernanceInput{
+		PIIType:      &secretType,
+		PIICertified: &certTrue,
+	})
+	require.NoError(t, err)
+	require.Equal(t, types.OntologyPIITypeSecret, blockRes.Column.PIIType)
+	require.Equal(t, types.OntologyPIIPolicyBlock, blockRes.Column.PIIPolicy)
+	require.Nil(t, blockRes.Column.SampleValues)
+	require.Nil(t, blockRes.Column.DistinctValues)
+	secretVec := vecStore.records[types.OntologyObjectTypeColumn+":col-usr-secret"]
+	require.NotContains(t, secretVec.Content, "sk-plaintext-1")
+
+	// 4. Graph stats reports pii_columns_count == 2; setting one column to allow reduces count to 1.
+	graph, err := govSvc.GetGraph(ctx, 10, "db-1")
+	require.NoError(t, err)
+	require.Equal(t, 2, graph.Stats.PIIColumnsCount)
+
+	allowPolicy := types.OntologyPIIPolicyAllow
+	allowRes, err := govSvc.UpdateColumn(ctx, 10, "db-1", "col-usr-phone", &interfaces.OntologyColumnGovernanceInput{
+		PIIPolicy: &allowPolicy,
+	})
+	require.NoError(t, err)
+	require.Equal(t, types.OntologyPIIPolicyAllow, allowRes.Column.PIIPolicy)
+
+	graphAfter, err := govSvc.GetGraph(ctx, 10, "db-1")
+	require.NoError(t, err)
+	require.Equal(t, 1, graphAfter.Stats.PIIColumnsCount)
+
+	// 5. Explicit empty pii_type="" combined with pii_policy="mask" must normalize to custom and mask plaintext samples.
+	require.NoError(t, catalogRepo.UpsertColumn(ctx, &types.OntologyColumn{
+		ID:             "col-usr-contact-mask",
+		TenantID:       10,
+		DatabaseID:     "db-1",
+		TableID:        "tbl-users",
+		Name:           "contact_val",
+		DataType:       "varchar(32)",
+		SampleValues:   types.JSON(`["13812345678"]`),
+		DistinctValues: types.JSON(`["13812345678"]`),
+	}))
+	emptyType := ""
+	customMaskRes, err := govSvc.UpdateColumn(ctx, 10, "db-1", "col-usr-contact-mask", &interfaces.OntologyColumnGovernanceInput{
+		PIIType:   &emptyType,
+		PIIPolicy: &maskPolicy,
+	})
+	require.NoError(t, err)
+	require.Equal(t, types.OntologyPIITypeCustom, customMaskRes.Column.PIIType)
+	require.Equal(t, types.OntologyPIIPolicyMask, customMaskRes.Column.PIIPolicy)
+	require.Nil(t, customMaskRes.Column.DistinctValues)
+	require.NotContains(t, string(customMaskRes.Column.SampleValues), "13812345678")
+	require.Contains(t, string(customMaskRes.Column.SampleValues), "1*********8")
+	customVec := vecStore.records[types.OntologyObjectTypeColumn+":col-usr-contact-mask"]
+	require.NotContains(t, customVec.Content, "13812345678")
+}
+
 var _ connector.Connector = (*stubGovVerifyConnector)(nil)

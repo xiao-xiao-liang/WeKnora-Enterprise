@@ -376,13 +376,19 @@ type OntologyColumnGovernancePatch struct {
 	PIIType              *string
 	PIIPolicy            *string
 	PIICertified         *bool
+	UpdateSampleValues   bool
+	SampleValues         types.JSON
+	ClearDistinctValues  bool
 }
 
-// OntologyColumnGovernanceInput 描述人工编辑或认证物理列语义的参数。
+// OntologyColumnGovernanceInput 描述人工编辑或认证物理列语义及 PII 策略的参数。
 type OntologyColumnGovernanceInput struct {
 	Description          *string `json:"description"`
 	DescriptionCertified *bool   `json:"description_certified"`
 	IsNotUseful          *bool   `json:"is_not_useful"`
+	PIIType              *string `json:"pii_type"`
+	PIIPolicy            *string `json:"pii_policy"`
+	PIICertified         *bool   `json:"pii_certified"`
 }
 
 // OntologyColumnGovernanceResult 返回更新后的物理列及即时重向量化结果。
@@ -508,6 +514,7 @@ type OntologyGraphStatsDTO struct {
 	ManualFKs          int `json:"manual_fks"`
 	RejectedFKs        int `json:"rejected_fks"`
 	SQLAttributesCount int `json:"sql_attributes_count"`
+	PIIColumnsCount    int `json:"pii_columns_count"`
 }
 
 // OntologyGraphDTO 描述数据源的实体关系图谱完整视图。

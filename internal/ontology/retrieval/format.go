@@ -56,6 +56,8 @@ type ColumnDetail struct {
 	IsNotUseful          bool     `json:"is_not_useful,omitempty"`
 	Description          string   `json:"description,omitempty"`
 	DescriptionCertified bool     `json:"description_certified,omitempty"`
+	PIIType              string   `json:"pii_type,omitempty"`
+	PIIPolicy            string   `json:"pii_policy,omitempty"`
 	References           []string `json:"references,omitempty"`
 }
 
@@ -936,7 +938,7 @@ func renderShortTableBlock(tbl TableDetail, matched map[string]ColumnMatch) stri
 		if hasFK {
 			line += " — references " + strings.Join(col.References, ", ")
 		}
-		if col.SampleValuesEmpty {
+		if col.SampleValuesEmpty && strings.TrimSpace(col.PIIPolicy) != types.OntologyPIIPolicyBlock {
 			line += " — no values when profiled at compile time; prefer another column unless the question needs this one"
 		}
 		lines = append(lines, line)
@@ -1056,7 +1058,25 @@ func formatColumnHead(col ColumnDetail, singlePKLower string) string {
 	if singlePKLower != "" && strings.ToLower(col.Name) == singlePKLower {
 		head += " PRIMARY KEY"
 	}
+	if piiTag := formatColumnPIITag(col.PIIType, col.PIIPolicy); piiTag != "" {
+		head += " " + piiTag
+	}
 	return head
+}
+
+func formatColumnPIITag(piiType, piiPolicy string) string {
+	kind := strings.ToLower(strings.TrimSpace(piiType))
+	policy := strings.ToLower(strings.TrimSpace(piiPolicy))
+	if policy == "" && kind != "" {
+		policy = types.DefaultPIIPolicyForType(kind)
+	}
+	if policy != types.OntologyPIIPolicyMask && policy != types.OntologyPIIPolicyBlock {
+		return ""
+	}
+	if kind == "" {
+		kind = types.OntologyPIITypeCustom
+	}
+	return fmt.Sprintf("[PII:%s policy=%s]", kind, policy)
 }
 
 func formatColumnLine(
@@ -1072,8 +1092,13 @@ func formatColumnLine(
 		b.WriteString(" ← matches the query")
 	}
 
+	effPolicy := strings.ToLower(strings.TrimSpace(col.PIIPolicy))
+	if effPolicy == "" && strings.TrimSpace(col.PIIType) != "" {
+		effPolicy = types.DefaultPIIPolicyForType(strings.TrimSpace(col.PIIType))
+	}
+
 	var details []string
-	if col.SampleValuesEmpty {
+	if col.SampleValuesEmpty && effPolicy != types.OntologyPIIPolicyBlock {
 		details = append(details, "no values when profiled at compile time; prefer another column unless the question needs this one")
 	}
 
@@ -1087,7 +1112,7 @@ func formatColumnLine(
 		details = append(details, formatDescribedText(desc, descCert, maxDescriptionChars))
 	}
 
-	if len(col.SampleValues) > 0 {
+	if effPolicy != types.OntologyPIIPolicyBlock && len(col.SampleValues) > 0 {
 		samples := col.SampleValues
 		if len(samples) > maxSamples {
 			samples = samples[:maxSamples]
@@ -1716,7 +1741,11 @@ func (s *pgExpansionStore) LoadTableDetails(
 
 	colsByTable := make(map[string][]ColumnDetail, len(tblRows))
 	for _, c := range colRows {
-		samples, isEmpty := parseSampleValuesJSON(c.SampleValues)
+		var samples []string
+		var isEmpty bool
+		if strings.TrimSpace(c.PIIPolicy) != types.OntologyPIIPolicyBlock {
+			samples, isEmpty = parseSampleValuesJSON(c.SampleValues)
+		}
 		colsByTable[c.TableID] = append(colsByTable[c.TableID], ColumnDetail{
 			ColumnID:             c.ID,
 			Name:                 c.Name,
@@ -1730,6 +1759,8 @@ func (s *pgExpansionStore) LoadTableDetails(
 			IsNotUseful:          c.IsNotUseful,
 			Description:          c.Description,
 			DescriptionCertified: c.DescriptionCertified,
+			PIIType:              c.PIIType,
+			PIIPolicy:            c.PIIPolicy,
 			References:           compactUniqueStrings(refsByCol[c.ID]),
 		})
 	}

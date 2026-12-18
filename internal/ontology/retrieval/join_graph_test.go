@@ -851,3 +851,78 @@ func TestRetriever_SQLAndInformationEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, infoQuery.Text, "TERM Order — 订单主概念")
 }
+
+func TestFormatSQL_PIIMarkersAndBlockSampleSuppression(t *testing.T) {
+	tbl := TableDetail{
+		DatabaseID: "db-1",
+		SchemaName: "public",
+		TableID:    "t-users",
+		TableName:  "users",
+		PK:         []string{"id"},
+		Columns: []ColumnDetail{
+			{ColumnID: "c-id", Name: "id", DataType: "bigint", OrdinalPosition: 1},
+			{
+				ColumnID:     "c-phone",
+				Name:         "mobile",
+				DataType:     "varchar(20)",
+				OrdinalPosition: 2,
+				PIIType:      types.OntologyPIITypePhone,
+				PIIPolicy:    types.OntologyPIIPolicyMask,
+				SampleValues: []string{"138****5678"},
+			},
+			{
+				ColumnID:          "c-secret",
+				Name:              "api_key",
+				DataType:          "varchar(128)",
+				OrdinalPosition:   3,
+				PIIType:           types.OntologyPIITypeSecret,
+				PIIPolicy:         types.OntologyPIIPolicyBlock,
+				SampleValues:      []string{"sk-live-leaked-token"},
+				SampleValuesEmpty: true,
+			},
+			{
+				ColumnID:     "c-nick",
+				Name:         "nickname",
+				DataType:     "varchar(64)",
+				OrdinalPosition: 4,
+				PIIPolicy:    types.OntologyPIIPolicyAllow,
+				SampleValues: []string{"alice"},
+			},
+		},
+	}
+
+	out := FormatSQLContext(SQLFormatInput{
+		Query: "users",
+		SearchResult: &SearchResult{
+			Query: "users",
+			Tables: []TableMatch{{
+				DatabaseID: "db-1",
+				SchemaName: "public",
+				TableID:    "t-users",
+				TableName:  "users",
+				MatchedColumns: []ColumnMatch{
+					{ColumnID: "c-phone", ColumnName: "mobile"},
+					{ColumnID: "c-secret", ColumnName: "api_key"},
+				},
+			}},
+		},
+		TableDetails: map[string]TableDetail{"t-users": tbl},
+	})
+
+	require.Contains(t, out.Text, `mobile varchar(20) [PII:phone policy=mask]`)
+	require.Contains(t, out.Text, `values: "138****5678"`)
+	require.Contains(t, out.Text, `api_key varchar(128) [PII:secret policy=block]`)
+	require.NotContains(t, out.Text, "sk-live-leaked-token")
+	require.NotContains(t, out.Text, "no values when profiled at compile time")
+	require.Contains(t, out.Text, `nickname varchar(64) — values: "alice"`)
+	require.NotContains(t, out.Text, "policy=allow")
+
+	// Short block also preserves PII tags and suppresses block empty-sample warning.
+	short := renderShortTableBlock(tbl, map[string]ColumnMatch{
+		"mobile":  {ColumnID: "c-phone", ColumnName: "mobile"},
+		"api_key": {ColumnID: "c-secret", ColumnName: "api_key"},
+	})
+	require.Contains(t, short, `mobile varchar(20) [PII:phone policy=mask]`)
+	require.Contains(t, short, `api_key varchar(128) [PII:secret policy=block]`)
+	require.NotContains(t, short, "no values when profiled at compile time")
+}

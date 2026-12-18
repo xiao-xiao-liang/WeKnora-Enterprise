@@ -653,6 +653,9 @@ func TestIngestCatalog_DifferentialSyncPreservesCertifiedAndPrunesStale(t *testi
 		DataType:             "integer",
 		Description:          "Primary order identifier",
 		DescriptionCertified: true,
+		PIIType:              types.OntologyPIITypeCustom,
+		PIIPolicy:            types.OntologyPIIPolicyMask,
+		PIICertified:         true,
 		SampleValues:         types.JSON(`["1001","1002"]`),
 		CreatedAt:            oldTime,
 	}
@@ -743,6 +746,9 @@ func TestIngestCatalog_DifferentialSyncPreservesCertifiedAndPrunesStale(t *testi
 	require.NotContains(t, repo.columns, "col-orders-stale")
 	require.Equal(t, "Primary order identifier", repo.columns["col-orders-id"].Description)
 	require.True(t, repo.columns["col-orders-id"].DescriptionCertified)
+	require.Equal(t, types.OntologyPIITypeCustom, repo.columns["col-orders-id"].PIIType)
+	require.Equal(t, types.OntologyPIIPolicyMask, repo.columns["col-orders-id"].PIIPolicy)
+	require.True(t, repo.columns["col-orders-id"].PIICertified)
 	require.Equal(t, "bigint", repo.columns["col-orders-id"].DataType)
 
 	// Stale FK deleted.

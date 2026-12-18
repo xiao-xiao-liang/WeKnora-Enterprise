@@ -259,6 +259,9 @@ func IngestCatalog(
 				col.IsNotUseful = prevCol.IsNotUseful
 				col.Description = prevCol.Description
 				col.DescriptionCertified = prevCol.DescriptionCertified
+				col.PIIType = prevCol.PIIType
+				col.PIIPolicy = prevCol.PIIPolicy
+				col.PIICertified = prevCol.PIICertified
 				if !prevCol.CreatedAt.IsZero() {
 					col.CreatedAt = prevCol.CreatedAt
 				}
