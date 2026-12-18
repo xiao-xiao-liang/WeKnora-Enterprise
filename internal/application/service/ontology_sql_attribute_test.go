@@ -554,3 +554,91 @@ func TestOntologySQLAttribute_CRUDVectorsFiltersAndGetTerms(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, listAfterDel.Total)
 }
+
+func TestOntologySQLAttribute_PIIBlockAndDryRunMasking(t *testing.T) {
+	ctx := context.Background()
+	_, catalogRepo, _, _, conn, govSvc, _ := setupSQLAttributeTestEnv(t)
+
+	require.NoError(t, catalogRepo.UpsertColumn(ctx, &types.OntologyColumn{
+		ID: "col-ord-phone", TenantID: 10, DatabaseID: "db-1", TableID: "tbl-orders",
+		Name: "contact_phone", DataType: "text", OrdinalPosition: 6,
+		PIIType: types.OntologyPIITypePhone, PIIPolicy: types.OntologyPIIPolicyMask,
+	}))
+	require.NoError(t, catalogRepo.UpsertColumn(ctx, &types.OntologyColumn{
+		ID: "col-ord-secret", TenantID: 10, DatabaseID: "db-1", TableID: "tbl-orders",
+		Name: "secret_token", DataType: "text", OrdinalPosition: 7,
+		PIIType: types.OntologyPIITypeSecret, PIIPolicy: types.OntologyPIIPolicyBlock,
+	}))
+
+	execCalls := 0
+	conn.execFn = func(ctx context.Context, query string, timeout time.Duration, maxRows int) (*connector.QueryResult, error) {
+		execCalls++
+		if strings.Contains(query, "metric_value") {
+			return &connector.QueryResult{
+				Columns:  []string{"metric_value"},
+				Rows:     []map[string]any{{"metric_value": "13812345678"}},
+				RowCount: 1,
+			}, nil
+		}
+		return &connector.QueryResult{
+			Columns: []string{"id", "masked_phone"},
+			Rows: []map[string]any{
+				{"id": int64(1), "masked_phone": "13987654321"},
+			},
+			RowCount: 1,
+		}, nil
+	}
+
+	// 1. expression 模式引用 block 列必须被拒且不触发 dry_run 执行
+	blockExprRes, err := govSvc.ValidateSQLAttribute(ctx, 10, "db-1", &interfaces.OntologySQLAttributeValidateInput{
+		TermID:        "term-ord",
+		SQLExpression: "MAX(secret_token)",
+		DryRun:        true,
+	})
+	require.NoError(t, err)
+	require.False(t, blockExprRes.Valid)
+	require.NotEmpty(t, blockExprRes.Errors)
+	require.Contains(t, strings.Join(blockExprRes.Errors, "; "), types.ErrOntologyPIIBlocked.Error())
+	require.Equal(t, 0, execCalls)
+
+	// 2. query 模式引用 block 列同样拦截；CreateSQLAttribute 同步拒绝落库
+	blockQueryRes, err := govSvc.ValidateSQLAttribute(ctx, 10, "db-1", &interfaces.OntologySQLAttributeValidateInput{
+		SQLExpression: "SELECT id FROM public.orders WHERE secret_token = 'xyz'",
+		DryRun:        true,
+	})
+	require.NoError(t, err)
+	require.False(t, blockQueryRes.Valid)
+	require.Contains(t, strings.Join(blockQueryRes.Errors, "; "), types.ErrOntologyPIIBlocked.Error())
+	require.Equal(t, 0, execCalls)
+
+	_, createErr := govSvc.CreateSQLAttribute(ctx, 10, "db-1", &interfaces.OntologySQLAttributeCreateInput{
+		TermID:        "term-ord",
+		Name:          "leaked_secret",
+		SQLExpression: "secret_token",
+	})
+	require.ErrorIs(t, createErr, types.ErrOntologyInvalidSQLAttribute)
+	require.ErrorContains(t, createErr, types.ErrOntologyPIIBlocked.Error())
+
+	// 3. expression 模式引用 mask 列 dry_run 必须返回脱敏值
+	maskExprRes, err := govSvc.ValidateSQLAttribute(ctx, 10, "db-1", &interfaces.OntologySQLAttributeValidateInput{
+		TermID:        "term-ord",
+		SQLExpression: "MAX(contact_phone)",
+		DryRun:        true,
+	})
+	require.NoError(t, err)
+	require.True(t, maskExprRes.Valid)
+	require.Equal(t, 1, execCalls)
+	require.Len(t, maskExprRes.PreviewRows, 1)
+	require.Equal(t, "138****5678", maskExprRes.PreviewRows[0]["metric_value"])
+
+	// 4. query 模式引用 mask 列（含表达式别名）dry_run 预览行必须脱敏
+	maskQueryRes, err := govSvc.ValidateSQLAttribute(ctx, 10, "db-1", &interfaces.OntologySQLAttributeValidateInput{
+		SQLExpression: "SELECT id, COALESCE(contact_phone, '') AS masked_phone FROM public.orders",
+		DryRun:        true,
+	})
+	require.NoError(t, err)
+	require.True(t, maskQueryRes.Valid)
+	require.Equal(t, 2, execCalls)
+	require.Len(t, maskQueryRes.PreviewRows, 1)
+	require.Equal(t, "139****4321", maskQueryRes.PreviewRows[0]["masked_phone"])
+}

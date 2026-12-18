@@ -313,3 +313,87 @@ func TestEmptyResult_ExclusionsAndLimits(t *testing.T) {
 		assert.Contains(t, msg, "SELECT COUNT(*) FROM (<this query>) AS g")
 	})
 }
+
+func TestEmptyResult_SkipsProtectedPIIFilterProbesDualDialect(t *testing.T) {
+	cat := NewStaticCatalog().
+		AddTable("public", "users", []string{"id", "status", "phone", "secret_key"})
+	policies := NewStaticPIIPolicies().
+		Add("public", "users", "phone", "phone", "mask").
+		Add("public", "users", "secret_key", "secret", "block")
+
+	for _, dialect := range []Dialect{DialectPostgres, DialectMySQL} {
+		t.Run(string(dialect), func(t *testing.T) {
+			t.Run("only_pii_filter_executes_zero_probes", func(t *testing.T) {
+				tracker := NewEmptyResultTracker()
+				exec := &mockReadOnlyExecutor{
+					dialect: string(dialect),
+					handler: func(q string) (*connector.QueryResult, error) {
+						t.Fatalf("unexpected probe SQL executed on PII column: %s", q)
+						return nil, nil
+					},
+				}
+
+				for _, col := range []string{"phone", "secret_key"} {
+					sql := "SELECT id FROM users WHERE " + col + " = '13800000000'"
+					query, err := Parse(dialect, sql)
+					require.NoError(t, err)
+
+					msg := tracker.ProbeAndCheckWithOptions(
+						context.Background(),
+						"db-1",
+						query,
+						emptyQueryResult("id"),
+						cat,
+						exec,
+						false,
+						EmptyResultOptions{PIIPolicies: policies},
+					)
+					assert.Empty(t, msg)
+					assert.Empty(t, exec.queries)
+				}
+			})
+
+			t.Run("mixed_filters_only_probe_non_pii_column", func(t *testing.T) {
+				tracker := NewEmptyResultTracker()
+				exec := &mockReadOnlyExecutor{
+					dialect: string(dialect),
+					handler: func(q string) (*connector.QueryResult, error) {
+						if strings.HasPrefix(q, "SELECT 1 ") {
+							return emptyQueryResult("1"), nil
+						}
+						if strings.Contains(q, "LOWER(TRIM(CAST(") {
+							return &connector.QueryResult{
+								Columns:  []string{"value"},
+								Rows:     []map[string]any{{"value": "ACTIVE"}},
+								RowCount: 1,
+							}, nil
+						}
+						return emptyQueryResult("value"), nil
+					},
+				}
+
+				query, err := Parse(dialect, "SELECT id FROM users WHERE status = 'active' AND phone = '13800000000'")
+				require.NoError(t, err)
+
+				msg := tracker.ProbeAndCheckWithOptions(
+					context.Background(),
+					"db-1",
+					query,
+					emptyQueryResult("id"),
+					cat,
+					exec,
+					false,
+					EmptyResultOptions{PIIPolicies: policies},
+				)
+				require.NotEmpty(t, msg)
+				assert.Contains(t, msg, "status")
+				assert.Contains(t, msg, "ACTIVE")
+				assert.NotContains(t, msg, "phone")
+				assert.Len(t, exec.queries, 2)
+				for _, q := range exec.queries {
+					assert.NotContains(t, strings.ToLower(q), "phone")
+				}
+			})
+		})
+	}
+}

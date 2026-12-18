@@ -112,6 +112,11 @@ func IsAggregateOverNothing(query *ParsedQuery, result *connector.QueryResult) b
 	return true
 }
 
+// EmptyResultOptions 配置空结果探针的可选安全选项。
+type EmptyResultOptions struct {
+	PIIPolicies PIIPolicyLookup
+}
+
 // ProbeAndCheck 在满足空结果或空聚合触发条件时，自动对 WHERE/HAVING 单表字面量谓词进行只读探针并返回纠偏证据；
 // 若通过或不应拦截（例如全部单条件均有行、已探针过、无过滤子句或最后一次尝试），返回空字符串。
 func (t *EmptyResultTracker) ProbeAndCheck(
@@ -122,6 +127,21 @@ func (t *EmptyResultTracker) ProbeAndCheck(
 	catalog Catalog,
 	exec ReadOnlyExecutor,
 	lastAttempt bool,
+) string {
+	return t.ProbeAndCheckWithOptions(ctx, databaseKey, query, result, catalog, exec, lastAttempt, EmptyResultOptions{})
+}
+
+// ProbeAndCheckWithOptions 在 ProbeAndCheck 基础上支持注入 PIIPolicies：
+// 对涉及 mask 或 block 策略的过滤列直接跳过探针，杜绝探针反向泄露 PII 明文。
+func (t *EmptyResultTracker) ProbeAndCheckWithOptions(
+	ctx context.Context,
+	databaseKey string,
+	query *ParsedQuery,
+	result *connector.QueryResult,
+	catalog Catalog,
+	exec ReadOnlyExecutor,
+	lastAttempt bool,
+	opts EmptyResultOptions,
 ) string {
 	if t == nil || query == nil || result == nil || lastAttempt {
 		return ""
@@ -145,7 +165,7 @@ func (t *EmptyResultTracker) ProbeAndCheck(
 		return ""
 	}
 
-	rejection := t.evaluateProbes(ctx, query, isAggregate, catalog, exec)
+	rejection := t.evaluateProbes(ctx, query, isAggregate, catalog, exec, opts)
 	t.probed[canonical] = struct{}{}
 	if rejection == "" {
 		return ""
@@ -160,6 +180,7 @@ func (t *EmptyResultTracker) evaluateProbes(
 	isAggregate bool,
 	catalog Catalog,
 	exec ReadOnlyExecutor,
+	opts EmptyResultOptions,
 ) string {
 	var outcome, again string
 	if isAggregate {
@@ -174,7 +195,12 @@ func (t *EmptyResultTracker) evaluateProbes(
 	filters := ExtractLiteralFilters(query, catalog)
 	var probed []LiteralFilter
 	var notChecked []string
+	skippedPII := 0
 	for _, f := range filters {
+		if f.Table != nil && filterTouchesProtectedPII(f, opts.PIIPolicies) {
+			skippedPII++
+			continue
+		}
 		if f.Table != nil && len(probed) < maxEmptyResultFilters {
 			probed = append(probed, f)
 		} else if raw := strings.TrimSpace(f.Predicate.RawSQL); raw != "" {
@@ -183,7 +209,7 @@ func (t *EmptyResultTracker) evaluateProbes(
 	}
 
 	if len(probed) == 0 {
-		if isAggregate {
+		if isAggregate || (skippedPII > 0 && len(notChecked) == 0) {
 			return ""
 		}
 		reason := "no filter compares a column with a value"
@@ -255,6 +281,28 @@ func (t *EmptyResultTracker) evaluateProbes(
 		strings.Join(lines, "\n"),
 		again,
 	)
+}
+
+func filterTouchesProtectedPII(f LiteralFilter, policies PIIPolicyLookup) bool {
+	if policies == nil || f.Table == nil {
+		return false
+	}
+	checkCol := func(col *ColumnRef) bool {
+		if col == nil || strings.TrimSpace(col.Name) == "" {
+			return false
+		}
+		info, ok := policies.Lookup(f.Table.Schema, f.Table.Name, col.Name)
+		return ok && isProtectedPIIPolicy(info.Policy)
+	}
+	if checkCol(f.Predicate.LeftColumn) {
+		return true
+	}
+	for i := range f.Predicate.SubjectColumns {
+		if checkCol(&f.Predicate.SubjectColumns[i]) {
+			return true
+		}
+	}
+	return false
 }
 
 func formatUncheckedEmptyResult(outcome, reason, again string) string {

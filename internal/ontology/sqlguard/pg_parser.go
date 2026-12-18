@@ -336,9 +336,10 @@ func buildPGSelectScope(stmt *pg_query.SelectStmt, outerCTEs map[string]struct{}
 				cteScope = buildPGSelectScope(q.GetSelectStmt(), inScopeCTEs)
 			}
 			scope.CTEs = append(scope.CTEs, CTEDef{
-				Name:      cteName,
-				Recursive: wc.GetRecursive() || cte.GetCterecursive(),
-				Scope:     cteScope,
+				Name:          cteName,
+				ColumnAliases: extractPGStringNodes(cte.GetAliascolnames()),
+				Recursive:     wc.GetRecursive() || cte.GetCterecursive(),
+				Scope:         cteScope,
 			})
 		}
 	}
@@ -365,7 +366,7 @@ func buildPGSelectScope(stmt *pg_query.SelectStmt, outerCTEs map[string]struct{}
 		if rt == nil {
 			continue
 		}
-		item := buildPGSelectItem(rt)
+		item := buildPGSelectItem(rt, inScopeCTEs)
 		scope.SelectItems = append(scope.SelectItems, item)
 		collectPGExprDetails(rt.GetVal(), ClauseSelect, scope, inScopeCTEs, false)
 	}
@@ -439,39 +440,64 @@ func buildPGTableRef(node *pg_query.Node, cteNames map[string]struct{}) (TableRe
 	case *pg_query.Node_RangeVar:
 		rv := n.RangeVar
 		alias := ""
+		var colAliases []string
 		if rv.GetAlias() != nil {
 			alias = rv.GetAlias().GetAliasname()
+			colAliases = extractPGStringNodes(rv.GetAlias().GetColnames())
 		}
 		_, isCTE := cteNames[strings.ToLower(rv.GetRelname())]
 		if rv.GetSchemaname() != "" || rv.GetCatalogname() != "" {
 			isCTE = false
 		}
 		return TableRef{
-			Catalog: rv.GetCatalogname(),
-			Schema:  rv.GetSchemaname(),
-			Name:    rv.GetRelname(),
-			Alias:   alias,
-			IsCTE:   isCTE,
-			RawSQL:  deparsePGNode(node),
+			Catalog:       rv.GetCatalogname(),
+			Schema:        rv.GetSchemaname(),
+			Name:          rv.GetRelname(),
+			Alias:         alias,
+			ColumnAliases: colAliases,
+			IsCTE:         isCTE,
+			RawSQL:        deparsePGNode(node),
 		}, true
 	case *pg_query.Node_RangeSubselect:
 		rs := n.RangeSubselect
 		alias := ""
+		var colAliases []string
 		if rs.GetAlias() != nil {
 			alias = rs.GetAlias().GetAliasname()
+			colAliases = extractPGStringNodes(rs.GetAlias().GetColnames())
 		}
 		var subScope *SelectScope
 		if rs.GetSubquery() != nil && rs.GetSubquery().GetSelectStmt() != nil {
 			subScope = buildPGSelectScope(rs.GetSubquery().GetSelectStmt(), cteNames)
 		}
 		return TableRef{
-			Alias:     alias,
-			IsDerived: true,
-			Subquery:  subScope,
+			Alias:         alias,
+			ColumnAliases: colAliases,
+			IsDerived:     true,
+			Subquery:      subScope,
 		}, true
 	default:
 		return TableRef{}, false
 	}
+}
+
+func extractPGStringNodes(nodes []*pg_query.Node) []string {
+	if len(nodes) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		if n == nil {
+			out = append(out, "")
+			continue
+		}
+		if s := n.GetString_(); s != nil {
+			out = append(out, strings.TrimSpace(s.GetSval()))
+		} else {
+			out = append(out, "")
+		}
+	}
+	return out
 }
 
 func mapPGJoinType(jt pg_query.JoinType, isNatural bool) JoinType {
@@ -490,7 +516,7 @@ func mapPGJoinType(jt pg_query.JoinType, isNatural bool) JoinType {
 	}
 }
 
-func buildPGSelectItem(rt *pg_query.ResTarget) SelectItem {
+func buildPGSelectItem(rt *pg_query.ResTarget, cteNames map[string]struct{}) SelectItem {
 	item := SelectItem{
 		Alias:   rt.GetName(),
 		ExprSQL: deparsePGNode(rt.GetVal()),
@@ -499,6 +525,7 @@ func buildPGSelectItem(rt *pg_query.ResTarget) SelectItem {
 	if val == nil {
 		return item
 	}
+	bare := stripPGCasts(val)
 	if cr := val.GetColumnRef(); cr != nil {
 		ref, isStar, starQual := parsePGColumnRef(cr, ClauseSelect)
 		if isStar {
@@ -508,14 +535,90 @@ func buildPGSelectItem(rt *pg_query.ResTarget) SelectItem {
 			item.DirectColumn = &ref
 		}
 	}
+	if !item.IsStar {
+		cols, _ := collectLocalPGCols(val, ClauseSelect)
+		item.ReferencedColumns = cols
+		item.ScalarSubqueries = collectPGSelectSubqueries(val, cteNames)
+	}
 	item.IsAggregateOnly = isPGAggregateOnlyExpr(val)
+	item.IsCountAggregate = isPGCountAggregateExpr(val)
 	if fc := val.GetFuncCall(); fc != nil && fc.GetOver() == nil {
 		_, fnName := extractPGFuncName(fc.GetFuncname())
 		if strings.EqualFold(fnName, "count") {
 			item.IsBareCount = true
 		}
 	}
+	if bare != nil {
+		switch {
+		case bare.GetFuncCall() != nil:
+			_, fnName := extractPGFuncName(bare.GetFuncCall().GetFuncname())
+			item.DefaultColumnName = strings.ToLower(strings.TrimSpace(fnName))
+		case bare.GetCoalesceExpr() != nil:
+			item.DefaultColumnName = "coalesce"
+		case bare.GetCaseExpr() != nil:
+			item.DefaultColumnName = "case"
+		}
+	}
 	return item
+}
+
+func collectPGSelectSubqueries(node *pg_query.Node, cteNames map[string]struct{}) []*SelectScope {
+	var scopes []*SelectScope
+	var walk func(n *pg_query.Node)
+	walk = func(n *pg_query.Node) {
+		if n == nil {
+			return
+		}
+		if sl := n.GetSubLink(); sl != nil {
+			if sub := sl.GetSubselect(); sub != nil && sub.GetSelectStmt() != nil {
+				scopes = append(scopes, buildPGSelectScope(sub.GetSelectStmt(), cteNames))
+			}
+			return
+		}
+		walkPGChildren(n.ProtoReflect(), func(child *pg_query.Node) bool {
+			walk(child)
+			return true
+		})
+	}
+	walk(node)
+	return scopes
+}
+
+func isPGCountAggregateExpr(node *pg_query.Node) bool {
+	bare := stripPGCasts(node)
+	if bare == nil {
+		return false
+	}
+	if fc := bare.GetFuncCall(); fc != nil {
+		_, fnName := extractPGFuncName(fc.GetFuncname())
+		if strings.EqualFold(fnName, "count") {
+			return true
+		}
+		if (strings.EqualFold(fnName, "coalesce") || strings.EqualFold(fnName, "nullif")) && len(fc.GetArgs()) >= 1 {
+			if !isPGCountAggregateExpr(fc.GetArgs()[0]) {
+				return false
+			}
+			for _, arg := range fc.GetArgs()[1:] {
+				if pgHasColumnsOrSubqueries(arg) {
+					return false
+				}
+			}
+			return true
+		}
+		return false
+	}
+	if ce := bare.GetCoalesceExpr(); ce != nil && len(ce.GetArgs()) >= 1 {
+		if !isPGCountAggregateExpr(ce.GetArgs()[0]) {
+			return false
+		}
+		for _, arg := range ce.GetArgs()[1:] {
+			if pgHasColumnsOrSubqueries(arg) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func buildPGGroupByItem(node *pg_query.Node) GroupByItem {

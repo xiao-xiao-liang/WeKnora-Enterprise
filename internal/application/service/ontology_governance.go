@@ -1302,7 +1302,7 @@ func (s *ontologyGovernanceService) CreateSQLAttribute(
 		return nil, err
 	}
 
-	valRes, _, err := s.validateSQLAttributeStatic(ctx, db, term.ID, sqlExpr)
+	valRes, _, _, err := s.validateSQLAttributeStatic(ctx, db, term.ID, sqlExpr)
 	if err != nil {
 		return nil, err
 	}
@@ -1411,7 +1411,7 @@ func (s *ontologyGovernanceService) UpdateSQLAttribute(
 	}
 
 	if input.SQLExpression != nil || input.TermID != nil {
-		valRes, _, valErr := s.validateSQLAttributeStatic(ctx, db, term.ID, effectiveSQLExpr)
+		valRes, _, _, valErr := s.validateSQLAttributeStatic(ctx, db, term.ID, effectiveSQLExpr)
 		if valErr != nil {
 			return nil, valErr
 		}
@@ -1483,7 +1483,7 @@ func (s *ontologyGovernanceService) ValidateSQLAttribute(
 
 	termID := strings.TrimSpace(input.TermID)
 	sqlExpr := strings.TrimSpace(input.SQLExpression)
-	valRes, dryRunSQL, err := s.validateSQLAttributeStatic(ctx, db, termID, sqlExpr)
+	valRes, dryRunSQL, piiRes, err := s.validateSQLAttributeStatic(ctx, db, termID, sqlExpr)
 	if err != nil {
 		return nil, err
 	}
@@ -1511,6 +1511,7 @@ func (s *ontologyGovernanceService) ValidateSQLAttribute(
 			return valRes, nil
 		}
 		if qRes != nil {
+			qRes, _ = sqlguard.ApplyPIIMaskingWithResult(qRes, piiRes)
 			valRes.PreviewColumns = append([]string{}, qRes.Columns...)
 			rows := qRes.Rows
 			truncated := qRes.Truncated
@@ -1530,7 +1531,7 @@ func (s *ontologyGovernanceService) validateSQLAttributeStatic(
 	ctx context.Context,
 	db *types.OntologyDatabase,
 	termID, rawExpr string,
-) (*interfaces.OntologySQLAttributeValidateResult, string, error) {
+) (*interfaces.OntologySQLAttributeValidateResult, string, sqlguard.PIIResult, error) {
 	trimmed := strings.TrimSpace(rawExpr)
 	res := &interfaces.OntologySQLAttributeValidateResult{
 		Valid:             false,
@@ -1541,26 +1542,26 @@ func (s *ontologyGovernanceService) validateSQLAttributeStatic(
 	}
 	if trimmed == "" {
 		res.Errors = append(res.Errors, "sql_expression is required")
-		return res, "", nil
+		return res, "", sqlguard.PIIResult{}, nil
 	}
 
 	dialect, err := sqlguard.NormalizeDialect(db.Dialect)
 	if err != nil {
 		res.Errors = append(res.Errors, err.Error())
-		return res, "", nil
+		return res, "", sqlguard.PIIResult{}, nil
 	}
 	mode := classifySQLAttributeMode(dialect, trimmed)
 	res.Mode = mode
 
 	if termID != "" {
 		if _, err := s.semanticRepo.GetTermByID(ctx, db.TenantID, db.ID, termID); err != nil {
-			return nil, "", err
+			return nil, "", sqlguard.PIIResult{}, err
 		}
 	}
 
-	catalog, schemaByID, tables, err := s.buildSQLGuardCatalog(ctx, db.TenantID, db.ID)
+	catalog, piiPolicies, schemaByID, tables, err := s.buildSQLGuardCatalog(ctx, db.TenantID, db.ID)
 	if err != nil {
-		return nil, "", err
+		return nil, "", sqlguard.PIIResult{}, err
 	}
 
 	var probeSQL string
@@ -1570,21 +1571,21 @@ func (s *ontologyGovernanceService) validateSQLAttributeStatic(
 		inner := stripTrailingSQLSemicolon(dialect, trimmed)
 		if inner == "" {
 			res.Errors = append(res.Errors, "sql_expression is required")
-			return res, "", nil
+			return res, "", sqlguard.PIIResult{}, nil
 		}
 		dryRunSQL = fmt.Sprintf("SELECT * FROM (\n%s\n) AS _ont_metric_preview LIMIT %d", inner, sqlAttributeDryRunFetchLimit)
 	} else {
 		if termID == "" {
 			res.Errors = append(res.Errors, "term_id is required when validating an SQL metric expression")
-			return res, "", nil
+			return res, "", sqlguard.PIIResult{}, nil
 		}
 		anchorSchema, anchorTable, anchorErr := s.resolveTermAnchorTable(ctx, db.TenantID, db.ID, termID, schemaByID, tables)
 		if anchorErr != nil {
-			return nil, "", anchorErr
+			return nil, "", sqlguard.PIIResult{}, anchorErr
 		}
 		if anchorTable == nil {
 			res.Errors = append(res.Errors, "term has no linked physical table to validate expression; link a table or provide a full SELECT query")
-			return res, "", nil
+			return res, "", sqlguard.PIIResult{}, nil
 		}
 		qualifiedTable := sqlguard.QuoteQualifiedTable(dialect, anchorSchema, anchorTable.Name)
 		probeSQL = fmt.Sprintf("SELECT (\n%s\n) AS metric_value FROM %s LIMIT 1", trimmed, qualifiedTable)
@@ -1594,36 +1595,42 @@ func (s *ontologyGovernanceService) validateSQLAttributeStatic(
 	checkRes := sqlguard.CheckCatalog(dialect, probeSQL, catalog, nil)
 	if checkRes == nil {
 		res.Errors = append(res.Errors, "sql validation failed")
-		return res, "", nil
+		return res, "", sqlguard.PIIResult{}, nil
 	}
 	if len(checkRes.Problems) > 0 {
 		res.Errors = append(res.Errors, checkRes.Problems...)
-		return res, "", nil
+		return res, "", sqlguard.PIIResult{}, nil
+	}
+
+	piiRes := sqlguard.CheckPII(checkRes.Query, catalog, piiPolicies)
+	if piiRes.Blocked {
+		res.Errors = append(res.Errors, piiRes.BlockReason)
+		return res, "", piiRes, nil
 	}
 
 	if checkRes.Query != nil {
 		res.ReferencedTables, res.ReferencedColumns = extractReferencedPhysicalTablesAndColumns(checkRes.Query, catalog)
 	}
 	res.Valid = true
-	return res, dryRunSQL, nil
+	return res, dryRunSQL, piiRes, nil
 }
 
 func (s *ontologyGovernanceService) buildSQLGuardCatalog(
 	ctx context.Context,
 	tenantID uint64,
 	databaseID string,
-) (*sqlguard.StaticCatalog, map[string]string, []*types.OntologyTable, error) {
+) (*sqlguard.StaticCatalog, *sqlguard.StaticPIIPolicies, map[string]string, []*types.OntologyTable, error) {
 	schemas, err := s.catalogRepo.ListSchemas(ctx, tenantID, databaseID)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	tables, err := s.catalogRepo.ListTables(ctx, tenantID, databaseID)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	cols, err := s.catalogRepo.ListColumnsByDatabase(ctx, tenantID, databaseID)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 
 	schemaByID := make(map[string]string, len(schemas))
@@ -1632,10 +1639,22 @@ func (s *ontologyGovernanceService) buildSQLGuardCatalog(
 			schemaByID[sc.ID] = sc.Name
 		}
 	}
+	tableByID := make(map[string]*types.OntologyTable, len(tables))
+	for _, tbl := range tables {
+		if tbl != nil {
+			tableByID[tbl.ID] = tbl
+		}
+	}
 	colsByTable := make(map[string][]string, len(tables))
+	piiPolicies := sqlguard.NewStaticPIIPolicies()
 	for _, col := range cols {
 		if col != nil {
 			colsByTable[col.TableID] = append(colsByTable[col.TableID], col.Name)
+			if strings.TrimSpace(col.PIIType) != "" || strings.TrimSpace(col.PIIPolicy) != "" {
+				if tbl := tableByID[col.TableID]; tbl != nil {
+					piiPolicies.Add(schemaByID[tbl.SchemaID], tbl.Name, col.Name, col.PIIType, col.PIIPolicy)
+				}
+			}
 		}
 	}
 
@@ -1646,7 +1665,7 @@ func (s *ontologyGovernanceService) buildSQLGuardCatalog(
 		}
 		catalog.AddTable(schemaByID[tbl.SchemaID], tbl.Name, colsByTable[tbl.ID])
 	}
-	return catalog, schemaByID, tables, nil
+	return catalog, piiPolicies, schemaByID, tables, nil
 }
 
 func (s *ontologyGovernanceService) resolveTermAnchorTable(

@@ -9,6 +9,7 @@ import (
 
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/ontology/connector"
+	"github.com/Tencent/WeKnora/internal/ontology/sqlguard"
 	"github.com/Tencent/WeKnora/internal/ontology/viz"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/utils"
@@ -102,10 +103,11 @@ func (t *OntologySubmitTool) Execute(ctx context.Context, args json.RawMessage) 
 		return toolFailure(err.Error()), nil
 	}
 
-	parsed, catalog, profiles, guardErr := validateSQLBeforeExec(ctx, t.state, t.executor, dbMeta, rawSQL)
+	validated, guardErr := validateSQLBeforeExec(ctx, t.state, t.executor, dbMeta, rawSQL)
 	if guardErr != "" {
 		return toolFailure(guardErr), nil
 	}
+	parsed, catalog, profiles := validated.parsed, validated.catalog, validated.profiles
 
 	// Join 扇出（Fanout）膨胀检测：同库同一规范化 SQL 最多拦截 1 次，二次提交放行。
 	if fanoutErr := t.state.CheckFanoutSubmit(dbMeta.ID, parsed, catalog, profiles); fanoutErr != "" {
@@ -114,13 +116,16 @@ func (t *OntologySubmitTool) Execute(ctx context.Context, args json.RawMessage) 
 
 	canonical := parsed.CanonicalSQL()
 	var res *connector.QueryResult
+	var maskedCols []string
 	var reusedHeldEmpty bool
 
 	if held := t.state.HeldEmptyResult(dbMeta.ID, parsed); held != nil {
 		res = held
 		reusedHeldEmpty = true
+		maskedCols = sqlguard.MatchedMaskColumns(res, validated.piiRes)
 	} else if cached, ok := t.state.GetLastRunResult(dbMeta.ID, canonical); ok {
 		res = cached
+		maskedCols = sqlguard.MatchedMaskColumns(res, validated.piiRes)
 	} else {
 		if err := t.state.ConsumeSQLBudget(); err != nil {
 			return toolFailure(err.Error()), nil
@@ -150,8 +155,15 @@ func (t *OntologySubmitTool) Execute(ctx context.Context, args json.RawMessage) 
 		if execRes == nil {
 			execRes = &connector.QueryResult{Columns: []string{}, Rows: []map[string]any{}}
 		}
-		res = execRes
+		res, maskedCols = sqlguard.ApplyPIIMaskingWithResult(execRes, validated.piiRes)
 		t.state.SetLastRunResult(dbMeta.ID, canonical, res)
+	}
+
+	if len(maskedCols) > 0 {
+		assumptions = normalizeAssumptions(append(
+			assumptions,
+			fmt.Sprintf("Sensitive PII columns were automatically masked: %s", strings.Join(maskedCols, ", ")),
+		))
 	}
 
 	// 空结果自动滤值探针（同 SQL 最多拦截 1 次；若结果复用了前次被拦截暂存结果则不再重复探针）。

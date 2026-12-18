@@ -342,10 +342,18 @@ func extractMySQLWithClause(wc *ast.WithClause, scope *SelectScope, cteNames map
 				cteScope = buildMySQLSetOprScope(q, cteNames)
 			}
 		}
+		var colAliases []string
+		if len(cte.ColNameList) > 0 {
+			colAliases = make([]string, 0, len(cte.ColNameList))
+			for _, col := range cte.ColNameList {
+				colAliases = append(colAliases, strings.TrimSpace(col.O))
+			}
+		}
 		scope.CTEs = append(scope.CTEs, CTEDef{
-			Name:      name,
-			Recursive: wc.IsRecursive || cte.IsRecursive,
-			Scope:     cteScope,
+			Name:          name,
+			ColumnAliases: colAliases,
+			Recursive:     wc.IsRecursive || cte.IsRecursive,
+			Scope:         cteScope,
 		})
 	}
 }
@@ -372,7 +380,7 @@ func buildMySQLSelectScope(stmt *ast.SelectStmt, outerCTEs map[string]struct{}) 
 			if field == nil || field.Auxiliary {
 				continue
 			}
-			item := buildMySQLSelectItem(field)
+			item := buildMySQLSelectItem(field, inScopeCTEs)
 			scope.SelectItems = append(scope.SelectItems, item)
 			if field.WildCard != nil {
 				scope.Columns = append(scope.Columns, ColumnRef{
@@ -512,7 +520,7 @@ func mapMySQLJoinType(j *ast.Join) JoinType {
 	}
 }
 
-func buildMySQLSelectItem(field *ast.SelectField) SelectItem {
+func buildMySQLSelectItem(field *ast.SelectField, cteNames map[string]struct{}) SelectItem {
 	if field.WildCard != nil {
 		return SelectItem{
 			IsStar:        true,
@@ -524,16 +532,81 @@ func buildMySQLSelectItem(field *ast.SelectField) SelectItem {
 		Alias:   field.AsName.O,
 		ExprSQL: restoreMySQLNode(field.Expr),
 	}
+	item.DefaultColumnName = item.ExprSQL
 	bare := unparenMySQLExpr(field.Expr)
 	if col, ok := bare.(*ast.ColumnNameExpr); ok && col.Name != nil {
 		ref := mysqlColumnRef(col.Name, ClauseSelect)
 		item.DirectColumn = &ref
 	}
+	cols, _ := collectLocalMySQLCols(field.Expr, ClauseSelect)
+	item.ReferencedColumns = cols
+	item.ScalarSubqueries = collectMySQLSelectSubqueries(field.Expr, cteNames)
 	item.IsAggregateOnly = isMySQLAggregateOnlyExpr(bare)
+	item.IsCountAggregate = isMySQLCountAggregateExpr(bare)
 	if agg, ok := bare.(*ast.AggregateFuncExpr); ok && strings.EqualFold(agg.F, "count") {
 		item.IsBareCount = true
 	}
 	return item
+}
+
+func collectMySQLSelectSubqueries(expr ast.ExprNode, cteNames map[string]struct{}) []*SelectScope {
+	if expr == nil {
+		return nil
+	}
+	v := &mysqlSelectSubqueryCollector{cteNames: cteNames}
+	expr.Accept(v)
+	return v.scopes
+}
+
+type mysqlSelectSubqueryCollector struct {
+	cteNames map[string]struct{}
+	scopes   []*SelectScope
+}
+
+func (v *mysqlSelectSubqueryCollector) Enter(in ast.Node) (ast.Node, bool) {
+	if sq, ok := in.(*ast.SubqueryExpr); ok && sq.Query != nil {
+		switch q := sq.Query.(type) {
+		case *ast.SelectStmt:
+			v.scopes = append(v.scopes, buildMySQLSelectScope(q, v.cteNames))
+		case *ast.SetOprStmt:
+			v.scopes = append(v.scopes, buildMySQLSetOprScope(q, v.cteNames))
+		}
+		return in, true
+	}
+	return in, false
+}
+
+func (v *mysqlSelectSubqueryCollector) Leave(in ast.Node) (ast.Node, bool) {
+	return in, true
+}
+
+func isMySQLCountAggregateExpr(expr ast.ExprNode) bool {
+	bare := unparenMySQLExpr(expr)
+	if bare == nil {
+		return false
+	}
+	switch n := bare.(type) {
+	case *ast.AggregateFuncExpr:
+		return strings.EqualFold(n.F, "count")
+	case *ast.WindowFuncExpr:
+		return strings.EqualFold(n.Name, "count")
+	case *ast.FuncCastExpr:
+		return isMySQLCountAggregateExpr(n.Expr)
+	case *ast.FuncCallExpr:
+		fn := strings.ToLower(strings.TrimSpace(n.FnName.O))
+		if (fn == "coalesce" || fn == "ifnull" || fn == "nullif") && len(n.Args) >= 1 {
+			if !isMySQLCountAggregateExpr(n.Args[0]) {
+				return false
+			}
+			for _, arg := range n.Args[1:] {
+				if mysqlHasColsOrSubquery(arg) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func buildMySQLGroupByItem(by *ast.ByItem) GroupByItem {

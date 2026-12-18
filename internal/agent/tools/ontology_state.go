@@ -47,6 +47,13 @@ type OntologySQLExecutor interface {
 	LoadCatalogAndProfiles(ctx context.Context, tenantID uint64, databaseID string) (sqlguard.Catalog, sqlguard.KeyProfileLookup, error)
 }
 
+// OntologyPIIPolicyLoader 为可选扩展接口，用于在同一次元数据加载中同时构建 PII 策略表。
+type OntologyPIIPolicyLoader interface {
+	LoadCatalogProfilesAndPII(ctx context.Context, tenantID uint64, databaseID string) (sqlguard.Catalog, sqlguard.KeyProfileLookup, sqlguard.PIIPolicyLookup, error)
+}
+
+var _ OntologyPIIPolicyLoader = (*serviceOntologySQLExecutor)(nil)
+
 // serviceOntologySQLExecutor 基于 OntologyDatabaseService 与 OntologyCatalogRepository 提供默认实现。
 type serviceOntologySQLExecutor struct {
 	dbService   interfaces.OntologyDatabaseService
@@ -76,22 +83,34 @@ func (e *serviceOntologySQLExecutor) LoadCatalogAndProfiles(
 	tenantID uint64,
 	databaseID string,
 ) (sqlguard.Catalog, sqlguard.KeyProfileLookup, error) {
+	cat, prof, _, err := e.LoadCatalogProfilesAndPII(ctx, tenantID, databaseID)
+	return cat, prof, err
+}
+
+func (e *serviceOntologySQLExecutor) LoadCatalogProfilesAndPII(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID string,
+) (sqlguard.Catalog, sqlguard.KeyProfileLookup, sqlguard.PIIPolicyLookup, error) {
 	if e == nil || e.catalogRepo == nil || !e.catalogRepo.IsAvailable() {
-		return nil, nil, types.ErrOntologyUnavailable
+		return nil, nil, nil, types.ErrOntologyUnavailable
 	}
 	schemas, err := e.catalogRepo.ListSchemas(ctx, tenantID, databaseID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("load ontology schemas: %w", err)
+		return nil, nil, nil, fmt.Errorf("load ontology schemas: %w", err)
 	}
 	tables, err := e.catalogRepo.ListTables(ctx, tenantID, databaseID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("load ontology tables: %w", err)
+		return nil, nil, nil, fmt.Errorf("load ontology tables: %w", err)
 	}
 	columns, err := e.catalogRepo.ListColumnsByDatabase(ctx, tenantID, databaseID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("load ontology columns: %w", err)
+		return nil, nil, nil, fmt.Errorf("load ontology columns: %w", err)
 	}
-	return BuildStaticCatalogAndProfiles(schemas, tables, columns), BuildStaticKeyProfiles(schemas, tables, columns).Lookup, nil
+	return BuildStaticCatalogAndProfiles(schemas, tables, columns),
+		BuildStaticKeyProfiles(schemas, tables, columns).Lookup,
+		BuildStaticPIIPolicies(schemas, tables, columns),
+		nil
 }
 
 // BuildStaticCatalogAndProfiles 根据目录元信息构建用于 sqlguard 防幻觉校验的 StaticCatalog。
@@ -160,6 +179,41 @@ func BuildStaticKeyProfiles(
 	return profiles
 }
 
+// BuildStaticPIIPolicies 根据列 PII 元信息构建查询期 PII 护栏使用的 StaticPIIPolicies。
+func BuildStaticPIIPolicies(
+	schemas []*types.OntologySchema,
+	tables []*types.OntologyTable,
+	columns []*types.OntologyColumn,
+) *sqlguard.StaticPIIPolicies {
+	policies := sqlguard.NewStaticPIIPolicies()
+	schemaByID := make(map[string]string, len(schemas))
+	for _, s := range schemas {
+		if s != nil {
+			schemaByID[s.ID] = s.Name
+		}
+	}
+	tableByID := make(map[string]*types.OntologyTable, len(tables))
+	for _, t := range tables {
+		if t != nil {
+			tableByID[t.ID] = t
+		}
+	}
+	for _, c := range columns {
+		if c == nil {
+			continue
+		}
+		if strings.TrimSpace(c.PIIType) == "" && strings.TrimSpace(c.PIIPolicy) == "" {
+			continue
+		}
+		tbl := tableByID[c.TableID]
+		if tbl == nil {
+			continue
+		}
+		policies.Add(schemaByID[tbl.SchemaID], tbl.Name, c.Name, c.PIIType, c.PIIPolicy)
+	}
+	return policies
+}
+
 type cachedSQLRun struct {
 	databaseID   string
 	canonicalSQL string
@@ -196,8 +250,9 @@ type OntologyTurnState struct {
 }
 
 type cachedCatalogEntry struct {
-	catalog  sqlguard.Catalog
-	profiles sqlguard.KeyProfileLookup
+	catalog     sqlguard.Catalog
+	profiles    sqlguard.KeyProfileLookup
+	piiPolicies sqlguard.PIIPolicyLookup
 }
 
 // NewOntologyTurnState 创建请求级智能问数状态机。
@@ -615,7 +670,17 @@ func (s *OntologyTurnState) ProbeEmptyResult(
 		tracker = sqlguard.NewEmptyResultTracker()
 		s.emptyTrackers[databaseID] = tracker
 	}
-	return tracker.ProbeAndCheck(ctx, databaseID, query, result, catalog, exec, lastAttempt)
+	piiPolicies := s.catalogCache[databaseID].piiPolicies
+	return tracker.ProbeAndCheckWithOptions(
+		ctx,
+		databaseID,
+		query,
+		result,
+		catalog,
+		exec,
+		lastAttempt,
+		sqlguard.EmptyResultOptions{PIIPolicies: piiPolicies},
+	)
 }
 
 // LoadOrGetCatalogAndProfiles 按数据库缓存已加载的防幻觉目录与 Fanout 画像，避免每次 SQL 调用重复查元数据库。
@@ -624,26 +689,50 @@ func (s *OntologyTurnState) LoadOrGetCatalogAndProfiles(
 	exec OntologySQLExecutor,
 	databaseID string,
 ) (sqlguard.Catalog, sqlguard.KeyProfileLookup, error) {
+	cat, prof, _, err := s.LoadOrGetCatalogProfilesAndPII(ctx, exec, databaseID)
+	return cat, prof, err
+}
+
+// LoadOrGetCatalogProfilesAndPII 按数据库缓存目录、Fanout 画像与 PII 策略，避免每次 SQL 调用重复查元数据库。
+func (s *OntologyTurnState) LoadOrGetCatalogProfilesAndPII(
+	ctx context.Context,
+	exec OntologySQLExecutor,
+	databaseID string,
+) (sqlguard.Catalog, sqlguard.KeyProfileLookup, sqlguard.PIIPolicyLookup, error) {
 	if exec == nil {
-		return nil, nil, errors.New("ontology SQL executor is not configured")
+		return nil, nil, nil, errors.New("ontology SQL executor is not configured")
 	}
 	s.mu.Lock()
 	if entry, ok := s.catalogCache[databaseID]; ok {
 		s.mu.Unlock()
-		return entry.catalog, entry.profiles, nil
+		return entry.catalog, entry.profiles, entry.piiPolicies, nil
 	}
 	tenantID := s.TenantID
 	s.mu.Unlock()
 
-	catalog, profiles, err := exec.LoadCatalogAndProfiles(ctx, tenantID, databaseID)
+	var (
+		catalog     sqlguard.Catalog
+		profiles    sqlguard.KeyProfileLookup
+		piiPolicies sqlguard.PIIPolicyLookup
+		err         error
+	)
+	if piiLoader, ok := exec.(OntologyPIIPolicyLoader); ok {
+		catalog, profiles, piiPolicies, err = piiLoader.LoadCatalogProfilesAndPII(ctx, tenantID, databaseID)
+	} else {
+		catalog, profiles, err = exec.LoadCatalogAndProfiles(ctx, tenantID, databaseID)
+	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	s.mu.Lock()
-	s.catalogCache[databaseID] = cachedCatalogEntry{catalog: catalog, profiles: profiles}
+	s.catalogCache[databaseID] = cachedCatalogEntry{
+		catalog:     catalog,
+		profiles:    profiles,
+		piiPolicies: piiPolicies,
+	}
 	s.mu.Unlock()
-	return catalog, profiles, nil
+	return catalog, profiles, piiPolicies, nil
 }
 
 // HasCompletedCall 检查是否存在完全相同的已完成工具调用（防模型陷入死循环重复调用）。

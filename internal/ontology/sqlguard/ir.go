@@ -165,14 +165,15 @@ type ColumnRef struct {
 
 // TableRef 描述 FROM 或 JOIN 中的表/派生数据源引用。
 type TableRef struct {
-	Catalog   string
-	Schema    string
-	Name      string
-	Alias     string
-	IsDerived bool
-	IsCTE     bool
-	Subquery  *SelectScope
-	RawSQL    string
+	Catalog       string
+	Schema        string
+	Name          string
+	Alias         string
+	ColumnAliases []string
+	IsDerived     bool
+	IsCTE         bool
+	Subquery      *SelectScope
+	RawSQL        string
 }
 
 // EffectiveName 返回当前作用域内可被列限定符引用的名称（优先 Alias，否则 Name）。
@@ -205,20 +206,25 @@ func (t TableRef) IsPhysical() bool {
 
 // CTEDef 描述 WITH 子句中的单个公共表表达式定义。
 type CTEDef struct {
-	Name      string
-	Recursive bool
-	Scope     *SelectScope
+	Name          string
+	ColumnAliases []string
+	Recursive     bool
+	Scope         *SelectScope
 }
 
 // SelectItem 描述 SELECT 投影列表中的单个输出项。
 type SelectItem struct {
-	Alias           string
-	ExprSQL         string
-	IsStar          bool
-	StarQualifier   string
-	DirectColumn    *ColumnRef
-	IsAggregateOnly bool
-	IsBareCount     bool
+	Alias             string
+	ExprSQL           string
+	IsStar            bool
+	StarQualifier     string
+	DirectColumn      *ColumnRef
+	IsAggregateOnly   bool
+	IsBareCount       bool
+	ReferencedColumns []ColumnRef
+	IsCountAggregate  bool
+	DefaultColumnName string
+	ScalarSubqueries  []*SelectScope
 }
 
 // GroupByItem 描述 GROUP BY 子句中的单个分组项。

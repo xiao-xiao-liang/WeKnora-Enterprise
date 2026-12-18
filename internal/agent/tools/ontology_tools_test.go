@@ -72,10 +72,11 @@ func (c *stubOntologyConnector) ExecuteReadOnly(ctx context.Context, query strin
 }
 
 type stubOntologySQLExecutor struct {
-	conn     connector.Connector
-	catalog  sqlguard.Catalog
-	profiles sqlguard.KeyProfileLookup
-	openErr  error
+	conn        connector.Connector
+	catalog     sqlguard.Catalog
+	profiles    sqlguard.KeyProfileLookup
+	piiPolicies sqlguard.PIIPolicyLookup
+	openErr     error
 }
 
 func (e *stubOntologySQLExecutor) OpenConnector(ctx context.Context, tenantID uint64, databaseID string) (connector.Connector, error) {
@@ -89,14 +90,20 @@ func (e *stubOntologySQLExecutor) LoadCatalogAndProfiles(ctx context.Context, te
 	return e.catalog, e.profiles, nil
 }
 
+func (e *stubOntologySQLExecutor) LoadCatalogProfilesAndPII(ctx context.Context, tenantID uint64, databaseID string) (sqlguard.Catalog, sqlguard.KeyProfileLookup, sqlguard.PIIPolicyLookup, error) {
+	return e.catalog, e.profiles, e.piiPolicies, nil
+}
+
 type stubVizPlanner struct {
 	calls int
+	reqs  []viz.PlanRequest
 	spec  *viz.ChartSpec
 	err   error
 }
 
 func (p *stubVizPlanner) PlanChart(ctx context.Context, req viz.PlanRequest) (*viz.ChartSpec, error) {
 	p.calls++
+	p.reqs = append(p.reqs, req)
 	if p.err != nil {
 		return nil, p.err
 	}
@@ -587,5 +594,130 @@ func TestOntologyTools_RunSQLPreservesLiteralCaseInDedup(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, resDup.Success)
 	require.Contains(t, resDup.Error, "duplicate ontology_run_sql")
+	require.Equal(t, 2, conn.execCalls)
+}
+
+func TestOntologyTools_PIIBlockingMaskingAndEmptyProbeProtection(t *testing.T) {
+	ctx := context.Background()
+	cat := sqlguard.NewStaticCatalog().
+		AddTable("public", "users", []string{"id", "name", "phone", "email", "secret_key", "ip_address"})
+	policies := sqlguard.NewStaticPIIPolicies().
+		Add("public", "users", "phone", types.OntologyPIITypePhone, types.OntologyPIIPolicyMask).
+		Add("public", "users", "email", types.OntologyPIITypeEmail, types.OntologyPIIPolicyMask).
+		Add("public", "users", "ip_address", types.OntologyPIITypeIPAddress, types.OntologyPIIPolicyMask).
+		Add("public", "users", "secret_key", types.OntologyPIITypeSecret, types.OntologyPIIPolicyBlock)
+
+	state := NewOntologyTurnState(1, "find customer contact", []OntologyDatabaseMeta{
+		{ID: "db-1", Name: "sales", Dialect: "postgres"},
+	})
+	state.RecordRetrieveResult(retrieval.PurposeSQL, &retrieval.RetrieveResult{
+		TableDetails: map[string]retrieval.TableDetail{
+			"t-users": {DatabaseID: "db-1", SchemaName: "public", TableID: "t-users", TableName: "users"},
+		},
+		ShownFullTableIDs: []string{"t-users"},
+	})
+
+	conn := &stubOntologyConnector{
+		dialect: "postgres",
+		fn: func(ctx context.Context, query string, timeout time.Duration, maxRows int) (*connector.QueryResult, error) {
+			if strings.Contains(query, "13999998888") {
+				return &connector.QueryResult{
+					Columns:  []string{"id", "phone"},
+					Rows:     []map[string]any{},
+					RowCount: 0,
+				}, nil
+			}
+			return &connector.QueryResult{
+				Columns: []string{"id", "phone", "contact_email", "ip_address"},
+				Rows: []map[string]any{
+					{
+						"id":            1,
+						"phone":         "13812345678",
+						"contact_email": "alice@example.com",
+						"ip_address":    "192.168.10.25",
+					},
+				},
+				RowCount: 1,
+			}, nil
+		},
+	}
+	planner := &stubVizPlanner{
+		spec: &viz.ChartSpec{Type: "bar", Title: "Users"},
+	}
+	exec := &stubOntologySQLExecutor{
+		conn:        conn,
+		catalog:     cat,
+		piiPolicies: policies,
+	}
+	runTool := NewOntologyRunSQLTool(state, exec)
+	submitTool := NewOntologySubmitTool(state, exec, planner)
+
+	budgetBefore := state.SQLBudgetRemaining()
+
+	// 1. block 列在 run_sql 与 submit 均被拦截，不执行查询且不消耗预算
+	blockedRun, err := runTool.Execute(ctx, json.RawMessage(`{"sql":"SELECT id FROM public.users WHERE secret_key = 'abc'"}`))
+	require.NoError(t, err)
+	require.False(t, blockedRun.Success)
+	require.Contains(t, blockedRun.Error, types.ErrOntologyPIIBlocked.Error())
+	require.Equal(t, 0, conn.execCalls)
+	require.Equal(t, budgetBefore, state.SQLBudgetRemaining())
+
+	blockedSubmit, err := submitTool.Execute(ctx, json.RawMessage(`{"sql":"SELECT * FROM public.users","response":"users"}`))
+	require.NoError(t, err)
+	require.False(t, blockedSubmit.Success)
+	require.Contains(t, blockedSubmit.Error, types.ErrOntologyPIIBlocked.Error())
+	require.Equal(t, 0, conn.execCalls)
+	require.Equal(t, budgetBefore, state.SQLBudgetRemaining())
+
+	// 2. run_sql 查询含 mask 列：返回预览、Data 与缓存均已脱敏，不含明文
+	maskSQL := `SELECT id, phone, LOWER(email) AS contact_email, ip_address FROM public.users`
+	runPayload, _ := json.Marshal(OntologyRunSQLInput{SQL: maskSQL})
+	runRes, err := runTool.Execute(ctx, runPayload)
+	require.NoError(t, err)
+	require.True(t, runRes.Success)
+	require.Equal(t, 1, conn.execCalls)
+	require.NotContains(t, runRes.Output, "13812345678")
+	require.NotContains(t, runRes.Output, "alice@example.com")
+	require.NotContains(t, runRes.Output, "192.168.10.25")
+	require.Contains(t, runRes.Output, "138****5678")
+	require.Contains(t, runRes.Output, "a***@example.com")
+	require.Contains(t, runRes.Output, "192.168.*.*")
+
+	runRows := runRes.Data["rows"].([]map[string]any)
+	require.Equal(t, "138****5678", runRows[0]["phone"])
+	require.Equal(t, "a***@example.com", runRows[0]["contact_email"])
+	require.Equal(t, "192.168.*.*", runRows[0]["ip_address"])
+
+	// 3. submit 复用 run_sql 缓存结果：不重复查库、传给 viz.Planner 的行已脱敏、不二次破坏 IP 掩码且 assumptions 含脱敏说明
+	submitPayload, _ := json.Marshal(OntologySubmitInput{
+		SQL:         maskSQL,
+		Response:    "Queried masked user contact info.",
+		Assumptions: []string{"Active users only"},
+	})
+	submitRes, err := submitTool.Execute(ctx, submitPayload)
+	require.NoError(t, err)
+	require.True(t, submitRes.Success)
+	require.Equal(t, 1, conn.execCalls)
+	require.Equal(t, 1, planner.calls)
+	require.Equal(t, "138****5678", planner.reqs[0].Rows[0]["phone"])
+	require.Equal(t, "192.168.*.*", planner.reqs[0].Rows[0]["ip_address"])
+
+	submitRows := submitRes.Data["rows"].([]map[string]any)
+	require.Equal(t, "138****5678", submitRows[0]["phone"])
+	require.Equal(t, "a***@example.com", submitRows[0]["contact_email"])
+	require.Equal(t, "192.168.*.*", submitRows[0]["ip_address"])
+	assumptions := submitRes.Data["assumptions"].([]string)
+	require.Len(t, assumptions, 2)
+	require.Contains(t, assumptions[1], "Sensitive PII columns were automatically masked")
+	require.Contains(t, assumptions[1], "phone")
+
+	// 4. submit 直接执行未缓存 SQL 返回空结果且 WHERE 命中 mask 列：跳过空结果探针，不触发额外 SQL
+	emptyPayload, _ := json.Marshal(OntologySubmitInput{
+		SQL:      "SELECT id, phone FROM public.users WHERE phone = '13999998888'",
+		Response: "No matching phone.",
+	})
+	emptyRes, err := submitTool.Execute(ctx, emptyPayload)
+	require.NoError(t, err)
+	require.True(t, emptyRes.Success)
 	require.Equal(t, 2, conn.execCalls)
 }

@@ -2853,20 +2853,26 @@ func (x *memSQLExecutor) OpenConnector(context.Context, uint64, string) (connect
 }
 
 func (x *memSQLExecutor) LoadCatalogAndProfiles(ctx context.Context, tenantID uint64, databaseID string) (sqlguard.Catalog, sqlguard.KeyProfileLookup, error) {
+	cat, prof, _, err := x.LoadCatalogProfilesAndPII(ctx, tenantID, databaseID)
+	return cat, prof, err
+}
+
+func (x *memSQLExecutor) LoadCatalogProfilesAndPII(ctx context.Context, tenantID uint64, databaseID string) (sqlguard.Catalog, sqlguard.KeyProfileLookup, sqlguard.PIIPolicyLookup, error) {
 	schemas, err := x.env.ListSchemas(ctx, tenantID, databaseID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	tables, err := x.env.ListTables(ctx, tenantID, databaseID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	columns, err := x.env.ListColumnsByDatabase(ctx, tenantID, databaseID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	return tools.BuildStaticCatalogAndProfiles(schemas, tables, columns),
-		tools.BuildStaticKeyProfiles(schemas, tables, columns).Lookup, nil
+		tools.BuildStaticKeyProfiles(schemas, tables, columns).Lookup,
+		tools.BuildStaticPIIPolicies(schemas, tables, columns), nil
 }
 
 // ============================================================================

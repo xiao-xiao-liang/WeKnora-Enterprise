@@ -72,11 +72,11 @@ func (t *OntologyRunSQLTool) Execute(ctx context.Context, args json.RawMessage) 
 		return toolFailure("sql cannot be empty"), nil
 	}
 
-	parsed, catalog, _, guardErr := validateSQLBeforeExec(ctx, t.state, t.executor, dbMeta, rawSQL)
+	validated, guardErr := validateSQLBeforeExec(ctx, t.state, t.executor, dbMeta, rawSQL)
 	if guardErr != "" {
 		return toolFailure(guardErr), nil
 	}
-	_ = catalog
+	parsed := validated.parsed
 
 	canonical := parsed.CanonicalSQL()
 	callKey := "run_sql\x00" + dbMeta.ID + "\x00" + canonical
@@ -113,13 +113,19 @@ func (t *OntologyRunSQLTool) Execute(ctx context.Context, args json.RawMessage) 
 	if res == nil {
 		res = &connector.QueryResult{Columns: []string{}, Rows: []map[string]any{}}
 	}
+	res, maskedCols := sqlguard.ApplyPIIMaskingWithResult(res, validated.piiRes)
 
 	t.state.SetLastRunResult(dbMeta.ID, canonical, res)
 	t.state.MarkCallCompleted(callKey)
 
+	outputText := formatQueryResultPreview(dbMeta, res, t.state.SQLBudgetRemaining())
+	if len(maskedCols) > 0 {
+		outputText += fmt.Sprintf("\nNote: Sensitive PII columns were automatically masked: %s.", strings.Join(maskedCols, ", "))
+	}
+
 	return &types.ToolResult{
 		Success: true,
-		Output:  formatQueryResultPreview(dbMeta, res, t.state.SQLBudgetRemaining()),
+		Output:  outputText,
 		Data: map[string]any{
 			"database_id":     dbMeta.ID,
 			"database_name":   dbMeta.Name,
@@ -129,41 +135,59 @@ func (t *OntologyRunSQLTool) Execute(ctx context.Context, args json.RawMessage) 
 			"rows":            res.Rows,
 			"row_count":       res.RowCount,
 			"truncated":       res.Truncated,
+			"masked_columns":  maskedCols,
 			"sql_budget_left": t.state.SQLBudgetRemaining(),
 		},
 	}, nil
 }
 
+type validatedSQLRequest struct {
+	parsed   *sqlguard.ParsedQuery
+	catalog  sqlguard.Catalog
+	profiles sqlguard.KeyProfileLookup
+	piiRes   sqlguard.PIIResult
+}
+
 // validateSQLBeforeExec 为 ontology_run_sql 与 ontology_submit 共用：
-// 执行 AST 只读校验、目录防幻觉、列名模糊纠偏与本轮已见表校验（拦截不消耗 SQL 预算）。
+// 执行 AST 只读校验、目录防幻觉、列名模糊纠偏、本轮已见表校验与 PII 阻断/血缘分析（拦截不消耗 SQL 预算）。
 func validateSQLBeforeExec(
 	ctx context.Context,
 	state *OntologyTurnState,
 	executor OntologySQLExecutor,
 	dbMeta OntologyDatabaseMeta,
 	rawSQL string,
-) (*sqlguard.ParsedQuery, sqlguard.Catalog, sqlguard.KeyProfileLookup, string) {
+) (validatedSQLRequest, string) {
 	dialect, err := sqlguard.NormalizeDialect(dbMeta.Dialect)
 	if err != nil {
-		return nil, nil, nil, fmt.Sprintf("unsupported database dialect %q: %v", dbMeta.Dialect, err)
+		return validatedSQLRequest{}, fmt.Sprintf("unsupported database dialect %q: %v", dbMeta.Dialect, err)
 	}
 
 	roRes := sqlguard.CheckReadOnly(dialect, rawSQL)
 	if !roRes.Valid() {
-		return nil, nil, nil, strings.Join(roRes.Problems, "\n")
+		return validatedSQLRequest{}, strings.Join(roRes.Problems, "\n")
 	}
 
-	catalog, profiles, err := state.LoadOrGetCatalogAndProfiles(ctx, executor, dbMeta.ID)
+	catalog, profiles, piiPolicies, err := state.LoadOrGetCatalogProfilesAndPII(ctx, executor, dbMeta.ID)
 	if err != nil {
-		return nil, nil, nil, fmt.Sprintf("failed to load database catalog: %v", err)
+		return validatedSQLRequest{}, fmt.Sprintf("failed to load database catalog: %v", err)
 	}
 
 	seenSet := state.SeenTableSetSnapshot(dbMeta.ID)
 	if catProblems := sqlguard.CheckCatalogQuery(roRes.Query, catalog, seenSet); len(catProblems) > 0 {
-		return nil, nil, nil, strings.Join(catProblems, "\n")
+		return validatedSQLRequest{}, strings.Join(catProblems, "\n")
 	}
 
-	return roRes.Query, catalog, profiles, ""
+	piiRes := sqlguard.CheckPII(roRes.Query, catalog, piiPolicies)
+	if piiRes.Blocked {
+		return validatedSQLRequest{}, piiRes.BlockReason
+	}
+
+	return validatedSQLRequest{
+		parsed:   roRes.Query,
+		catalog:  catalog,
+		profiles: profiles,
+		piiRes:   piiRes,
+	}, ""
 }
 
 func formatQueryResultPreview(dbMeta OntologyDatabaseMeta, res *connector.QueryResult, budgetLeft int) string {
