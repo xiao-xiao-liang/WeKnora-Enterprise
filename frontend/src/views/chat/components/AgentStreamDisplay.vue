@@ -512,7 +512,7 @@
               </div>
               <div v-if="event === pinnedAnswerEvent && pinnedOntologyResults.length" class="answer-query-results">
                 <ToolResultRenderer v-for="result in pinnedOntologyResults" :key="result.tool_call_id"
-                  display-type="ontology_query_result" :tool-data="result.tool_data" />
+                  :display-type="resolveToolDisplayType(result) || 'ontology_query_result'" :tool-data="result.tool_data" />
               </div>
               <div v-if="event === pinnedAnswerEvent && (pinnedPageLinks.length > 0 || pinnedPageEdits.length > 0)"
                 class="answer-page-links">
@@ -1503,6 +1503,8 @@ const resolveToolDisplayType = (event: any): DisplayType | undefined => {
   if (catalogType) return catalogType
   if (event?.display_type) return event.display_type as DisplayType
   if (event?.tool_data?.display_type === 'ontology_query_result') return 'ontology_query_result'
+  if (event?.tool_data?.display_type === 'data_analysis') return 'data_analysis'
+  if (event?.tool_name === 'data_analysis' && event?.success !== false && event?.tool_data) return 'data_analysis'
   if (event?.tool_name === 'shell_exec' || event?.tool_name === 'shell_exec_async' ||
       event?.tool_name === 'execute_skill_script') {
     return 'shell_exec'
@@ -2462,11 +2464,28 @@ const pinnedAnswerEvent = computed(() => {
 
 const pinnedOntologyResults = computed(() => {
   if (!pinnedAnswerEvent.value) return [];
-  return eventStream.value.filter(event =>
-    event?.type === 'tool_call' && event.tool_name === 'ontology_submit' &&
-    !event.pending && event.success !== false && event.tool_data?.display_type === 'ontology_query_result' &&
-    (event.tool_data.sql || event.tool_data.chart_spec || event.tool_data.rows?.length),
-  );
+  const seen = new Set<string>();
+  return eventStream.value.filter(event => {
+    if (event?.type !== 'tool_call' || event.pending || event.success === false || !event.tool_data) {
+      return false;
+    }
+    const isOntologySubmit =
+      event.tool_name === 'ontology_submit' &&
+      event.tool_data.display_type === 'ontology_query_result' &&
+      (event.tool_data.sql || event.tool_data.chart_spec || event.tool_data.rows?.length);
+    const isDataAnalysis =
+      (event.tool_name === 'data_analysis' || event.tool_data.display_type === 'data_analysis') &&
+      (event.tool_data.sql || event.tool_data.query || event.tool_data.chart_spec || event.tool_data.rows?.length);
+    if (!isOntologySubmit && !isDataAnalysis) {
+      return false;
+    }
+    const id = event.tool_call_id ? String(event.tool_call_id) : '';
+    if (id) {
+      if (seen.has(id)) return false;
+      seen.add(id);
+    }
+    return true;
+  });
 });
 
 const pinnedPageLinks = computed(() => {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,6 +17,7 @@ import (
 	filesvc "github.com/Tencent/WeKnora/internal/application/service/file"
 
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/ontology/viz"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/Tencent/WeKnora/internal/utils"
@@ -31,6 +33,13 @@ import (
 // ID never has to appear inside SQL text.
 const DataAnalysisTableName = "dataset"
 
+const (
+	// DefaultDataAnalysisMaxCardRows limits rows attached to ToolResult.Data for UI card rendering.
+	DefaultDataAnalysisMaxCardRows = 200
+	// DefaultDataAnalysisVizTimeout bounds optional chart recommendation latency.
+	DefaultDataAnalysisVizTimeout = viz.DefaultPlanTimeout
+)
+
 var dataAnalysisTool = BaseTool{
 	name: ToolDataAnalysis,
 	description: "Use this tool when the knowledge is CSV or Excel files. It loads the document into DuckDB " +
@@ -40,7 +49,8 @@ var dataAnalysisTool = BaseTool{
 		"the same table and the source sheet name is exposed as a '__sheet_name' column so you can " +
 		"filter/aggregate per sheet. A legacy binary .xls is converted to .xlsx before it is read; " +
 		"if that conversion fails, re-save the workbook as .xlsx or export the sheet as .csv. " +
-		"If the user's question requires data statistics, convert the question into SQL and execute it.",
+		"If the user's question requires data statistics, convert the question into SQL and execute it. " +
+		"Optionally pass 'chart' with explicit column mapping (type, title, x_field, y_fields, series_field, y_format) to render the result as a chart or KPI card.",
 	schema: utils.GenerateSchema[DataAnalysisInput](),
 }
 
@@ -177,8 +187,9 @@ func buildMissingColumnSuggestion(sqlErr error, schema *TableSchema) string {
 }
 
 type DataAnalysisInput struct {
-	KnowledgeID string `json:"knowledge_id" jsonschema:"doc://N document handle to query"`
-	SQL         string `json:"sql" jsonschema:"Read-only SELECT executed on the document. Reference the document as the table \"dataset\" (for example SELECT COUNT(*) FROM dataset); it is the only table available"` //nolint:lll // jsonschema tag
+	KnowledgeID string            `json:"knowledge_id" jsonschema:"doc://N document handle to query"`
+	SQL         string            `json:"sql" jsonschema:"Read-only SELECT executed on the document. Reference the document as the table \"dataset\" (for example SELECT COUNT(*) FROM dataset); it is the only table available"` //nolint:lll // jsonschema tag
+	Chart       *viz.ChartMapping `json:"chart,omitempty" jsonschema:"Optional chart mapping (type, title, x_field, y_fields, series_field, y_format) to render the query result as a chart or KPI card."`
 }
 
 type DataAnalysisTool struct {
@@ -201,6 +212,42 @@ type DataAnalysisTool struct {
 	storageResolver interfaces.StorageBackendResolver
 	searchTargets   types.SearchTargets
 	scopeEnforced   bool
+	planner         viz.Planner
+	maxCardRows     int
+	question        string
+}
+
+type dataAnalysisUserQuestionContextKey struct{}
+
+// WithUserQuestion stores the current turn's real user question in context so
+// visualization planning can inspect display intent without falling back to
+// document metadata such as titles.
+func WithUserQuestion(ctx context.Context, question string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, dataAnalysisUserQuestionContextKey{}, strings.TrimSpace(question))
+}
+
+// UserQuestionFromContext returns the real user question stored by WithUserQuestion.
+func UserQuestionFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	q, _ := ctx.Value(dataAnalysisUserQuestionContextKey{}).(string)
+	return strings.TrimSpace(q)
+}
+
+// WithQuestion binds the current turn's real user question for chart planning.
+func (t *DataAnalysisTool) WithQuestion(question string) *DataAnalysisTool {
+	t.question = strings.TrimSpace(question)
+	return t
+}
+
+// WithVizPlanner attaches an optional chart recommendation planner for UI result cards.
+func (t *DataAnalysisTool) WithVizPlanner(planner viz.Planner) *DataAnalysisTool {
+	t.planner = planner
+	return t
 }
 
 // WithSearchTargets enables the Agent-only authorization boundary. Other
@@ -341,8 +388,7 @@ func (t *DataAnalysisTool) Execute(ctx context.Context, args json.RawMessage) (*
 	}
 
 	logger.Infof(ctx, "[Tool][DataAnalysis] Received SQL query for session %s: %s", t.sessionID, input.SQL)
-	// Execute single query and get results
-	results, err := t.executeSingleQuery(ctx, input.SQL, schema.TableName)
+	qRes, err := t.executeTypedQuery(ctx, input.SQL, schema.TableName)
 	if err != nil {
 		if suggestion := buildMissingColumnSuggestion(err, schema); suggestion != "" {
 			return &types.ToolResult{
@@ -356,19 +402,75 @@ func (t *DataAnalysisTool) Execute(ctx context.Context, args json.RawMessage) (*
 		}, err
 	}
 
-	warnings := checkQueryResultConsistency(input.SQL, results)
-	queryOutput := t.formatQueryResults(results, input.SQL, warnings)
+	warnings := checkQueryResultConsistency(input.SQL, qRes.StringRows)
+	queryOutput := t.formatQueryResults(qRes.StringRows, input.SQL, warnings)
 	logger.Infof(ctx, "[Tool][DataAnalysis] Completed execution query, total %d rows for session %s",
-		len(results), t.sessionID)
+		qRes.RowCount, t.sessionID)
+
+	limit := t.maxCardRows
+	if limit <= 0 {
+		limit = DefaultDataAnalysisMaxCardRows
+	}
+	cardRows := qRes.Rows
+	truncated := false
+	if len(cardRows) > limit {
+		cardRows = cardRows[:limit]
+		truncated = true
+	}
+
+	databaseName := strings.TrimSpace(input.KnowledgeID)
+	if schema != nil && schema.Metadata != nil {
+		if title, ok := schema.Metadata["knowledge_title"].(string); ok && strings.TrimSpace(title) != "" {
+			databaseName = strings.TrimSpace(title)
+		}
+	}
+
+	var chartSpec *viz.ChartSpec
+	if len(qRes.Columns) > 0 && len(cardRows) > 0 {
+		question := strings.TrimSpace(t.question)
+		if question == "" {
+			question = UserQuestionFromContext(ctx)
+		}
+		planReq := viz.PlanRequest{
+			Question: question,
+			SQL:      input.SQL,
+			Columns:  qRes.Columns,
+			Rows:     cardRows,
+			Chart:    input.Chart,
+			Timeout:  DefaultDataAnalysisVizTimeout,
+		}
+		if input.Chart != nil {
+			chartSpec = viz.BuildChartSpecFromMapping(planReq, *input.Chart)
+		} else if t.planner != nil {
+			planCtx, cancel := context.WithTimeout(ctx, DefaultDataAnalysisVizTimeout)
+			planned, planErr := t.planner.PlanChart(planCtx, planReq)
+			cancel()
+			if planErr != nil {
+				logger.Warnf(ctx, "[Tool][DataAnalysis] viz planning failed, degrading to table view: %v", planErr)
+			} else if planned != nil {
+				chartSpec = planned
+			}
+		}
+	}
+
 	data := map[string]interface{}{
-		"rows":         results,
-		"row_count":    len(results),
-		"query":        input.SQL,
-		"display_type": ToolDataAnalysis,
-		"session_id":   t.sessionID,
+		"rows":          cardRows,
+		"row_count":     qRes.RowCount,
+		"columns":       qRes.Columns,
+		"query":         input.SQL,
+		"sql":           input.SQL,
+		"truncated":     truncated,
+		"dialect":       "duckdb",
+		"database_name": databaseName,
+		"display_type":  ToolDataAnalysis,
+		"session_id":    t.sessionID,
+	}
+	if chartSpec != nil {
+		data["chart_spec"] = chartSpec
 	}
 	if len(warnings) > 0 {
 		data["warnings"] = warnings
+		data["assumptions"] = warnings
 	}
 	return &types.ToolResult{
 		Success: true,
@@ -422,9 +524,65 @@ func validateDataAnalysisSQL(sqlQuery string, schema *TableSchema) error {
 // sessions analysing different documents never observe each other's view; the
 // view is replaced on entry and dropped on exit so a pooled connection carries
 // nothing over to its next user.
+type dataAnalysisQueryResult struct {
+	Columns    []string
+	Rows       []map[string]any
+	StringRows []map[string]string
+	RowCount   int
+}
+
+func normalizeDuckDBCellValue(val any) any {
+	if val == nil {
+		return nil
+	}
+	switch v := val.(type) {
+	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, string:
+		return v
+	case float32:
+		f := float64(v)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil
+		}
+		return f
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return nil
+		}
+		return v
+	case []byte:
+		return string(v)
+	case time.Time:
+		return v.Format(time.RFC3339)
+	case interface{ Float64() float64 }:
+		f := v.Float64()
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil
+		}
+		return f
+	case interface{ Float64() (float64, error) }:
+		f, err := v.Float64()
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return fmt.Sprintf("%v", val)
+		}
+		return f
+	default:
+		return fmt.Sprintf("%v", val)
+	}
+}
+
 func (t *DataAnalysisTool) executeSingleQuery(
 	ctx context.Context, sqlQuery string, physicalTable string,
 ) ([]map[string]string, error) {
+	res, err := t.executeTypedQuery(ctx, sqlQuery, physicalTable)
+	if err != nil {
+		return nil, err
+	}
+	return res.StringRows, nil
+}
+
+func (t *DataAnalysisTool) executeTypedQuery(
+	ctx context.Context, sqlQuery string, physicalTable string,
+) (*dataAnalysisQueryResult, error) {
 	conn, err := t.db.Conn(ctx)
 	if err != nil {
 		logger.Errorf(ctx, "[Tool][DataAnalysis] Failed to acquire connection: %v", err)
@@ -462,8 +620,9 @@ func (t *DataAnalysisTool) executeSingleQuery(
 		return nil, fmt.Errorf("failed to get columns: %w", err)
 	}
 
-	// Process results
-	results := make([]map[string]string, 0)
+	// Process results into both typed JSON rows (for viz/cards) and legacy string rows (for text output/consistency)
+	typedRows := make([]map[string]any, 0)
+	stringRows := make([]map[string]string, 0)
 	for rows.Next() {
 		columnValues := make([]interface{}, len(columns))
 		columnPointers := make([]interface{}, len(columns))
@@ -476,17 +635,20 @@ func (t *DataAnalysisTool) executeSingleQuery(
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
 
-		rowMap := make(map[string]string)
+		typedMap := make(map[string]any, len(columns))
+		stringMap := make(map[string]string, len(columns))
 		for i, colName := range columns {
 			val := columnValues[i]
+			typedMap[colName] = normalizeDuckDBCellValue(val)
 			// Convert []byte to string for better readability
 			if b, ok := val.([]byte); ok {
-				rowMap[colName] = string(b)
+				stringMap[colName] = string(b)
 			} else {
-				rowMap[colName] = fmt.Sprintf("%v", val)
+				stringMap[colName] = fmt.Sprintf("%v", val)
 			}
 		}
-		results = append(results, rowMap)
+		typedRows = append(typedRows, typedMap)
+		stringRows = append(stringRows, stringMap)
 	}
 
 	if err := rows.Err(); err != nil {
@@ -494,7 +656,12 @@ func (t *DataAnalysisTool) executeSingleQuery(
 		return nil, fmt.Errorf("error iterating rows: %w", err)
 	}
 
-	return results, nil
+	return &dataAnalysisQueryResult{
+		Columns:    columns,
+		Rows:       typedRows,
+		StringRows: stringRows,
+		RowCount:   len(typedRows),
+	}, nil
 }
 
 // formatQueryResults formats query results into JSONL format (one JSON object per line)
@@ -851,16 +1018,36 @@ func (t *DataAnalysisTool) LoadFromKnowledge(ctx context.Context, knowledge *typ
 	}
 	defer cleanup()
 
+	var schema *TableSchema
 	switch fileType {
 	case "csv":
-		return t.LoadFromCSV(ctx, localPath, tableName)
+		schema, err = t.LoadFromCSV(ctx, localPath, tableName)
 	case "xlsx", "xls":
-		return t.LoadFromExcel(ctx, localPath, tableName)
+		schema, err = t.LoadFromExcel(ctx, localPath, tableName)
 	default:
 		logger.Warnf(ctx, "[Tool][DataAnalysis] Unsupported file type '%s' for knowledge '%s' in session %s",
 			fileType, knowledge.ID, t.sessionID)
 		return nil, fmt.Errorf("unsupported file type: %s (supported types: csv, xlsx, xls)", fileType)
 	}
+	if err != nil {
+		return nil, err
+	}
+	if schema != nil {
+		if schema.Metadata == nil {
+			schema.Metadata = make(map[string]interface{})
+		}
+		title := strings.TrimSpace(knowledge.Title)
+		if title == "" {
+			title = strings.TrimSpace(knowledge.FileName)
+		}
+		if title == "" {
+			title = strings.TrimSpace(knowledge.ID)
+		}
+		if title != "" {
+			schema.Metadata["knowledge_title"] = title
+		}
+	}
+	return schema, nil
 }
 
 // materializeKnowledgeFile copies the knowledge's backing blob into a fresh

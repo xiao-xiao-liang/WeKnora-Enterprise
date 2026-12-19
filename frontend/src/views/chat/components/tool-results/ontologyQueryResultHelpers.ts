@@ -31,6 +31,9 @@ export function formatDialectLabel(dialect?: string): string {
   if (normalized === 'mysql') {
     return 'MySQL';
   }
+  if (normalized === 'duckdb') {
+    return 'DuckDB';
+  }
   return (dialect || '').trim();
 }
 
@@ -170,6 +173,69 @@ export function resolveEffectiveColumns(data: OntologyQueryResultData): string[]
     return Object.keys(firstRow);
   }
   return [];
+}
+
+/**
+ * 统一适配 ontology_query_result 与 data_analysis（含历史持久化仅含 rows/query/warnings 的旧消息）。
+ */
+export function normalizeQueryResultData(
+  displayType: string | undefined,
+  rawData: Record<string, any> | null | undefined,
+): OntologyQueryResultData {
+  const raw = rawData && typeof rawData === 'object' ? rawData : {};
+  const resolvedType =
+    displayType === 'data_analysis' || raw.display_type === 'data_analysis'
+      ? 'data_analysis'
+      : 'ontology_query_result';
+
+  const rows = Array.isArray(raw.rows) ? raw.rows : [];
+  const rawCols = Array.isArray(raw.columns)
+    ? raw.columns.filter((col: unknown): col is string => typeof col === 'string' && col.length > 0)
+    : [];
+  const columns =
+    rawCols.length > 0
+      ? rawCols
+      : rows.length > 0 && rows[0] && typeof rows[0] === 'object'
+        ? Object.keys(rows[0])
+        : [];
+
+  const sql =
+    typeof raw.sql === 'string' && raw.sql.trim()
+      ? raw.sql
+      : typeof raw.query === 'string'
+        ? raw.query
+        : '';
+
+  const dialect =
+    typeof raw.dialect === 'string' && raw.dialect.trim()
+      ? raw.dialect
+      : resolvedType === 'data_analysis'
+        ? 'duckdb'
+        : undefined;
+
+  const rawAssumptions = Array.isArray(raw.assumptions)
+    ? raw.assumptions
+    : Array.isArray(raw.warnings)
+      ? raw.warnings
+      : [];
+  const assumptions = rawAssumptions.filter(
+    (item: unknown): item is string => typeof item === 'string' && Boolean(item.trim()),
+  );
+
+  return {
+    display_type: resolvedType,
+    database_id: typeof raw.database_id === 'string' ? raw.database_id : undefined,
+    database_name: typeof raw.database_name === 'string' ? raw.database_name : undefined,
+    dialect,
+    sql,
+    columns,
+    rows,
+    row_count: typeof raw.row_count === 'number' ? raw.row_count : rows.length,
+    truncated: Boolean(raw.truncated),
+    chart_spec: raw.chart_spec && typeof raw.chart_spec === 'object' ? raw.chart_spec : null,
+    used_terms: Array.isArray(raw.used_terms) ? raw.used_terms : undefined,
+    assumptions: assumptions.length > 0 ? assumptions : undefined,
+  };
 }
 
 export function hasRenderableChart(

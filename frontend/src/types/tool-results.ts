@@ -39,7 +39,8 @@ export type DisplayType =
     | 'search_weknora_docs'
     | 'read_weknora_doc'
     | 'work_wait'
-    | 'ontology_query_result';
+    | 'ontology_query_result'
+    | 'data_analysis';
 
 // Search result item
 export interface SearchResultItem {
@@ -494,7 +495,7 @@ export interface OntologyChartSpec {
 }
 
 export interface OntologyQueryResultData {
-    display_type?: 'ontology_query_result';
+    display_type?: 'ontology_query_result' | 'data_analysis';
     database_id?: string;
     database_name?: string;
     dialect?: string;
@@ -505,6 +506,22 @@ export interface OntologyQueryResultData {
     truncated?: boolean;
     chart_spec?: OntologyChartSpec | null;
     used_terms?: string[];
+    assumptions?: string[];
+}
+
+export interface DataAnalysisResultData {
+    display_type?: 'data_analysis';
+    database_name?: string;
+    dialect?: string;
+    sql?: string;
+    query?: string;
+    session_id?: string;
+    columns?: string[];
+    rows?: Array<Record<string, any>>;
+    row_count?: number;
+    truncated?: boolean;
+    chart_spec?: OntologyChartSpec | null;
+    warnings?: string[];
     assumptions?: string[];
 }
 
@@ -534,7 +551,8 @@ export type ToolResultData =
     | ListSandboxFilesData
     | ReadSkillData
     | ImageViewData
-    | OntologyQueryResultData;
+    | OntologyQueryResultData
+    | DataAnalysisResultData;
 
 // Action data (from index.vue)
 export interface ActionData {

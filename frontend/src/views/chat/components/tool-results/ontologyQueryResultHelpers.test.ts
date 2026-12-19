@@ -10,6 +10,7 @@ import {
   formatChartValue,
   formatDialectLabel,
   hasRenderableChart,
+  normalizeQueryResultData,
   resolveDefaultTab,
   resolveEffectiveColumns,
 } from './ontologyQueryResultHelpers';
@@ -48,6 +49,7 @@ test('buildCsvFilename sanitizes invalid path characters and formats timestamp',
 test('formatDialectLabel and formatChartValue cover all formats', () => {
   assert.equal(formatDialectLabel('postgres'), 'PostgreSQL');
   assert.equal(formatDialectLabel('mysql'), 'MySQL');
+  assert.equal(formatDialectLabel('duckdb'), 'DuckDB');
   assert.equal(formatDialectLabel('clickhouse'), 'clickhouse');
 
   assert.equal(formatChartValue(1500000, 'compact'), '1.5M');
@@ -94,6 +96,74 @@ test('hasRenderableChart and resolveDefaultTab distinguish kpi, multi-row chart,
     resolveEffectiveColumns({ rows: [{ col_a: 1, col_b: 2 }] }),
     ['col_a', 'col_b'],
   );
+});
+
+test('normalizeQueryResultData adapts ontology_query_result, new data_analysis, and legacy data_analysis payloads', () => {
+  const ont = normalizeQueryResultData('ontology_query_result', {
+    display_type: 'ontology_query_result',
+    database_name: 'sales_pg',
+    dialect: 'postgres',
+    sql: 'SELECT region, gmv FROM sales',
+    columns: ['region', 'gmv'],
+    rows: [{ region: 'East', gmv: 100 }],
+    row_count: 1,
+    truncated: false,
+    chart_spec: { type: 'kpi', title: 'GMV', kpis: [{ label: 'gmv', value: '100' }] },
+    used_terms: ['GMV'],
+    assumptions: ['Net of refunds'],
+  });
+  assert.equal(ont.display_type, 'ontology_query_result');
+  assert.equal(ont.database_name, 'sales_pg');
+  assert.equal(ont.dialect, 'postgres');
+  assert.equal(ont.sql, 'SELECT region, gmv FROM sales');
+  assert.deepEqual(ont.used_terms, ['GMV']);
+  assert.deepEqual(ont.assumptions, ['Net of refunds']);
+  assert.equal(resolveDefaultTab(ont), 'chart');
+
+  const modernDA = normalizeQueryResultData('data_analysis', {
+    display_type: 'data_analysis',
+    database_name: 'Q1 Sales.xlsx',
+    dialect: 'duckdb',
+    sql: 'SELECT region, amount FROM dataset',
+    query: 'SELECT region, amount FROM dataset',
+    columns: ['region', 'amount'],
+    rows: [
+      { region: 'East', amount: 120 },
+      { region: 'West', amount: 80 },
+    ],
+    row_count: 205,
+    truncated: true,
+    chart_spec: {
+      type: 'bar',
+      title: 'Sales by Region',
+      x_field: 'region',
+      y_fields: ['amount'],
+    },
+    warnings: ['Total row mismatch'],
+  });
+  assert.equal(modernDA.display_type, 'data_analysis');
+  assert.equal(modernDA.database_name, 'Q1 Sales.xlsx');
+  assert.equal(modernDA.dialect, 'duckdb');
+  assert.equal(modernDA.row_count, 205);
+  assert.equal(modernDA.truncated, true);
+  assert.deepEqual(modernDA.columns, ['region', 'amount']);
+  assert.deepEqual(modernDA.assumptions, ['Total row mismatch']);
+  assert.equal(resolveDefaultTab(modernDA), 'chart');
+
+  const legacyDA = normalizeQueryResultData('data_analysis', {
+    rows: [{ city: 'Shanghai', total: '42' }],
+    query: 'SELECT city, total FROM dataset',
+    warnings: ['Filtered subset'],
+  });
+  assert.equal(legacyDA.display_type, 'data_analysis');
+  assert.equal(legacyDA.dialect, 'duckdb');
+  assert.equal(legacyDA.sql, 'SELECT city, total FROM dataset');
+  assert.deepEqual(legacyDA.columns, ['city', 'total']);
+  assert.equal(legacyDA.row_count, 1);
+  assert.equal(legacyDA.truncated, false);
+  assert.equal(legacyDA.chart_spec, null);
+  assert.deepEqual(legacyDA.assumptions, ['Filtered subset']);
+  assert.equal(resolveDefaultTab(legacyDA), 'table');
 });
 
 test('buildEChartsOption builds bar, pivoted multi-series, line, pie, and scatter options, and returns null for kpi', () => {

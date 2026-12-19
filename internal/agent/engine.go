@@ -438,6 +438,9 @@ func (e *AgentEngine) Execute(
 		},
 	})
 	ctx = spanCtx
+	if strings.TrimSpace(query) != "" {
+		ctx = agenttools.WithUserQuestion(ctx, query)
+	}
 
 	// Initialize state
 	state := &types.AgentState{

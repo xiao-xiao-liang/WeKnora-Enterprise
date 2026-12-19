@@ -440,7 +440,7 @@ func TestPlanChart_SimpleRequestRespectsTableAndAmbiguousColumns(t *testing.T) {
 		Columns: []string{"sales", "region"},
 		Rows:    []map[string]any{{"sales": 120, "region": "华东"}, {"sales": 80, "region": "华南"}},
 	}
-	for _, question := range []string{"只要表格，不要用柱状图", "show the data without a pie chart", "列出销售额"} {
+	for _, question := range []string{"只要表格，不要用柱状图", "仅展示表格，按地区汇总销售额", "仅展示表格，不要柱状图", "show the data without a pie chart", "列出销售额"} {
 		req.Question = question
 		spec, err := PlanChart(context.Background(), newTwoStepStubChat(`{"render_as":"table"}`, ""), req)
 		require.NoError(t, err)

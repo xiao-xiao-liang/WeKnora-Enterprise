@@ -104,12 +104,12 @@ func TestLoadFromExcel_MergedTitleRowEndToEnd(t *testing.T) {
 	require.NotContains(t, res.Output, "Consistency Warnings")
 	require.Nil(t, res.Data["warnings"])
 
-	gotRows, ok := res.Data["rows"].([]map[string]string)
+	gotRows, ok := res.Data["rows"].([]map[string]any)
 	require.True(t, ok)
-	require.Equal(t, []map[string]string{
-		{"地区": "华东", "销售额总和": "220", "占比": "44"},
-		{"地区": "华北", "销售额总和": "50", "占比": "10"},
-		{"地区": "华南", "销售额总和": "230", "占比": "46"},
+	require.Equal(t, []map[string]any{
+		{"地区": "华东", "销售额总和": float64(220), "占比": float64(44)},
+		{"地区": "华北", "销售额总和": float64(50), "占比": float64(10)},
+		{"地区": "华南", "销售额总和": float64(230), "占比": float64(46)},
 	}, gotRows)
 }
 

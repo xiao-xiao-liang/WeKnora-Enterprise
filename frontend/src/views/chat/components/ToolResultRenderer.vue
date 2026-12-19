@@ -108,10 +108,10 @@
       :output="output" :data="toolData" :success="success"
     />
 
-    <!-- Ontology Text2SQL Query Result -->
+    <!-- Ontology Text2SQL & Data Analysis Unified Query Result -->
     <OntologyQueryResult
-      v-else-if="displayType === 'ontology_query_result'"
-      :data="toolData as OntologyQueryResultData"
+      v-else-if="displayType === 'ontology_query_result' || displayType === 'data_analysis'"
+      :data="normalizedQueryResultData"
     />
 
     <!-- Unmatched display types still reuse the shell card when the payload is a work list. -->
@@ -158,8 +158,8 @@ import type {
   WriteSandboxFileData,
   ReadSkillData,
   ImageViewData,
-  OntologyQueryResultData
 } from '@/types/tool-results';
+import { normalizeQueryResultData } from './tool-results/ontologyQueryResultHelpers';
 
 import SearchResults from './tool-results/SearchResults.vue';
 import ChunkDetail from './tool-results/ChunkDetail.vue';
@@ -202,6 +202,9 @@ const displayType = computed(
   () => props.displayType || (props.toolData?.display_type as DisplayType | undefined),
 );
 const toolData = computed(() => props.toolData || {});
+const normalizedQueryResultData = computed(() =>
+  normalizeQueryResultData(displayType.value, toolData.value),
+);
 const output = computed(() => props.output || '');
 const toolArguments = computed(() => props.arguments || {});
 

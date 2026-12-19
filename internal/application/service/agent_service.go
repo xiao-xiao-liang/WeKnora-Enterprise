@@ -1634,8 +1634,13 @@ func (s *agentService) registerTools(
 				sessionID, config.WebSearchProviderID)
 
 		case tools.ToolDataAnalysis:
-			toolToRegister = tools.NewDataAnalysisTool(s.knowledgeBaseService, s.knowledgeService, s.tenantService, s.fileService, s.duckdb, sessionID, s.storageResolver).
-				WithSearchTargets(config.SearchTargets)
+			daTool := tools.NewDataAnalysisTool(s.knowledgeBaseService, s.knowledgeService, s.tenantService, s.fileService, s.duckdb, sessionID, s.storageResolver).
+				WithSearchTargets(config.SearchTargets).
+				WithQuestion(config.OntologyQuestion)
+			if chatModel != nil {
+				daTool.WithVizPlanner(viz.NewLLMPlanner(chatModel, viz.DefaultPlanTimeout))
+			}
+			toolToRegister = daTool
 			logger.Infof(ctx, "Registered data_analysis tool for session: %s", sessionID)
 
 		case tools.ToolDataSchema:

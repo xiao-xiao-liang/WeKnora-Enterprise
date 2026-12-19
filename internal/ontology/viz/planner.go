@@ -63,6 +63,14 @@ func PlanChart(ctx context.Context, llm chat.Chat, req PlanRequest) (*ChartSpec,
 	return NewLLMPlanner(llm, req.Timeout).PlanChart(ctx, req)
 }
 
+// BuildChartSpecFromMapping 直接基于显式传入的字段映射与结果集构造并校验 ChartSpec（不调用 LLM）。
+func BuildChartSpecFromMapping(req PlanRequest, mapping ChartMapping) *ChartSpec {
+	if len(req.Columns) == 0 || len(req.Rows) == 0 {
+		return nil
+	}
+	return buildChartSpec(req, mapping)
+}
+
 type decisionPayload struct {
 	RenderAs string `json:"render_as"`
 }
@@ -168,7 +176,7 @@ func buildChartSpec(req PlanRequest, plot ChartMapping) *ChartSpec {
 // 未传 chart 时，只对明确指定图型、结果为一个维度和一个指标的简单请求推断字段。
 var (
 	explicitChart  = regexp.MustCompile(`(?i)(?:用|画|绘制|生成|做)(?:一个|一张|个|张)?\s*(柱状图|条形图|折线图|饼图)|\b(bar|line|pie) chart\b`)
-	chartExclusion = regexp.MustCompile(`(?i)不要|不用|不需要|无需|别画|勿用|只要表|仅表|\b(no|not|without|instead of|don't|table only)\b`)
+	chartExclusion = regexp.MustCompile(`(?i)不要|不用|不需要|无需|别画|勿用|(?:仅|只)(?:展示|显示|输出|返回|看|用|以|要)?表|\b(no|not|without|instead of|don't|table only)\b`)
 )
 
 func simpleChartRequest(req PlanRequest) *ChartMapping {
