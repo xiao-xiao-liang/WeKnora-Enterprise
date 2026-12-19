@@ -168,6 +168,30 @@
           <span class="form-hint">{{ t('ontology.form.embeddingModelHint') }}</span>
         </div>
 
+        <div class="form-field">
+          <label class="form-label">{{ t('ontology.form.fastChatModel') }}</label>
+          <ModelSelector
+            model-type="KnowledgeQA"
+            :selected-model-id="draft.fast_chat_model_id"
+            clearable
+            @update:selected-model-id="draft.fast_chat_model_id = $event"
+            @add-model="handleAddModel"
+          />
+          <span class="form-hint">{{ t('ontology.form.fastChatModelHint') }}</span>
+        </div>
+
+        <div class="form-field">
+          <label class="form-label">{{ t('ontology.form.rerankModel') }}</label>
+          <ModelSelector
+            model-type="Rerank"
+            :selected-model-id="draft.rerank_model_id"
+            clearable
+            @update:selected-model-id="draft.rerank_model_id = $event"
+            @add-model="handleAddModel"
+          />
+          <span class="form-hint">{{ t('ontology.form.rerankModelHint') }}</span>
+        </div>
+
         <div class="form-field form-field--span2">
           <label class="form-label">{{ t('ontology.form.description') }}</label>
           <t-textarea

@@ -13,12 +13,15 @@ import type {
 import {
   applyDialectChange,
   buildCatalogColumnOptions,
+  buildColumnGovernancePayload,
   buildCreatePayload,
   buildEmbeddingSyncWarning,
   buildGovernanceSummary,
   buildUpdatePayload,
   collectPaginatedPages,
+  createColumnEditorDraft,
   createEmptyFormDraft,
+  defaultPIIPolicyForType,
   ensureSelectedTermOption,
   extractSampleValues,
   filterOntologyDatabases,
@@ -30,9 +33,11 @@ import {
   formatPreviewCellValue,
   getCompileStageState,
   getEffectiveCompileProgress,
+  isColumnPIISensitive,
   mergeCatalogTableOptions,
   mergeOntologyTerms,
   mergeSchemaOptions,
+  normalizePIIPolicy,
   normalizeCertifiedFilter,
   normalizeSynonymList,
   parseSynonymsInput,
@@ -358,6 +363,7 @@ test('buildGovernanceSummary prefers graph stats and computes default join count
     defaultJoinFKs: 1,
     rejectedFKs: 1,
     sqlAttributesCount: 5,
+    piiColumnsCount: 0,
   })
 
   const fallbackCatalog: OntologyCatalog = {
@@ -447,6 +453,7 @@ test('buildGovernanceSummary prefers graph stats and computes default join count
     defaultJoinFKs: 0,
     rejectedFKs: 0,
     sqlAttributesCount: 1,
+    piiColumnsCount: 0,
   })
 })
 
@@ -762,4 +769,173 @@ test('filterSelectOptionsWithSelected filters explicitly and preserves selected 
     ).map((o) => o.value),
     ['t-orders', 't-customers', 't-invoices'],
   )
+})
+
+test('Phase 8 model tiering fields round-trip and clear properly', () => {
+  const empty = createEmptyFormDraft()
+  assert.equal(empty.fast_chat_model_id, '')
+  assert.equal(empty.rerank_model_id, '')
+
+  const draft = {
+    ...empty,
+    name: 'Orders PG',
+    host: 'db.local',
+    database_name: 'orders',
+    username: 'ro',
+    chat_model_id: 'chat-main',
+    fast_chat_model_id: ' chat-fast ',
+    embedding_model_id: 'emb-1',
+    rerank_model_id: ' rk-1 ',
+  }
+  const createPayload = buildCreatePayload(draft)
+  assert.equal(createPayload.fast_chat_model_id, 'chat-fast')
+  assert.equal(createPayload.rerank_model_id, 'rk-1')
+
+  const clearedPayload = buildUpdatePayload({
+    ...draft,
+    fast_chat_model_id: '   ',
+    rerank_model_id: '',
+  })
+  assert.equal(clearedPayload.fast_chat_model_id, '')
+  assert.equal(clearedPayload.rerank_model_id, '')
+
+  const hydrated = formDraftFromDatabase({
+    id: 'db-1',
+    tenant_id: 1,
+    name: 'Orders PG',
+    dialect: 'postgres',
+    host: 'db.local',
+    port: 5432,
+    database_name: 'orders',
+    username: 'ro',
+    has_password: true,
+    ssl_mode: 'prefer',
+    schema_whitelist: [],
+    chat_model_id: 'chat-main',
+    fast_chat_model_id: 'chat-fast',
+    embedding_model_id: 'emb-1',
+    rerank_model_id: 'rk-1',
+    description: '',
+    compile_status: 'succeeded',
+    created_by: 'u1',
+    created_at: '',
+    updated_at: '',
+  })
+  assert.equal(hydrated.fast_chat_model_id, 'chat-fast')
+  assert.equal(hydrated.rerank_model_id, 'rk-1')
+})
+
+test('Phase 8 PII helpers and governance summary piiColumnsCount work for graph stats and catalog fallback', () => {
+  assert.equal(defaultPIIPolicyForType(''), 'allow')
+  assert.equal(defaultPIIPolicyForType('phone'), 'mask')
+  assert.equal(defaultPIIPolicyForType('email'), 'mask')
+  assert.equal(defaultPIIPolicyForType('secret'), 'block')
+  assert.equal(normalizePIIPolicy(''), 'allow')
+  assert.equal(normalizePIIPolicy('', ''), 'allow')
+  assert.equal(normalizePIIPolicy('', 'secret'), 'block')
+  assert.equal(normalizePIIPolicy('', 'phone'), 'mask')
+  assert.equal(normalizePIIPolicy('', 'email'), 'mask')
+  assert.equal(normalizePIIPolicy('allow', 'phone'), 'allow')
+  assert.equal(normalizePIIPolicy('mask'), 'mask')
+  assert.equal(normalizePIIPolicy('block'), 'block')
+  assert.equal(isColumnPIISensitive({ pii_type: '', pii_policy: 'allow' }), false)
+  assert.equal(isColumnPIISensitive({ pii_type: 'phone', pii_policy: 'allow' }), true)
+  assert.equal(isColumnPIISensitive({ pii_type: '', pii_policy: 'mask' }), true)
+  assert.equal(isColumnPIISensitive({ pii_type: 'secret', pii_policy: 'block' }), true)
+  assert.equal(isColumnPIISensitive({ pii_type: 'secret', pii_policy: '' }), true)
+
+  // Editing only description when pii_policy is empty must preserve the type's default protection policy.
+  const secretDraft = createColumnEditorDraft({
+    description: 'old desc',
+    description_certified: false,
+    is_not_useful: false,
+    pii_type: 'secret',
+    pii_policy: '',
+    pii_certified: false,
+  })
+  assert.equal(secretDraft.pii_policy, 'block')
+  const secretPayload = buildColumnGovernancePayload({ ...secretDraft, description: ' API secret key ' })
+  assert.equal(secretPayload.description, 'API secret key')
+  assert.equal(secretPayload.pii_type, 'secret')
+  assert.equal(secretPayload.pii_policy, 'block')
+
+  const phoneDraft = createColumnEditorDraft({
+    description: 'old phone',
+    description_certified: false,
+    is_not_useful: false,
+    pii_type: 'phone',
+    pii_policy: '',
+    pii_certified: false,
+  })
+  assert.equal(phoneDraft.pii_policy, 'mask')
+  const phonePayload = buildColumnGovernancePayload({ ...phoneDraft, description: 'User mobile' })
+  assert.equal(phonePayload.pii_type, 'phone')
+  assert.equal(phonePayload.pii_policy, 'mask')
+
+  const explicitAllowDraft = createColumnEditorDraft({
+    description: 'public email',
+    description_certified: true,
+    is_not_useful: false,
+    pii_type: 'email',
+    pii_policy: 'allow',
+    pii_certified: true,
+  })
+  const explicitAllowPayload = buildColumnGovernancePayload({ ...explicitAllowDraft, description: 'Contact email' })
+  assert.equal(explicitAllowPayload.pii_type, 'email')
+  assert.equal(explicitAllowPayload.pii_policy, 'allow')
+  assert.equal(explicitAllowPayload.pii_certified, true)
+
+  const summaryFromGraph = buildGovernanceSummary({
+    database_id: 'db-1',
+    nodes: [],
+    edges: [],
+    families: [],
+    stats: {
+      total_tables: 2,
+      certified_tables: 1,
+      total_terms: 3,
+      certified_terms: 2,
+      manual_fks: 1,
+      rejected_fks: 0,
+      sql_attributes_count: 1,
+      pii_columns_count: 4,
+    },
+  })
+  assert.equal(summaryFromGraph.piiColumnsCount, 4)
+
+  const summaryFromCatalog = buildGovernanceSummary(null, {
+    database_id: 'db-1',
+    total_schemas: 1,
+    total_tables: 1,
+    page: 1,
+    page_size: 50,
+    schemas: [
+      {
+        id: 's1',
+        name: 'public',
+        description: '',
+        table_count: 1,
+        tables: [
+          {
+            id: 't1',
+            schema_id: 's1',
+            schema_name: 'public',
+            name: 'users',
+            table_type: 'BASE TABLE',
+            pk: ['id'],
+            is_junction_table: false,
+            row_count_est: 10,
+            description: '',
+            description_certified: false,
+            columns: [
+              { id: 'c1', tenant_id: 1, database_id: 'db-1', table_id: 't1', name: 'id', data_type: 'bigint', ordinal_position: 1, format: '', is_not_useful: false, description: '', description_certified: false, created_at: '', updated_at: '' },
+              { id: 'c2', tenant_id: 1, database_id: 'db-1', table_id: 't1', name: 'phone', data_type: 'text', ordinal_position: 2, format: '', is_not_useful: false, description: '', description_certified: false, pii_type: 'phone', pii_policy: 'mask', created_at: '', updated_at: '' },
+              { id: 'c3', tenant_id: 1, database_id: 'db-1', table_id: 't1', name: 'token', data_type: 'text', ordinal_position: 3, format: '', is_not_useful: false, description: '', description_certified: false, pii_type: 'secret', pii_policy: 'block', created_at: '', updated_at: '' },
+            ],
+          },
+        ],
+      },
+    ],
+  })
+  assert.equal(summaryFromCatalog.piiColumnsCount, 2)
 })

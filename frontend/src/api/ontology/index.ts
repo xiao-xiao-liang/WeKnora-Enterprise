@@ -3,6 +3,8 @@ import type {
   OntologyApiResponse,
   OntologyCatalog,
   OntologyCatalogQuery,
+  OntologyCheckAnswerableInput,
+  OntologyCheckAnswerableResult,
   OntologyColumnAttributeGovernanceInput,
   OntologyColumnAttributeGovernanceResult,
   OntologyColumnGovernanceInput,
@@ -17,6 +19,7 @@ import type {
   OntologyDatabaseUpdateInput,
   OntologyGraph,
   OntologyMessageResponse,
+  OntologyMultiCheckAnswerableInput,
   OntologyRemoteSchemasResult,
   OntologySQLAttributeCreateInput,
   OntologySQLAttributeMutationResult,
@@ -283,5 +286,24 @@ export function validateOntologySQLAttribute(
 export function getOntologyGraph(databaseId: string) {
   return get<OntologyApiResponse<OntologyGraph>>(
     `${BASE_PATH}/${encodeURIComponent(databaseId)}/graph`,
+  )
+}
+
+export function checkOntologyAnswerable(
+  databaseId: string,
+  payload: OntologyCheckAnswerableInput,
+) {
+  return post<OntologyApiResponse<OntologyCheckAnswerableResult>>(
+    `${BASE_PATH}/${encodeURIComponent(databaseId)}/check-answerable`,
+    payload,
+  )
+}
+
+export function checkOntologyAnswerableMulti(
+  payload: OntologyMultiCheckAnswerableInput,
+) {
+  return post<OntologyApiResponse<OntologyCheckAnswerableResult>>(
+    '/api/v1/ontology/check-answerable',
+    payload,
   )
 }

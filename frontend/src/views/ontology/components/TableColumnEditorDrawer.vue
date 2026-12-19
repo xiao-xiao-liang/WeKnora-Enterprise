@@ -26,6 +26,7 @@
         <label class="form-label">{{ t('ontology.governance.descriptionLabel') }}</label>
         <t-textarea
           v-model="description"
+          :disabled="!isEditable"
           :autosize="{ minRows: 4, maxRows: 8 }"
           :placeholder="t('ontology.governance.descriptionPlaceholder')"
         />
@@ -36,7 +37,7 @@
           <div class="switch-title">{{ t('ontology.detail.junctionTable') }}</div>
           <div class="switch-hint">{{ t('ontology.governance.junctionHint') }}</div>
         </div>
-        <t-switch v-model="isJunctionTable" />
+        <t-switch v-model="isJunctionTable" :disabled="!isEditable" />
       </div>
 
       <div v-else class="switch-row">
@@ -44,7 +45,7 @@
           <div class="switch-title">{{ t('ontology.detail.notUseful') }}</div>
           <div class="switch-hint">{{ t('ontology.governance.notUsefulHint') }}</div>
         </div>
-        <t-switch v-model="isNotUseful" />
+        <t-switch v-model="isNotUseful" :disabled="!isEditable" />
       </div>
 
       <div class="switch-row">
@@ -52,27 +53,81 @@
           <div class="switch-title">{{ t('ontology.governance.certifyLabel') }}</div>
           <div class="switch-hint">{{ t('ontology.governance.certifyHint') }}</div>
         </div>
-        <t-switch v-model="descriptionCertified" />
+        <t-switch v-model="descriptionCertified" :disabled="!isEditable" />
+      </div>
+
+      <div v-if="mode === 'column'" class="pii-section">
+        <div class="pii-section-header">
+          <span class="form-label">{{ t('ontology.pii.sectionTitle') }}</span>
+          <t-tag v-if="piiCertified" size="small" theme="success" variant="outline">
+            {{ t('ontology.pii.certifiedTag') }}
+          </t-tag>
+        </div>
+
+        <template v-if="isEditable">
+          <div class="form-field">
+            <label class="sub-label">{{ t('ontology.pii.typeLabel') }}</label>
+            <t-select
+              :value="piiType"
+              :options="piiTypeOptions"
+              clearable
+              @change="handlePIITypeChange"
+            />
+          </div>
+
+          <div class="form-field">
+            <label class="sub-label">{{ t('ontology.pii.policyLabel') }}</label>
+            <t-radio-group v-model="piiPolicy" variant="default-filled" size="small">
+              <t-radio-button value="allow">{{ t('ontology.pii.policies.allow') }}</t-radio-button>
+              <t-radio-button value="mask">{{ t('ontology.pii.policies.mask') }}</t-radio-button>
+              <t-radio-button value="block">{{ t('ontology.pii.policies.block') }}</t-radio-button>
+            </t-radio-group>
+          </div>
+
+          <div class="switch-row switch-row--inner">
+            <div class="switch-meta">
+              <div class="switch-title">{{ t('ontology.pii.certifyLabel') }}</div>
+              <div class="switch-hint">{{ t('ontology.pii.certifyHint') }}</div>
+            </div>
+            <t-switch v-model="piiCertified" />
+          </div>
+        </template>
+
+        <div v-else class="pii-readonly-badges">
+          <t-tag
+            v-if="piiType || piiPolicy !== 'allow'"
+            size="small"
+            :theme="piiPolicy === 'block' ? 'danger' : piiPolicy === 'mask' ? 'warning' : 'default'"
+            variant="light"
+          >
+            {{ piiType ? t(`ontology.pii.types.${piiType}`) : t('ontology.pii.types.custom') }}
+            ·
+            {{ t(`ontology.pii.policies.${piiPolicy}`) }}
+          </t-tag>
+          <span v-else class="muted-text">{{ t('ontology.pii.none') }}</span>
+        </div>
       </div>
     </div>
 
     <template #footer>
       <div class="drawer-footer">
         <t-button variant="outline" :disabled="saving" @click="emit('update:visible', false)">
-          {{ t('common.cancel') }}
+          {{ isEditable ? t('common.cancel') : t('common.close') }}
         </t-button>
-        <t-button
-          v-if="!descriptionCertified"
-          variant="outline"
-          theme="success"
-          :loading="saving"
-          @click="handleSave(true)"
-        >
-          {{ t('ontology.governance.saveAndCertify') }}
-        </t-button>
-        <t-button theme="primary" :loading="saving" @click="handleSave(false)">
-          {{ t('common.save') }}
-        </t-button>
+        <template v-if="isEditable">
+          <t-button
+            v-if="!descriptionCertified"
+            variant="outline"
+            theme="success"
+            :loading="saving"
+            @click="handleSave(true)"
+          >
+            {{ t('ontology.governance.saveAndCertify') }}
+          </t-button>
+          <t-button theme="primary" :loading="saving" @click="handleSave(false)">
+            {{ t('common.save') }}
+          </t-button>
+        </template>
       </div>
     </template>
   </t-drawer>
@@ -87,16 +142,30 @@ import {
   updateOntologyTable,
   type OntologyCatalogTable,
   type OntologyColumn,
+  type OntologyPIIPolicy,
+  type OntologyPIIType,
   type OntologySyncResult,
 } from '@/api/ontology'
+import {
+  ONTOLOGY_PII_TYPES,
+  buildColumnGovernancePayload,
+  createColumnEditorDraft,
+  defaultPIIPolicyForType,
+} from '../ontologyState'
 
-const props = defineProps<{
-  visible: boolean
-  databaseId: string
-  mode: 'table' | 'column'
-  table?: OntologyCatalogTable | null
-  column?: OntologyColumn | null
-}>()
+const props = withDefaults(
+  defineProps<{
+    visible: boolean
+    databaseId: string
+    mode: 'table' | 'column'
+    table?: OntologyCatalogTable | null
+    column?: OntologyColumn | null
+    canManage?: boolean
+  }>(),
+  {
+    canManage: true,
+  },
+)
 
 const emit = defineEmits<{
   'update:visible': [value: boolean]
@@ -109,7 +178,20 @@ const description = ref('')
 const descriptionCertified = ref(false)
 const isJunctionTable = ref(false)
 const isNotUseful = ref(false)
+const piiType = ref<OntologyPIIType>('')
+const piiPolicy = ref<Exclude<OntologyPIIPolicy, ''>>('allow')
+const piiCertified = ref(false)
 const saving = ref(false)
+
+const isEditable = computed(() => props.canManage !== false)
+
+const piiTypeOptions = computed(() => [
+  { label: t('ontology.pii.none'), value: '' },
+  ...ONTOLOGY_PII_TYPES.map((typeKey) => ({
+    label: t(`ontology.pii.types.${typeKey}`),
+    value: typeKey,
+  })),
+])
 
 const drawerTitle = computed(() =>
   props.mode === 'table'
@@ -134,16 +216,26 @@ watch(
       descriptionCertified.value = Boolean(props.table.description_certified)
       isJunctionTable.value = Boolean(props.table.is_junction_table)
     } else if (props.mode === 'column' && props.column) {
-      description.value = props.column.description || ''
-      descriptionCertified.value = Boolean(props.column.description_certified)
-      isNotUseful.value = Boolean(props.column.is_not_useful)
+      const colDraft = createColumnEditorDraft(props.column)
+      description.value = colDraft.description
+      descriptionCertified.value = colDraft.description_certified
+      isNotUseful.value = colDraft.is_not_useful
+      piiType.value = colDraft.pii_type
+      piiPolicy.value = colDraft.pii_policy
+      piiCertified.value = colDraft.pii_certified
     }
   },
   { immediate: true },
 )
 
+function handlePIITypeChange(val: unknown) {
+  const nextType = String(val || '') as OntologyPIIType
+  piiType.value = nextType
+  piiPolicy.value = defaultPIIPolicyForType(nextType)
+}
+
 async function handleSave(forceCertify: boolean) {
-  if (!props.databaseId) return
+  if (!props.databaseId || !isEditable.value) return
   const nextCertified = forceCertify ? true : descriptionCertified.value
   saving.value = true
   try {
@@ -167,11 +259,18 @@ async function handleSave(forceCertify: boolean) {
     }
 
     if (!props.column) return
-    const res = await updateOntologyColumn(props.databaseId, props.column.id, {
-      description: description.value.trim(),
-      description_certified: nextCertified,
-      is_not_useful: isNotUseful.value,
-    })
+    const payload = buildColumnGovernancePayload(
+      {
+        description: description.value,
+        description_certified: descriptionCertified.value,
+        is_not_useful: isNotUseful.value,
+        pii_type: piiType.value,
+        pii_policy: piiPolicy.value,
+        pii_certified: piiCertified.value,
+      },
+      forceCertify,
+    )
+    const res = await updateOntologyColumn(props.databaseId, props.column.id, payload)
     MessagePlugin.success(t('ontology.governance.saveSuccess'))
     emit('saved', {
       mode: 'column',
@@ -228,6 +327,12 @@ async function handleSave(forceCertify: boolean) {
   color: var(--td-text-color-primary);
 }
 
+.sub-label {
+  font-size: var(--app-text-xs);
+  font-weight: 500;
+  color: var(--td-text-color-secondary);
+}
+
 .switch-row {
   display: flex;
   align-items: center;
@@ -236,6 +341,10 @@ async function handleSave(forceCertify: boolean) {
   padding: 10px 12px;
   border: 1px solid var(--td-component-stroke);
   border-radius: var(--app-radius-sm);
+}
+
+.switch-row--inner {
+  padding: 8px 10px;
 }
 
 .switch-meta {
@@ -253,6 +362,35 @@ async function handleSave(forceCertify: boolean) {
 .switch-hint {
   font-size: var(--app-text-xs);
   color: var(--td-text-color-secondary);
+}
+
+.pii-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--td-component-stroke);
+  border-radius: var(--app-radius-sm);
+  background: var(--td-bg-color-container);
+}
+
+.pii-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pii-readonly-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.muted-text {
+  font-size: var(--app-text-xs);
+  color: var(--td-text-color-placeholder);
 }
 
 .drawer-footer {

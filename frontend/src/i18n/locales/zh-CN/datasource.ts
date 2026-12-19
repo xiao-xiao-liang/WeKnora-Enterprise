@@ -1172,6 +1172,10 @@ export default {
       chatModelHint: '用于单表语义提炼与语义外键推理',
       embeddingModel: '向量化模型',
       embeddingModelHint: '用于表、列与业务术语向量召回',
+      fastChatModel: '轻量对话模型（可选）',
+      fastChatModelHint: '用于字段描述等批量轻量任务；留空回退至主对话模型',
+      rerankModel: '精排 Rerank 模型（可选）',
+      rerankModelHint: '用于语义外键与检索候选重排；留空跳过精排',
       description: '业务描述',
       descriptionPlaceholder: '简要描述该业务库包含的数据域，有助于智能体选库与检索',
       errors: {
@@ -1220,6 +1224,7 @@ export default {
         distinctRatio: '唯一率',
         format: '日期格式',
         samples: '样本值',
+        pii: '敏感策略',
         description: '业务描述'
       },
       tableSemanticFKs: '本表关联的语义外键',
@@ -1245,12 +1250,14 @@ export default {
       summaryTerms: '已认证业务术语',
       summaryFKs: '人工 / 默认 Join 外键',
       summarySQLAttrs: '标准指标口径',
+      summaryPII: '敏感列（PII）',
       filterAll: '全部',
       filterCertified: '已认证',
       filterDraft: '待审核草稿',
       draft: '待审核草稿',
       actions: '操作',
       edit: '编辑',
+      view: '查看',
       editTableBtn: '编辑表语义',
       editTableTitle: '编辑与认证物理表语义',
       editColumnTitle: '编辑与认证字段语义',
@@ -1383,6 +1390,57 @@ export default {
       noColumns: '暂无字段详情',
       sqlAttrsSection: '关联标准指标',
       noSQLAttrs: '暂无关联标准指标'
+    },
+    pii: {
+      sectionTitle: '敏感数据治理（PII）',
+      typeLabel: '敏感类型',
+      policyLabel: '查询策略',
+      certifyLabel: '锁定 PII 策略',
+      certifyHint: '锁定后，后续增量或全量编译不会覆盖该列的 PII 类型与策略',
+      certifiedTag: 'PII 已锁定',
+      none: '无（非敏感列）',
+      types: {
+        phone: '手机号',
+        email: '邮箱',
+        id_card: '身份证号',
+        bank_card: '银行卡号',
+        ip_address: 'IP 地址',
+        secret: '密钥/凭据',
+        custom: '自定义敏感列'
+      },
+      policies: {
+        allow: '允许',
+        mask: '脱敏',
+        block: '阻断'
+      }
+    },
+    answerable: {
+      button: '可回答性预检',
+      title: '可回答性预检',
+      questionLabel: '业务问题',
+      questionPlaceholder: '输入待验证的自然语言问题，例如：统计各地区本月实付 GMV',
+      useLlmLabel: '使用 LLM 解释缺口',
+      useLlmHint: '默认关闭（纯内部元数据零模型调用、亚秒级确定性评估）；开启后补充自然语言说明',
+      runBtn: '开始预检',
+      status: {
+        answerable: '可回答',
+        partial: '部分可回答',
+        unanswerable: '不可回答'
+      },
+      confidence: '置信度 {value}%',
+      llmBadge: 'LLM 说明',
+      missingConcepts: '缺失概念',
+      blockedColumns: '被 PII 策略阻断的敏感列',
+      uncompiledWarning: '以下数据源尚未完成有效编译：{ids}',
+      matchedTerms: '命中业务术语',
+      matchedTables: '命中物理表',
+      matchedMetrics: '命中标准指标',
+      joinConnectivity: '关联连通性',
+      joinConnected: '表关联已连通',
+      joinDisconnected: '存在未连通表',
+      joinPaths: '已验证 Join 路径',
+      emptyHint: '输入业务问题后点击「开始预检」，仅查询内部元数据，不连接外部业务库。',
+      checkFailed: '可回答性预检失败'
     }
   }
 }

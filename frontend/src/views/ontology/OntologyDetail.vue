@@ -17,20 +17,30 @@
           <p v-if="database.description" class="detail-subtitle">{{ database.description }}</p>
         </div>
       </div>
-      <div v-if="database && canManage" class="detail-header-actions">
+      <div v-if="database" class="detail-header-actions">
         <t-button
           variant="outline"
           size="small"
-          :loading="testing"
-          @click="handleTestConnection"
+          @click="answerableModalVisible = true"
         >
-          <template #icon><t-icon name="link" /></template>
-          {{ t('ontology.actions.testConnection') }}
+          <template #icon><t-icon name="check-circle" /></template>
+          {{ t('ontology.answerable.button') }}
         </t-button>
-        <t-button variant="outline" size="small" @click="editModalVisible = true">
-          <template #icon><t-icon name="edit-1" /></template>
-          {{ t('ontology.actions.edit') }}
-        </t-button>
+        <template v-if="canManage">
+          <t-button
+            variant="outline"
+            size="small"
+            :loading="testing"
+            @click="handleTestConnection"
+          >
+            <template #icon><t-icon name="link" /></template>
+            {{ t('ontology.actions.testConnection') }}
+          </t-button>
+          <t-button variant="outline" size="small" @click="editModalVisible = true">
+            <template #icon><t-icon name="edit-1" /></template>
+            {{ t('ontology.actions.edit') }}
+          </t-button>
+        </template>
       </div>
     </div>
 
@@ -67,6 +77,10 @@
         <div class="summary-metric-card">
           <span class="summary-metric-label">{{ t('ontology.governance.summarySQLAttrs') }}</span>
           <span class="summary-metric-value">{{ governanceSummary.sqlAttributesCount }}</span>
+        </div>
+        <div class="summary-metric-card">
+          <span class="summary-metric-label">{{ t('ontology.governance.summaryPII') }}</span>
+          <span class="summary-metric-value">{{ governanceSummary.piiColumnsCount }}</span>
         </div>
       </div>
 
@@ -223,8 +237,9 @@
                           <th>{{ t('ontology.detail.columns.distinctRatio') }}</th>
                           <th>{{ t('ontology.detail.columns.format') }}</th>
                           <th>{{ t('ontology.detail.columns.samples') }}</th>
+                          <th>{{ t('ontology.detail.columns.pii') }}</th>
                           <th>{{ t('ontology.detail.columns.description') }}</th>
-                          <th v-if="canManage">{{ t('ontology.governance.actions') }}</th>
+                          <th>{{ t('ontology.governance.actions') }}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -263,14 +278,36 @@
                             </div>
                             <span v-else class="muted-text">—</span>
                           </td>
+                          <td>
+                            <div v-if="isColumnPIISensitive(col)" class="pii-cell">
+                              <t-tag
+                                size="small"
+                                :theme="normalizePIIPolicy(col.pii_policy, col.pii_type) === 'block' ? 'danger' : normalizePIIPolicy(col.pii_policy, col.pii_type) === 'mask' ? 'warning' : 'default'"
+                                variant="light"
+                              >
+                                {{ col.pii_type ? t(`ontology.pii.types.${col.pii_type}`) : t('ontology.pii.types.custom') }}
+                                ·
+                                {{ t(`ontology.pii.policies.${normalizePIIPolicy(col.pii_policy, col.pii_type)}`) }}
+                              </t-tag>
+                              <t-tag
+                                v-if="col.pii_certified"
+                                size="small"
+                                theme="success"
+                                variant="outline"
+                              >
+                                {{ t('ontology.pii.certifiedTag') }}
+                              </t-tag>
+                            </div>
+                            <span v-else class="muted-text">—</span>
+                          </td>
                           <td>{{ col.description || '—' }}</td>
-                          <td v-if="canManage">
+                          <td>
                             <t-button
                               size="small"
                               variant="text"
                               @click="openColumnEditor(selectedTable, col)"
                             >
-                              {{ t('ontology.governance.edit') }}
+                              {{ canManage ? t('ontology.governance.edit') : t('ontology.governance.view') }}
                             </t-button>
                           </td>
                         </tr>
@@ -524,7 +561,13 @@
       :mode="editorMode"
       :table="editingTable"
       :column="editingColumn"
+      :can-manage="canManage"
       @saved="handleTableColumnSaved"
+    />
+
+    <AnswerabilityCheckModal
+      v-model:visible="answerableModalVisible"
+      :database-id="databaseId"
     />
 
     <TermEditorDrawer
@@ -567,6 +610,7 @@ import OntologyGraphView from './components/OntologyGraphView.vue'
 import SemanticFKManager from './components/SemanticFKManager.vue'
 import TableColumnEditorDrawer from './components/TableColumnEditorDrawer.vue'
 import TermEditorDrawer from './components/TermEditorDrawer.vue'
+import AnswerabilityCheckModal from './components/AnswerabilityCheckModal.vue'
 import {
   buildEmbeddingSyncWarning,
   buildGovernanceSummary,
@@ -574,7 +618,9 @@ import {
   extractSampleValues,
   findSemanticFKsForTable,
   formatDistinctRatio,
+  isColumnPIISensitive,
   mergeOntologyTerms,
+  normalizePIIPolicy,
 } from './ontologyState'
 
 const { t } = useI18n()
@@ -589,6 +635,7 @@ const database = ref<OntologyDatabase | null>(null)
 const loadingDB = ref(false)
 const testing = ref(false)
 const editModalVisible = ref(false)
+const answerableModalVisible = ref(false)
 
 const activeTab = ref<'catalog' | 'terms' | 'sql_attributes' | 'graph'>('catalog')
 const embeddingSyncWarning = ref('')
@@ -1011,12 +1058,23 @@ watch(
 
 .governance-summary-bar {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;
 
-  @media (max-width: 900px) {
+  @media (max-width: 1100px) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  @media (max-width: 720px) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+.pii-cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
 }
 
 .summary-metric-card {

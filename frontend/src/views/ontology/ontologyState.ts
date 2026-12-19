@@ -1,6 +1,8 @@
 import type {
   OntologyCatalog,
   OntologyCertifiedFilter,
+  OntologyColumn,
+  OntologyColumnGovernanceInput,
   OntologyCompileStage,
   OntologyCompileStatus,
   OntologyCompileStatusDTO,
@@ -10,6 +12,8 @@ import type {
   OntologyDatabaseUpdateInput,
   OntologyDialect,
   OntologyGraph,
+  OntologyPIIPolicy,
+  OntologyPIIType,
   OntologySemanticFK,
   OntologySyncResult,
   OntologyTermDetail,
@@ -23,6 +27,87 @@ export const ONTOLOGY_SSL_MODES = [
   'verify-ca',
   'verify-full',
 ] as const
+
+export const ONTOLOGY_PII_TYPES: ReadonlyArray<Exclude<OntologyPIIType, ''>> = [
+  'phone',
+  'email',
+  'id_card',
+  'bank_card',
+  'ip_address',
+  'secret',
+  'custom',
+]
+
+export const ONTOLOGY_PII_POLICIES: ReadonlyArray<Exclude<OntologyPIIPolicy, ''>> = [
+  'allow',
+  'mask',
+  'block',
+]
+
+export function defaultPIIPolicyForType(piiType?: OntologyPIIType | string): Exclude<OntologyPIIPolicy, ''> {
+  const norm = (piiType || '').trim().toLowerCase()
+  if (!norm) return 'allow'
+  if (norm === 'secret') return 'block'
+  return 'mask'
+}
+
+export function normalizePIIPolicy(
+  policy?: OntologyPIIPolicy | string,
+  piiType?: OntologyPIIType | string,
+): Exclude<OntologyPIIPolicy, ''> {
+  const norm = (policy || '').trim().toLowerCase()
+  if (norm === 'allow' || norm === 'mask' || norm === 'block') return norm
+  return defaultPIIPolicyForType(piiType)
+}
+
+export function isColumnPIISensitive(col?: { pii_type?: string; pii_policy?: string } | null): boolean {
+  if (!col) return false
+  const t = (col.pii_type || '').trim()
+  const p = normalizePIIPolicy(col.pii_policy, t)
+  return Boolean(t) || p === 'mask' || p === 'block'
+}
+
+export interface OntologyColumnEditorDraft {
+  description: string
+  description_certified: boolean
+  is_not_useful: boolean
+  pii_type: OntologyPIIType
+  pii_policy: Exclude<OntologyPIIPolicy, ''>
+  pii_certified: boolean
+}
+
+export function createColumnEditorDraft(
+  column: Pick<
+    OntologyColumn,
+    'description' | 'description_certified' | 'is_not_useful' | 'pii_type' | 'pii_policy' | 'pii_certified'
+  >,
+): OntologyColumnEditorDraft {
+  const piiType = (column.pii_type || '') as OntologyPIIType
+  return {
+    description: column.description || '',
+    description_certified: Boolean(column.description_certified),
+    is_not_useful: Boolean(column.is_not_useful),
+    pii_type: piiType,
+    pii_policy: normalizePIIPolicy(column.pii_policy, piiType),
+    pii_certified: Boolean(column.pii_certified),
+  }
+}
+
+export function buildColumnGovernancePayload(
+  draft: OntologyColumnEditorDraft,
+  forceCertify = false,
+): OntologyColumnGovernanceInput {
+  const normalizedType: OntologyPIIType =
+    draft.pii_policy === 'mask' && !draft.pii_type ? 'custom' : draft.pii_type
+  return {
+    description: draft.description.trim(),
+    description_certified: forceCertify ? true : draft.description_certified,
+    is_not_useful: draft.is_not_useful,
+    pii_type: normalizedType,
+    pii_policy: draft.pii_policy,
+    pii_certified: draft.pii_certified,
+  }
+}
 
 export type OntologySSLMode = (typeof ONTOLOGY_SSL_MODES)[number]
 
@@ -41,7 +126,9 @@ export interface OntologyFormDraft {
   ssl_mode: string
   schema_whitelist: string[]
   chat_model_id: string
+  fast_chat_model_id: string
   embedding_model_id: string
+  rerank_model_id: string
   description: string
 }
 
@@ -61,7 +148,9 @@ export function createEmptyFormDraft(): OntologyFormDraft {
     ssl_mode: 'prefer',
     schema_whitelist: [],
     chat_model_id: '',
+    fast_chat_model_id: '',
     embedding_model_id: '',
+    rerank_model_id: '',
     description: '',
   }
 }
@@ -79,7 +168,9 @@ export function formDraftFromDatabase(db: OntologyDatabase): OntologyFormDraft {
     ssl_mode: db.ssl_mode || 'prefer',
     schema_whitelist: Array.isArray(db.schema_whitelist) ? [...db.schema_whitelist] : [],
     chat_model_id: db.chat_model_id || '',
+    fast_chat_model_id: db.fast_chat_model_id || '',
     embedding_model_id: db.embedding_model_id || '',
+    rerank_model_id: db.rerank_model_id || '',
     description: db.description || '',
   }
 }
@@ -147,7 +238,9 @@ export function buildCreatePayload(draft: OntologyFormDraft): OntologyDatabaseCr
     ssl_mode: draft.ssl_mode.trim() || 'prefer',
     schema_whitelist: normalizeSchemaList(draft.schema_whitelist),
     chat_model_id: draft.chat_model_id.trim(),
+    fast_chat_model_id: draft.fast_chat_model_id.trim(),
     embedding_model_id: draft.embedding_model_id.trim(),
+    rerank_model_id: draft.rerank_model_id.trim(),
     description: draft.description.trim(),
   }
 }
@@ -163,7 +256,9 @@ export function buildUpdatePayload(draft: OntologyFormDraft): OntologyDatabaseUp
     ssl_mode: draft.ssl_mode.trim() || 'prefer',
     schema_whitelist: normalizeSchemaList(draft.schema_whitelist),
     chat_model_id: draft.chat_model_id.trim(),
+    fast_chat_model_id: draft.fast_chat_model_id.trim(),
     embedding_model_id: draft.embedding_model_id.trim(),
+    rerank_model_id: draft.rerank_model_id.trim(),
     description: draft.description.trim(),
   }
   // 编辑时密码留空必须省略 password 字段，由后端保留原加密凭据。
@@ -360,6 +455,7 @@ export interface OntologyGovernanceSummary {
   defaultJoinFKs: number
   rejectedFKs: number
   sqlAttributesCount: number
+  piiColumnsCount: number
 }
 
 export function buildGovernanceSummary(
@@ -367,6 +463,12 @@ export function buildGovernanceSummary(
   catalog?: OntologyCatalog | null,
   terms?: OntologyTerms | null,
 ): OntologyGovernanceSummary {
+  const catalogTables = catalog?.schemas?.flatMap((s) => s.tables || []) || []
+  const catalogPIICount = catalogTables.reduce(
+    (sum, tbl) => sum + (tbl.columns || []).filter((col) => isColumnPIISensitive(col)).length,
+    0,
+  )
+
   if (graph?.stats) {
     const defaultJoinFKs = (graph.edges || []).filter((e) => e.is_default_join && !e.is_rejected).length
     return {
@@ -378,10 +480,14 @@ export function buildGovernanceSummary(
       defaultJoinFKs,
       rejectedFKs: graph.stats.rejected_fks ?? 0,
       sqlAttributesCount: graph.stats.sql_attributes_count ?? 0,
+      piiColumnsCount:
+        typeof graph.stats.pii_columns_count === 'number'
+          ? graph.stats.pii_columns_count
+          : catalogPIICount,
     }
   }
 
-  const tables = catalog?.schemas?.flatMap((s) => s.tables || []) || []
+  const tables = catalogTables
   const fks = terms?.semantic_fks || []
   const sqlAttrsCount = (terms?.terms || []).reduce(
     (sum, t) => sum + (t.sql_attributes?.length || 0),
@@ -397,6 +503,7 @@ export function buildGovernanceSummary(
     defaultJoinFKs: fks.filter((f) => f.is_default_join && !f.is_rejected).length,
     rejectedFKs: fks.filter((f) => f.is_rejected).length,
     sqlAttributesCount: sqlAttrsCount,
+    piiColumnsCount: catalogPIICount,
   }
 }
 

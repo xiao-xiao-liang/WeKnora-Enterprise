@@ -1172,6 +1172,10 @@ export default {
       chatModelHint: 'Used for per-table semantic extraction and FK reasoning',
       embeddingModel: 'Embedding Model',
       embeddingModelHint: 'Used for table, column, and business term vector retrieval',
+      fastChatModel: 'Fast Chat Model (Optional)',
+      fastChatModelHint: 'Used for high-throughput tasks like column descriptions; falls back to primary chat model when empty',
+      rerankModel: 'Rerank Model (Optional)',
+      rerankModelHint: 'Used for semantic FK and retrieval candidate reranking; skipped when empty',
       description: 'Description',
       descriptionPlaceholder: 'Briefly describe the business domain of this database',
       errors: {
@@ -1220,6 +1224,7 @@ export default {
         distinctRatio: 'Distinct Ratio',
         format: 'Date Format',
         samples: 'Sample Values',
+        pii: 'PII Policy',
         description: 'Description'
       },
       tableSemanticFKs: 'Semantic Foreign Keys for This Table',
@@ -1245,12 +1250,14 @@ export default {
       summaryTerms: 'Certified Terms',
       summaryFKs: 'Manual / Default Join FKs',
       summarySQLAttrs: 'Standard SQL Metrics',
+      summaryPII: 'Sensitive Columns (PII)',
       filterAll: 'All',
       filterCertified: 'Certified',
       filterDraft: 'Draft',
       draft: 'Draft',
       actions: 'Actions',
       edit: 'Edit',
+      view: 'View',
       editTableBtn: 'Edit Table',
       editTableTitle: 'Edit & Certify Table Semantics',
       editColumnTitle: 'Edit & Certify Column Semantics',
@@ -1383,6 +1390,57 @@ export default {
       noColumns: 'No column details available',
       sqlAttrsSection: 'Linked Standard Metrics',
       noSQLAttrs: 'No linked standard metrics'
+    },
+    pii: {
+      sectionTitle: 'Sensitive Data Governance (PII)',
+      typeLabel: 'PII Type',
+      policyLabel: 'Query Policy',
+      certifyLabel: 'Lock PII Policy',
+      certifyHint: 'Locked PII type and policy will not be overwritten by subsequent incremental or full compilations',
+      certifiedTag: 'PII Locked',
+      none: 'None (Non-sensitive)',
+      types: {
+        phone: 'Phone',
+        email: 'Email',
+        id_card: 'ID Card',
+        bank_card: 'Bank Card',
+        ip_address: 'IP Address',
+        secret: 'Secret / Token',
+        custom: 'Custom Sensitive'
+      },
+      policies: {
+        allow: 'Allow',
+        mask: 'Mask',
+        block: 'Block'
+      }
+    },
+    answerable: {
+      button: 'Answerability Check',
+      title: 'Answerability Pre-Check',
+      questionLabel: 'Business Question',
+      questionPlaceholder: 'Enter a natural language question, e.g., Monthly net GMV by region',
+      useLlmLabel: 'Explain gaps with LLM',
+      useLlmHint: 'Off by default (pure metadata, zero model calls, sub-second deterministic check); turn on for natural language gap notes',
+      runBtn: 'Run Check',
+      status: {
+        answerable: 'Answerable',
+        partial: 'Partial',
+        unanswerable: 'Unanswerable'
+      },
+      confidence: 'Confidence {value}%',
+      llmBadge: 'LLM Note',
+      missingConcepts: 'Missing Concepts',
+      blockedColumns: 'Blocked PII Columns',
+      uncompiledWarning: 'The following databases have not been compiled yet: {ids}',
+      matchedTerms: 'Matched Business Terms',
+      matchedTables: 'Matched Tables',
+      matchedMetrics: 'Matched Standard Metrics',
+      joinConnectivity: 'Join Connectivity',
+      joinConnected: 'Joins Connected',
+      joinDisconnected: 'Disconnected Tables',
+      joinPaths: 'Verified Join Paths',
+      emptyHint: 'Enter a business question and run check. Only internal metadata is inspected without connecting to external databases.',
+      checkFailed: 'Answerability check failed'
     }
   }
 }

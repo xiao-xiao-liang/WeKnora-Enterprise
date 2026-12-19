@@ -18,6 +18,20 @@ export type OntologyFKSourceType = 'declared' | 'inferred' | 'manual'
 
 export type OntologyCertifiedFilter = 'all' | 'certified' | 'draft'
 
+export type OntologyPIIType =
+  | ''
+  | 'phone'
+  | 'email'
+  | 'id_card'
+  | 'bank_card'
+  | 'ip_address'
+  | 'secret'
+  | 'custom'
+
+export type OntologyPIIPolicy = '' | 'allow' | 'mask' | 'block'
+
+export type OntologyAnswerableStatus = 'answerable' | 'partial' | 'unanswerable'
+
 export interface OntologyApiResponse<T> {
   success: boolean
   data: T
@@ -42,7 +56,9 @@ export interface OntologyDatabase {
   ssl_mode: string
   schema_whitelist: string[]
   chat_model_id: string
+  fast_chat_model_id?: string
   embedding_model_id: string
+  rerank_model_id?: string
   description: string
   compile_status: OntologyCompileStatus
   last_compiled_at?: string | null
@@ -62,7 +78,9 @@ export interface OntologyDatabaseCreateInput {
   ssl_mode?: string
   schema_whitelist?: string[]
   chat_model_id?: string
+  fast_chat_model_id?: string
   embedding_model_id?: string
+  rerank_model_id?: string
   description?: string
 }
 
@@ -77,7 +95,9 @@ export interface OntologyDatabaseUpdateInput {
   ssl_mode?: string
   schema_whitelist?: string[]
   chat_model_id?: string
+  fast_chat_model_id?: string
   embedding_model_id?: string
+  rerank_model_id?: string
   description?: string
 }
 
@@ -143,6 +163,9 @@ export interface OntologyColumn {
   is_not_useful: boolean
   description: string
   description_certified: boolean
+  pii_type?: OntologyPIIType
+  pii_policy?: OntologyPIIPolicy
+  pii_certified?: boolean
   created_at: string
   updated_at: string
 }
@@ -300,6 +323,9 @@ export interface OntologyColumnGovernanceInput {
   description?: string
   description_certified?: boolean
   is_not_useful?: boolean
+  pii_type?: OntologyPIIType
+  pii_policy?: OntologyPIIPolicy
+  pii_certified?: boolean
 }
 
 export interface OntologyColumnGovernanceResult extends OntologySyncResult {
@@ -494,6 +520,7 @@ export interface OntologyGraphStats {
   manual_fks: number
   rejected_fks: number
   sql_attributes_count: number
+  pii_columns_count?: number
 }
 
 export interface OntologyGraph {
@@ -502,4 +529,65 @@ export interface OntologyGraph {
   edges: OntologyGraphEdge[]
   families: OntologyTermFamily[]
   stats: OntologyGraphStats
+}
+
+export interface OntologyCheckAnswerableInput {
+  question: string
+  use_llm?: boolean
+}
+
+export interface OntologyMultiCheckAnswerableInput {
+  database_ids: string[]
+  question: string
+  use_llm?: boolean
+}
+
+export interface OntologyAnswerableTerm {
+  database_id: string
+  term_id: string
+  name: string
+  display_name?: string
+  certified: boolean
+  score: number
+}
+
+export interface OntologyAnswerableTable {
+  database_id: string
+  table_id: string
+  schema_name?: string
+  table_name: string
+  score: number
+}
+
+export interface OntologyAnswerableMetric {
+  database_id: string
+  attribute_id: string
+  name: string
+  term_name?: string
+  certified: boolean
+  score: number
+}
+
+export interface OntologyAnswerableBlockedColumn {
+  database_id: string
+  schema_name?: string
+  table_name: string
+  column_name: string
+  pii_type?: OntologyPIIType
+  pii_policy: OntologyPIIPolicy
+}
+
+export interface OntologyCheckAnswerableResult {
+  status: OntologyAnswerableStatus
+  confidence: number
+  reason: string
+  missing_concepts: string[]
+  matched_terms: OntologyAnswerableTerm[]
+  matched_tables: OntologyAnswerableTable[]
+  matched_sql_attributes: OntologyAnswerableMetric[]
+  join_connected: boolean
+  join_paths: string[]
+  blocked_columns: OntologyAnswerableBlockedColumn[]
+  uncompiled_database_ids: string[]
+  llm_used: boolean
 }

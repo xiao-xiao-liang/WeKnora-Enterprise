@@ -1027,3 +1027,100 @@ func TestOntologyGovernanceSecurity_CheckAnswerableCrossTenantAndLite(t *testing
 	require.Equal(t, "unanswerable", body.Data.Status)
 	require.Equal(t, []string{"db-t10"}, body.Data.UncompiledDatabaseIDs)
 }
+
+type secModelRepoStub struct {
+	models map[string]*types.Model
+}
+
+func (r *secModelRepoStub) Create(context.Context, *types.Model) error { return nil }
+func (r *secModelRepoStub) GetByID(_ context.Context, tenantID uint64, id string) (*types.Model, error) {
+	m, ok := r.models[id]
+	if !ok {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	// 故意模拟真实 modelRepository 行为：允许返回其他租户的 is_builtin=true 模型，
+	// 以验证服务层仍严格执行 model.TenantID == tenantID 检查。
+	if m.TenantID != tenantID && !m.IsBuiltin {
+		return nil, types.ErrOntologyObjectNotFound
+	}
+	cp := *m
+	return &cp, nil
+}
+func (r *secModelRepoStub) List(context.Context, uint64, types.ModelType, types.ModelSource) ([]*types.Model, error) {
+	return nil, nil
+}
+func (r *secModelRepoStub) Update(context.Context, *types.Model) error                 { return nil }
+func (r *secModelRepoStub) Delete(context.Context, uint64, string) error               { return nil }
+func (r *secModelRepoStub) ClearDefaultByType(context.Context, uint, types.ModelType, string) error {
+	return nil
+}
+
+func TestOntologyGovernanceSecurity_CrossTenantModelBindingRejected(t *testing.T) {
+	setHandlerTestAESKey(t, "0123456789abcdef0123456789abcdef")
+	dbRepo := newHandlerTestOntologyDBRepo()
+	modelRepo := &secModelRepoStub{
+		models: map[string]*types.Model{
+			"chat-t10":          {ID: "chat-t10", TenantID: 10, Type: types.ModelTypeKnowledgeQA},
+			"fast-t10":          {ID: "fast-t10", TenantID: 10, Type: types.ModelTypeKnowledgeQA},
+			"emb-t10":           {ID: "emb-t10", TenantID: 10, Type: types.ModelTypeEmbedding},
+			"rk-t10":            {ID: "rk-t10", TenantID: 10, Type: types.ModelTypeRerank},
+			"fast-t20":          {ID: "fast-t20", TenantID: 20, Type: types.ModelTypeKnowledgeQA},
+			"fast-t20-builtin":  {ID: "fast-t20-builtin", TenantID: 20, Type: types.ModelTypeKnowledgeQA, IsBuiltin: true},
+			"rk-t20":            {ID: "rk-t20", TenantID: 20, Type: types.ModelTypeRerank},
+			"rk-t20-builtin":    {ID: "rk-t20-builtin", TenantID: 20, Type: types.ModelTypeRerank, IsBuiltin: true},
+		},
+	}
+	dbSvc := service.NewOntologyDatabaseService(dbRepo, modelRepo)
+	h := NewOntologyHandler(dbSvc, nil, nil)
+	r := newOntologyTestRouter(h, 10, "admin-10")
+
+	postJSON := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. 拒绝跨租户模型（含跨租户 is_builtin=true 模型）与模型类型不匹配
+	badCreatePayloads := []string{
+		`{"name":"d1","dialect":"postgres","host":"db","port":5432,"database_name":"a","username":"ro","password":"pw","fast_chat_model_id":"fast-t20"}`,
+		`{"name":"d2","dialect":"postgres","host":"db","port":5432,"database_name":"a","username":"ro","password":"pw","fast_chat_model_id":"fast-t20-builtin"}`,
+		`{"name":"d3","dialect":"postgres","host":"db","port":5432,"database_name":"a","username":"ro","password":"pw","rerank_model_id":"rk-t20"}`,
+		`{"name":"d4","dialect":"postgres","host":"db","port":5432,"database_name":"a","username":"ro","password":"pw","rerank_model_id":"rk-t20-builtin"}`,
+		`{"name":"d5","dialect":"postgres","host":"db","port":5432,"database_name":"a","username":"ro","password":"pw","fast_chat_model_id":"rk-t10"}`,
+		`{"name":"d6","dialect":"postgres","host":"db","port":5432,"database_name":"a","username":"ro","password":"pw","rerank_model_id":"chat-t10"}`,
+	}
+	for _, payload := range badCreatePayloads {
+		w := postJSON(http.MethodPost, "/api/v1/ontology/databases", payload)
+		require.GreaterOrEqual(t, w.Code, 400, "expected rejection for payload: %s", payload)
+		require.Less(t, w.Code, 500, "expected 4xx for payload: %s", payload)
+	}
+
+	// 2. 允许绑定同租户合法模型
+	wCreate := postJSON(http.MethodPost, "/api/v1/ontology/databases",
+		`{"name":"ok-db","dialect":"postgres","host":"db","port":5432,"database_name":"a","username":"ro","password":"pw","chat_model_id":"chat-t10","fast_chat_model_id":"fast-t10","embedding_model_id":"emb-t10","rerank_model_id":"rk-t10"}`)
+	require.Equal(t, http.StatusCreated, wCreate.Code, wCreate.Body.String())
+	var createResp struct {
+		Data interfaces.OntologyDatabaseDTO `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wCreate.Body.Bytes(), &createResp))
+	require.Equal(t, "fast-t10", createResp.Data.FastChatModelID)
+	require.Equal(t, "rk-t10", createResp.Data.RerankModelID)
+
+	// 3. 更新时拒绝跨租户模型，并允许传空字符串清空绑定
+	wBadUpd := postJSON(http.MethodPut, "/api/v1/ontology/databases/"+createResp.Data.ID,
+		`{"fast_chat_model_id":"fast-t20-builtin"}`)
+	require.GreaterOrEqual(t, wBadUpd.Code, 400)
+	require.Less(t, wBadUpd.Code, 500)
+
+	wClear := postJSON(http.MethodPut, "/api/v1/ontology/databases/"+createResp.Data.ID,
+		`{"fast_chat_model_id":"","rerank_model_id":""}`)
+	require.Equal(t, http.StatusOK, wClear.Code, wClear.Body.String())
+	var clearResp struct {
+		Data interfaces.OntologyDatabaseDTO `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wClear.Body.Bytes(), &clearResp))
+	require.Equal(t, "", clearResp.Data.FastChatModelID)
+	require.Equal(t, "", clearResp.Data.RerankModelID)
+}

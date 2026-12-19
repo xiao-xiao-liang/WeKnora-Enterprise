@@ -1172,6 +1172,10 @@ export default {
       chatModelHint: '用於單表語意提煉與語意外部鍵推理',
       embeddingModel: '向量化模型',
       embeddingModelHint: '用於資料表、欄位與業務術語向量召回',
+      fastChatModel: '輕量對話模型（可選）',
+      fastChatModelHint: '用於欄位描述等批次輕量任務；留空回退至主對話模型',
+      rerankModel: '精排 Rerank 模型（可選）',
+      rerankModelHint: '用於語意外部鍵與檢索候選重排；留空略過精排',
       description: '業務描述',
       descriptionPlaceholder: '簡要描述該業務庫包含的資料域，有助於智慧體選庫與檢索',
       errors: {
@@ -1220,6 +1224,7 @@ export default {
         distinctRatio: '唯一率',
         format: '日期格式',
         samples: '樣本值',
+        pii: '敏感策略',
         description: '業務描述'
       },
       tableSemanticFKs: '本表關聯的語意外部鍵',
@@ -1245,12 +1250,14 @@ export default {
       summaryTerms: '已認證業務術語',
       summaryFKs: '人工 / 預設 Join 外部鍵',
       summarySQLAttrs: '標準指標口徑',
+      summaryPII: '敏感欄位（PII）',
       filterAll: '全部',
       filterCertified: '已認證',
       filterDraft: '待審核草稿',
       draft: '待審核草稿',
       actions: '操作',
       edit: '編輯',
+      view: '檢視',
       editTableBtn: '編輯表語意',
       editTableTitle: '編輯與認證實體表語意',
       editColumnTitle: '編輯與認證欄位語意',
@@ -1383,6 +1390,57 @@ export default {
       noColumns: '暫無欄位詳情',
       sqlAttrsSection: '關聯標準指標',
       noSQLAttrs: '暫無關聯標準指標'
+    },
+    pii: {
+      sectionTitle: '敏感資料治理（PII）',
+      typeLabel: '敏感類型',
+      policyLabel: '查詢策略',
+      certifyLabel: '鎖定 PII 策略',
+      certifyHint: '鎖定後，後續增量或全量編譯不會覆蓋此欄位的 PII 類型與策略',
+      certifiedTag: 'PII 已鎖定',
+      none: '無（非敏感欄位）',
+      types: {
+        phone: '手機號碼',
+        email: '電子郵件',
+        id_card: '身分證字號',
+        bank_card: '銀行卡號',
+        ip_address: 'IP 位址',
+        secret: '金鑰/憑證',
+        custom: '自訂敏感欄位'
+      },
+      policies: {
+        allow: '允許',
+        mask: '遮罩',
+        block: '阻斷'
+      }
+    },
+    answerable: {
+      button: '可回答性預檢',
+      title: '可回答性預檢',
+      questionLabel: '業務問題',
+      questionPlaceholder: '輸入待驗證的自然語言問題，例如：統計各地區本月實付 GMV',
+      useLlmLabel: '使用 LLM 解釋缺口',
+      useLlmHint: '預設關閉（純內部中繼資料零模型呼叫、亞秒級確定性評估）；開啟後補充自然語言說明',
+      runBtn: '開始預檢',
+      status: {
+        answerable: '可回答',
+        partial: '部分可回答',
+        unanswerable: '不可回答'
+      },
+      confidence: '信心度 {value}%',
+      llmBadge: 'LLM 說明',
+      missingConcepts: '缺失概念',
+      blockedColumns: '被 PII 策略阻斷的敏感欄位',
+      uncompiledWarning: '以下資料來源尚未完成有效編譯：{ids}',
+      matchedTerms: '命中業務術語',
+      matchedTables: '命中實體資料表',
+      matchedMetrics: '命中標準指標',
+      joinConnectivity: '關聯連通性',
+      joinConnected: '資料表關聯已連通',
+      joinDisconnected: '存在未連通資料表',
+      joinPaths: '已驗證 Join 路徑',
+      emptyHint: '輸入業務問題後點擊「開始預檢」，僅查詢內部中繼資料，不連接外部業務庫。',
+      checkFailed: '可回答性預檢失敗'
     }
   }
 }

@@ -1172,6 +1172,10 @@ export default {
       chatModelHint: '테이블 의미 추출 및 FK 추론에 사용',
       embeddingModel: '임베딩 모델',
       embeddingModelHint: '테이블, 컬럼 및 용어 벡터 검색에 사용',
+      fastChatModel: '경량 채팅 모델(선택)',
+      fastChatModelHint: '컬럼 설명 등 대량 경량 작업에 사용되며, 비워두면 기본 채팅 모델로 대체됩니다',
+      rerankModel: '리랭크(Rerank) 모델(선택)',
+      rerankModelHint: '시맨틱 외래 키 및 검색 후보 재정렬에 사용되며, 비워두면 건너뜁니다',
       description: '설명',
       descriptionPlaceholder: '이 데이터베이스의 데이터 도메인을 간략히 설명하세요',
       errors: {
@@ -1220,6 +1224,7 @@ export default {
         distinctRatio: '고유율',
         format: '날짜 형식',
         samples: '샘플 값',
+        pii: 'PII 정책',
         description: '설명'
       },
       tableSemanticFKs: '이 테이블의 시맨틱 외래 키',
@@ -1245,12 +1250,14 @@ export default {
       summaryTerms: '인증된 용어',
       summaryFKs: '수동 / 기본 Join FK',
       summarySQLAttrs: '표준 SQL 지표',
+      summaryPII: '민감 컬럼(PII)',
       filterAll: '전체',
       filterCertified: '인증됨',
       filterDraft: '초안',
       draft: '초안',
       actions: '작업',
       edit: '편집',
+      view: '보기',
       editTableBtn: '테이블 편집',
       editTableTitle: '테이블 시맨틱 편집 및 인증',
       editColumnTitle: '컬럼 시맨틱 편집 및 인증',
@@ -1383,6 +1390,57 @@ export default {
       noColumns: '컬럼 정보가 없습니다',
       sqlAttrsSection: '연결된 표준 지표',
       noSQLAttrs: '연결된 표준 지표가 없습니다'
+    },
+    pii: {
+      sectionTitle: '민감 데이터 거버넌스(PII)',
+      typeLabel: 'PII 유형',
+      policyLabel: '조회 정책',
+      certifyLabel: 'PII 정책 잠금',
+      certifyHint: '잠긴 PII 유형 및 정책은 이후 증분 또는 전체 컴파일 시 덮어쓰지 않습니다',
+      certifiedTag: 'PII 잠김',
+      none: '없음(비민감 컬럼)',
+      types: {
+        phone: '전화번호',
+        email: '이메일',
+        id_card: '신분증 번호',
+        bank_card: '은행 카드 번호',
+        ip_address: 'IP 주소',
+        secret: '시크릿/인증 정보',
+        custom: '사용자 지정 민감 컬럼'
+      },
+      policies: {
+        allow: '허용',
+        mask: '마스킹',
+        block: '차단'
+      }
+    },
+    answerable: {
+      button: '응답 가능성 점검',
+      title: '응답 가능성 사전 점검',
+      questionLabel: '비즈니스 질문',
+      questionPlaceholder: '검증할 자연어 질문을 입력하세요(예: 지역별 이번 달 GMV)',
+      useLlmLabel: 'LLM으로 부족한 개념 설명',
+      useLlmHint: '기본 꺼짐(내부 메타데이터만 사용, 모델 호출 없음, 빠른 결정론적 평가). 켜면 자연어 설명을 보완합니다',
+      runBtn: '점검 실행',
+      status: {
+        answerable: '응답 가능',
+        partial: '부분 응답 가능',
+        unanswerable: '응답 불가'
+      },
+      confidence: '신뢰도 {value}%',
+      llmBadge: 'LLM 설명',
+      missingConcepts: '누락된 개념',
+      blockedColumns: 'PII 정책으로 차단된 컬럼',
+      uncompiledWarning: '다음 데이터 소스는 아직 컴파일되지 않았습니다: {ids}',
+      matchedTerms: '일치하는 비즈니스 용어',
+      matchedTables: '일치하는 테이블',
+      matchedMetrics: '일치하는 표준 지표',
+      joinConnectivity: '조인 연결성',
+      joinConnected: '테이블 조인 연결됨',
+      joinDisconnected: '연결되지 않은 테이블 있음',
+      joinPaths: '검증된 Join 경로',
+      emptyHint: '비즈니스 질문을 입력하고 실행하세요. 외부 DB에 연결하지 않고 내부 메타데이터만 조회합니다.',
+      checkFailed: '응답 가능성 점검에 실패했습니다'
     }
   }
 }

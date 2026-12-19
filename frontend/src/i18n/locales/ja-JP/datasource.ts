@@ -1172,6 +1172,10 @@ export default {
       chatModelHint: 'テーブル意味抽出とFK推論に使用',
       embeddingModel: '埋め込みモデル',
       embeddingModelHint: 'テーブル・列・用語のベクトル検索に使用',
+      fastChatModel: '軽量チャットモデル（任意）',
+      fastChatModelHint: '列説明などのバッチ軽量処理に使用します。未設定時はメインチャットモデルにフォールバックします',
+      rerankModel: 'Rerank モデル（任意）',
+      rerankModelHint: 'セマンティック外部キーや検索候補の再ランキングに使用します。未設定時はスキップします',
       description: '説明',
       descriptionPlaceholder: 'このデータベースのデータ領域を簡潔に説明してください',
       errors: {
@@ -1220,6 +1224,7 @@ export default {
         distinctRatio: '一意率',
         format: '日付形式',
         samples: 'サンプル値',
+        pii: 'PII ポリシー',
         description: '説明'
       },
       tableSemanticFKs: 'このテーブルの意味外部キー',
@@ -1245,12 +1250,14 @@ export default {
       summaryTerms: '認証済み用語',
       summaryFKs: '手動 / デフォルトJoin外部キー',
       summarySQLAttrs: '標準SQL指標',
+      summaryPII: '機密列（PII）',
       filterAll: 'すべて',
       filterCertified: '認証済み',
       filterDraft: '下書き',
       draft: '下書き',
       actions: '操作',
       edit: '編集',
+      view: '表示',
       editTableBtn: 'テーブル編集',
       editTableTitle: 'テーブル意味情報の編集と認証',
       editColumnTitle: '列意味情報の編集と認証',
@@ -1383,6 +1390,57 @@ export default {
       noColumns: '列情報がありません',
       sqlAttrsSection: '関連標準指標',
       noSQLAttrs: '関連する標準指標はありません'
+    },
+    pii: {
+      sectionTitle: '機密データガバナンス（PII）',
+      typeLabel: 'PII 種別',
+      policyLabel: 'クエリポリシー',
+      certifyLabel: 'PII ポリシーをロック',
+      certifyHint: 'ロックされた PII 種別とポリシーは以降の増分・全体コンパイルで上書きされません',
+      certifiedTag: 'PII ロック済',
+      none: 'なし（非機密列）',
+      types: {
+        phone: '電話番号',
+        email: 'メール',
+        id_card: '身分証番号',
+        bank_card: '銀行カード番号',
+        ip_address: 'IP アドレス',
+        secret: 'シークレット/認証情報',
+        custom: 'カスタム機密列'
+      },
+      policies: {
+        allow: '許可',
+        mask: 'マスク',
+        block: 'ブロック'
+      }
+    },
+    answerable: {
+      button: '回答可能性チェック',
+      title: '回答可能性事前チェック',
+      questionLabel: '業務質問',
+      questionPlaceholder: '検証したい自然言語の質問を入力してください（例：地域別の今月 GMV）',
+      useLlmLabel: 'LLM で不足点を説明',
+      useLlmHint: 'デフォルト無効（内部メタデータのみ・モデル呼び出しゼロの決定論的評価）。有効時に補足説明を生成します',
+      runBtn: 'チェック実行',
+      status: {
+        answerable: '回答可能',
+        partial: '一部回答可能',
+        unanswerable: '回答不可'
+      },
+      confidence: '信頼度 {value}%',
+      llmBadge: 'LLM 説明',
+      missingConcepts: '不足している概念',
+      blockedColumns: 'PII ポリシーでブロックされた列',
+      uncompiledWarning: '以下のデータソースは未コンパイルです：{ids}',
+      matchedTerms: '一致した業務用語',
+      matchedTables: '一致したテーブル',
+      matchedMetrics: '一致した標準指標',
+      joinConnectivity: '結合の連結性',
+      joinConnected: 'テーブル結合は連結済み',
+      joinDisconnected: '未連結のテーブルあり',
+      joinPaths: '検証済み Join パス',
+      emptyHint: '業務質問を入力して実行してください。外部 DB には接続せず内部メタデータのみを参照します。',
+      checkFailed: '回答可能性チェックに失敗しました'
     }
   }
 }
