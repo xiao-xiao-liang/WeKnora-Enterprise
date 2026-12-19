@@ -7,12 +7,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/models/rerank"
 	"github.com/Tencent/WeKnora/internal/ontology/connector"
 	"github.com/Tencent/WeKnora/internal/ontology/vector"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"golang.org/x/sync/errgroup"
 )
+
+// DefaultRerankTimeout 是编译器与检索器调用 Rerank 模型的默认超时保护时长。
+const DefaultRerankTimeout = 5 * time.Second
+
+// RerankModelLoader 抽象重排模型加载能力，默认由 interfaces.ModelService 满足。
+type RerankModelLoader interface {
+	GetRerankModel(ctx context.Context, modelID string) (rerank.Reranker, error)
+}
 
 // CompileDeps 汇总全阶段离线语义本体编译管线（Stage 1~3）所需的全部外部依赖与可选并发参数。
 type CompileDeps struct {
@@ -21,6 +30,8 @@ type CompileDeps struct {
 	VectorStore       vector.Store
 	ChatLoader        ChatModelLoader
 	EmbeddingLoader   EmbeddingModelLoader
+	RerankLoader      RerankModelLoader
+	RerankTimeout     time.Duration
 	TableConcurrency  int
 	MaxLLMConcurrency int
 	ProfileSampleRows int
@@ -296,6 +307,8 @@ func CompileDatabase(
 		VectorStore:       deps.VectorStore,
 		ChatLoader:        deps.ChatLoader,
 		EmbeddingLoader:   deps.EmbeddingLoader,
+		RerankLoader:      deps.RerankLoader,
+		RerankTimeout:     deps.RerankTimeout,
 		MaxLLMConcurrency: maxLLM,
 		JSONRetries:       deps.JSONRetries,
 		Now:               deps.Now,
@@ -311,6 +324,7 @@ func CompileDatabase(
 	stats["inferred_semantic_fks"] = sfkRes.InferredCount
 	stats["preserved_inferred_semantic_fks"] = sfkRes.PreservedInferredCount
 	stats["default_joins"] = sfkRes.DefaultJoinCount
+	stats["rerank_applied"] = sfkRes.RerankApplied
 
 	if err := reportStage(types.OntologyCompileStageCrossTable, 88); err != nil {
 		return nil, fmt.Errorf("report cross_table semantic fks done: %w", err)
@@ -349,6 +363,7 @@ func CompileDatabase(
 	stats["column_attributes"] = len(colAttrs)
 	stats["sql_attributes"] = len(sqlAttrs)
 	stats["attribute_descriptions_updated"] = enrichRes.DescriptionsUpdated
+	stats["fast_chat_model_used"] = semBatch.FastChatModelUsed || enrichRes.FastChatModelUsed
 	stats["term_embeddings"] = enrichRes.TermEmbeddings
 	stats["attribute_embeddings"] = enrichRes.AttributeEmbeddings
 	stats["sql_attribute_embeddings"] = enrichRes.SQLAttributeEmbeddings

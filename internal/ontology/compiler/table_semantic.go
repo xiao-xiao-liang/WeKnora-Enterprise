@@ -97,6 +97,7 @@ type BatchTableSemanticResult struct {
 	TermsWritten      int                   `json:"terms_written"`
 	AttributesWritten int                   `json:"attributes_written"`
 	EmbeddingsWritten int                   `json:"embeddings_written"`
+	FastChatModelUsed bool                  `json:"fast_chat_model_used"`
 }
 
 type llmFKAndPKPayload struct {
@@ -171,6 +172,7 @@ func CompileTablesSemantics(
 	if err != nil {
 		return nil, fmt.Errorf("load chat model %q: %w", db.ChatModelID, err)
 	}
+	fastLLM, fastLoaded := resolveFastChatModel(modelCtx, cfg.ChatLoader, db.ChatModelID, db.FastChatModelID, llm)
 
 	var embedder embedding.Embedder
 	if cfg.VectorStore != nil && cfg.VectorStore.IsAvailable() {
@@ -241,12 +243,14 @@ func CompileTablesSemantics(
 		i := idx
 		tblInput := item
 		g.Go(func() error {
-			res, embeddedCount, tableErr := compileSingleTableSemantics(
+			res, embeddedCount, usedFast, tableErr := compileSingleTableSemantics(
 				gCtx,
 				db,
 				tblInput,
 				mode,
 				llm,
+				fastLLM,
+				fastLoaded,
 				embedder,
 				llmSem,
 				jsonRetries,
@@ -269,6 +273,9 @@ func CompileTablesSemantics(
 				batchRes.ProcessedCount++
 				if res.UsedFallback {
 					batchRes.FallbackCount++
+				}
+				if usedFast {
+					batchRes.FastChatModelUsed = true
 				}
 				batchRes.TermsWritten += len(res.Terms)
 				batchRes.AttributesWritten += len(res.ColumnAttributes)
@@ -299,6 +306,8 @@ func compileSingleTableSemantics(
 	input TableInput,
 	mode string,
 	llm chat.Chat,
+	fastLLM chat.Chat,
+	fastLoaded bool,
 	embedder embedding.Embedder,
 	llmSem chan struct{},
 	jsonRetries int,
@@ -308,7 +317,7 @@ func compileSingleTableSemantics(
 	commitMu *sync.Mutex,
 	colDescByID map[string]string,
 	fkTargetColIDs map[string]struct{},
-) (TableSemanticResult, int, error) {
+) (TableSemanticResult, int, bool, error) {
 	tbl := input.Table
 	res := TableSemanticResult{
 		TableID:   tbl.ID,
@@ -318,15 +327,15 @@ func compileSingleTableSemantics(
 	if mode == types.OntologyCompileModeIncremental {
 		hasTerm, err := store.HasNonFallbackTermForTable(ctx, db.TenantID, tbl.ID)
 		if err != nil {
-			return res, 0, fmt.Errorf("check existing terms for table %q: %w", tbl.Name, err)
+			return res, 0, false, fmt.Errorf("check existing terms for table %q: %w", tbl.Name, err)
 		}
 		if hasTerm {
 			res.Skipped = true
-			return res, 0, nil
+			return res, 0, false, nil
 		}
 	} else {
 		if err := store.ResetTableUncertifiedSemantics(ctx, db.TenantID, db.ID, tbl.ID); err != nil {
-			return res, 0, fmt.Errorf("reset uncertified semantics for table %q: %w", tbl.Name, err)
+			return res, 0, false, fmt.Errorf("reset uncertified semantics for table %q: %w", tbl.Name, err)
 		}
 	}
 
@@ -391,8 +400,9 @@ func compileSingleTableSemantics(
 	res.FKSuggestions = fkSuggestions
 	res.NotUsefulColumns = sortedMapKeys(notUsefulSet)
 
-	// 2. 为缺失业务描述（且非 certified、非 not_useful）的列批量补全一句话描述
-	fillMissingColumnDescriptionsViaLLM(ctx, llm, llmSem, jsonRetries, tbl.Name, cols, notUsefulSet)
+	// 2. 为缺失业务描述（且非 certified、非 not_useful）的列批量补全一句话描述（优先使用 fastLLM）
+	colDescCalled := fillMissingColumnDescriptionsViaLLM(ctx, fastLLM, llmSem, jsonRetries, tbl.Name, cols, notUsefulSet)
+	usedFastModel := fastLoaded && colDescCalled
 
 	// 3. 过滤外键列与无用列后，提炼业务概念 Term 与 ColumnAttributes（失败则生成 fallback 占位 Term）
 	suggestedFKSet := make(map[string]struct{}, len(fkSuggestions))
@@ -423,7 +433,7 @@ func compileSingleTableSemantics(
 	if !tbl.DescriptionCertified {
 		if err := store.SetTableJunctionFlag(ctx, db.TenantID, tbl.ID, isJunction); err != nil {
 			commitMu.Unlock()
-			return res, 0, fmt.Errorf("persist junction flag for table %q: %w", tbl.Name, err)
+			return res, 0, usedFastModel, fmt.Errorf("persist junction flag for table %q: %w", tbl.Name, err)
 		}
 	}
 	for _, col := range cols {
@@ -433,7 +443,7 @@ func compileSingleTableSemantics(
 		_, isBad := notUsefulSet[col.Name]
 		if err := store.UpdateColumnSemantics(ctx, db.TenantID, col.ID, col.Description, isBad); err != nil {
 			commitMu.Unlock()
-			return res, 0, fmt.Errorf("persist column semantics %q.%q: %w", tbl.Name, col.Name, err)
+			return res, 0, usedFastModel, fmt.Errorf("persist column semantics %q.%q: %w", tbl.Name, col.Name, err)
 		}
 	}
 
@@ -455,7 +465,7 @@ func compileSingleTableSemantics(
 		savedTerm, err := store.UpsertTableTerm(ctx, tbl.ID, termEntity)
 		if err != nil {
 			commitMu.Unlock()
-			return res, 0, fmt.Errorf("persist term %q for table %q: %w", pt.Name, tbl.Name, err)
+			return res, 0, usedFastModel, fmt.Errorf("persist term %q for table %q: %w", pt.Name, tbl.Name, err)
 		}
 		persistedTerms = append(persistedTerms, savedTerm)
 
@@ -481,7 +491,7 @@ func compileSingleTableSemantics(
 			}
 			if err := store.UpsertColumnAttribute(ctx, attr); err != nil {
 				commitMu.Unlock()
-				return res, 0, fmt.Errorf("persist column attribute %q.%q: %w", tbl.Name, colName, err)
+				return res, 0, usedFastModel, fmt.Errorf("persist column attribute %q.%q: %w", tbl.Name, colName, err)
 			}
 			persistedAttrs = append(persistedAttrs, attr)
 		}
@@ -497,7 +507,7 @@ func compileSingleTableSemantics(
 		embeddedCount = embedTableTermsBestEffort(ctx, db, persistedTerms, embedder, vecStore)
 	}
 
-	return res, embeddedCount, nil
+	return res, embeddedCount, usedFastModel, nil
 }
 
 func detectFKsAndTableGrain(
@@ -653,7 +663,7 @@ func fillMissingColumnDescriptionsViaLLM(
 	tableName string,
 	cols []*types.OntologyColumn,
 	notUsefulSet map[string]struct{},
-) {
+) bool {
 	var undocumented []*types.OntologyColumn
 	for _, col := range cols {
 		if col == nil || col.DescriptionCertified {
@@ -667,9 +677,10 @@ func fillMissingColumnDescriptionsViaLLM(
 		}
 	}
 	if len(undocumented) == 0 {
-		return
+		return false
 	}
 
+	called := false
 	for start := 0; start < len(undocumented); start += DefaultColumnDescriptionBatchSize {
 		end := start + DefaultColumnDescriptionBatchSize
 		if end > len(undocumented) {
@@ -683,6 +694,7 @@ func fillMissingColumnDescriptionsViaLLM(
 			colByName[c.Name] = c
 		}
 
+		called = true
 		userPrompt := buildColumnDescriptionUserPrompt(tableName, batch)
 		parsed, err := InvokeJSONWithRetry[llmColumnDescriptionsPayload](
 			ctx,
@@ -713,6 +725,31 @@ func fillMissingColumnDescriptionsViaLLM(
 			}
 		}
 	}
+	return called
+}
+
+func resolveFastChatModel(
+	ctx context.Context,
+	loader ChatModelLoader,
+	primaryModelID, fastModelID string,
+	primaryLLM chat.Chat,
+) (chat.Chat, bool) {
+	fastID := strings.TrimSpace(fastModelID)
+	if fastID == "" {
+		return primaryLLM, false
+	}
+	if fastID == strings.TrimSpace(primaryModelID) && primaryLLM != nil {
+		return primaryLLM, true
+	}
+	if loader == nil {
+		return primaryLLM, false
+	}
+	loaded, err := loader.GetChatModel(ctx, fastID)
+	if err != nil || loaded == nil {
+		logger.Warnf(ctx, "[OntologyCompiler] load fast_chat_model_id %q failed, falling back to primary chat model: %v", fastID, err)
+		return primaryLLM, false
+	}
+	return loaded, true
 }
 
 func resolveRequestedColumnName(raw string, requested []string) string {

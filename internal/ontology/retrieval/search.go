@@ -7,9 +7,12 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/models/embedding"
+	"github.com/Tencent/WeKnora/internal/models/rerank"
 	"github.com/Tencent/WeKnora/internal/ontology/vector"
 	"github.com/Tencent/WeKnora/internal/types"
 	"gorm.io/gorm"
@@ -33,6 +36,10 @@ const (
 	DefaultNameSearchLimit = 10
 	DefaultTermTableLimit  = 3
 	minPieceRunes          = 2
+
+	DefaultRerankTimeout      = 5 * time.Second
+	rerankCandidateMultiplier = 2
+	certifiedRerankBoost      = 0.15
 )
 
 // MatchSource 标识单条检索命中的召回路径。
@@ -48,6 +55,16 @@ const (
 // EmbeddingModelLoader 抽象向量模型加载能力，默认由 interfaces.ModelService 满足。
 type EmbeddingModelLoader interface {
 	GetEmbeddingModel(ctx context.Context, modelID string) (embedding.Embedder, error)
+}
+
+// RerankModelLoader 抽象重排模型加载能力，默认由 interfaces.ModelService 满足。
+type RerankModelLoader interface {
+	GetRerankModel(ctx context.Context, modelID string) (rerank.Reranker, error)
+}
+
+// RerankConfigStore 为可选扩展接口，允许检索器按库加载 rerank_model_id 配置。
+type RerankConfigStore interface {
+	ListDatabaseRerankModels(ctx context.Context, tenantID uint64, databaseIDs []string) (map[string]string, error)
 }
 
 // NameSearchQuery 描述按精确词或分词子串匹配物理/语义名称的查询参数。
@@ -283,15 +300,19 @@ type SearcherDeps struct {
 	VectorStore     vector.Store
 	EmbeddingLoader EmbeddingModelLoader
 	DefaultEmbedder embedding.Embedder
+	RerankLoader    RerankModelLoader
+	RerankTimeout   time.Duration
 }
 
-// Searcher 实现纯确定性的三路混合检索（语义向量 + 物理未覆盖兜底 + 名称精确/子串）。
-// 检索过程绝不调用任何 LLM。
+// Searcher 实现纯确定性的三路混合检索（语义向量 + 物理未覆盖兜底 + 名称精确/子串），
+// 可选叠加按库配置的 Rerank 精排与软降级。检索过程绝不调用任何 LLM。
 type Searcher struct {
 	store           SearchStore
 	vectorStore     vector.Store
 	embeddingLoader EmbeddingModelLoader
 	defaultEmbedder embedding.Embedder
+	rerankLoader    RerankModelLoader
+	rerankTimeout   time.Duration
 }
 
 // NewSearcher 创建在线本体混合检索器。
@@ -301,6 +322,8 @@ func NewSearcher(deps SearcherDeps) *Searcher {
 		vectorStore:     deps.VectorStore,
 		embeddingLoader: deps.EmbeddingLoader,
 		defaultEmbedder: deps.DefaultEmbedder,
+		rerankLoader:    deps.RerankLoader,
+		rerankTimeout:   deps.RerankTimeout,
 	}
 }
 
@@ -566,6 +589,25 @@ func (s *Searcher) Search(ctx context.Context, req SearchRequest) (*SearchResult
 		return res, nil
 	}
 
+	var rerankModels map[string]string
+	if s.rerankLoader != nil {
+		if cfgStore, ok := s.store.(RerankConfigStore); ok {
+			loadedModels, rkErr := cfgStore.ListDatabaseRerankModels(ctx, req.TenantID, allowedDBs)
+			if rkErr != nil {
+				logger.Warnf(ctx, "[OntologyRetrieval] load database rerank models failed, continuing without rerank: %v", rkErr)
+			} else {
+				for dbID, mID := range loadedModels {
+					if trimmed := strings.TrimSpace(mID); trimmed != "" {
+						if rerankModels == nil {
+							rerankModels = make(map[string]string)
+						}
+						rerankModels[dbID] = trimmed
+					}
+				}
+			}
+		}
+	}
+
 	// 按 embedding_model_id 分组计算查询向量，同模型多库共享单次 Embed 请求。
 	vecGroups, err := s.embedByModelGroup(ctx, req.TenantID, allowedDBs, dbModels, query)
 	if err != nil {
@@ -575,7 +617,7 @@ func (s *Searcher) Search(ctx context.Context, req SearchRequest) (*SearchResult
 	var semanticHits []rawSearchHit
 	var physicalHits []rawSearchHit
 	if len(vecGroups) > 0 && s.vectorStore != nil && s.vectorStore.IsAvailable() {
-		semanticHits, err = s.searchSemanticVectors(ctx, req.TenantID, allowedSet, vecGroups, objectTypes)
+		semanticHits, err = s.searchSemanticVectors(ctx, req.TenantID, allowedSet, vecGroups, objectTypes, rerankModels)
 		if err != nil {
 			return nil, err
 		}
@@ -598,6 +640,10 @@ func (s *Searcher) Search(ctx context.Context, req SearchRequest) (*SearchResult
 	contexts, err := s.resolveMergedContexts(ctx, req.TenantID, allowedDBs, merged)
 	if err != nil {
 		return nil, err
+	}
+
+	if len(rerankModels) > 0 {
+		merged = s.applyRerankAndTruncate(ctx, req.TenantID, query, merged, contexts, rerankModels)
 	}
 
 	buildSearchResult(res, merged, contexts)
@@ -676,12 +722,14 @@ func (s *Searcher) embedByModelGroup(
 }
 
 // 路径 A：对 ont_embeddings 中的语义对象（term / column_attribute / sql_attribute）执行余弦检索。
+// 当启用 Rerank 时按 2x 候选池召回，后续精排后再截断回目标 TopK。
 func (s *Searcher) searchSemanticVectors(
 	ctx context.Context,
 	tenantID uint64,
 	allowedSet map[string]struct{},
 	groups []embedModelGroup,
 	objectTypes []string,
+	rerankModels map[string]string,
 ) ([]rawSearchHit, error) {
 	var all []rawSearchHit
 	for _, objType := range objectTypes {
@@ -689,13 +737,21 @@ func (s *Searcher) searchSemanticVectors(
 		if topK <= 0 {
 			topK = 5
 		}
+		keepCap := topK
+		if len(rerankModels) > 0 {
+			keepCap = topK * rerankCandidateMultiplier
+		}
 		var perType []rawSearchHit
 		for _, grp := range groups {
+			searchK := topK
+			if groupHasRerank(grp.databaseIDs, rerankModels) {
+				searchK = topK * rerankCandidateMultiplier
+			}
 			hits, err := s.vectorStore.Search(ctx, grp.queryVector, vector.SearchFilter{
 				TenantID:    tenantID,
 				DatabaseIDs: grp.databaseIDs,
 				ObjectType:  objType,
-			}, topK)
+			}, searchK)
 			if err != nil {
 				return nil, fmt.Errorf("search semantic embeddings (%s): %w", objType, err)
 			}
@@ -714,12 +770,24 @@ func (s *Searcher) searchSemanticVectors(
 			}
 		}
 		sortRawHitsByScore(perType)
-		if len(perType) > topK {
-			perType = perType[:topK]
+		if len(perType) > keepCap {
+			perType = perType[:keepCap]
 		}
 		all = append(all, perType...)
 	}
 	return all, nil
+}
+
+func groupHasRerank(databaseIDs []string, rerankModels map[string]string) bool {
+	if len(rerankModels) == 0 {
+		return false
+	}
+	for _, dbID := range databaseIDs {
+		if rerankModels[dbID] != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // 路径 B：检索物理 table / column 向量，剔除已被语义层覆盖的对象，保留外键列和无 Term 桥表。
@@ -1048,6 +1116,211 @@ func (s *Searcher) resolveMergedContexts(
 		return &ResolvedContexts{}, nil
 	}
 	return resolved, nil
+}
+
+func (s *Searcher) applyRerankAndTruncate(
+	ctx context.Context,
+	tenantID uint64,
+	query string,
+	merged []rawSearchHit,
+	contexts *ResolvedContexts,
+	rerankModels map[string]string,
+) []rawSearchHit {
+	if s.rerankLoader == nil || len(merged) == 0 || len(rerankModels) == 0 {
+		return merged
+	}
+	timeout := s.rerankTimeout
+	if timeout <= 0 {
+		timeout = DefaultRerankTimeout
+	}
+	modelCtx := ensureTenantContext(ctx, tenantID)
+
+	// 按 rerank_model_id 分组收集需要重排的语义对象候选下标
+	indicesByModel := make(map[string][]int)
+	modelOrder := make([]string, 0)
+	for i, hit := range merged {
+		if !isSemanticObjectType(hit.ObjectType) {
+			continue
+		}
+		modelID := strings.TrimSpace(rerankModels[hit.DatabaseID])
+		if modelID == "" {
+			continue
+		}
+		if _, exists := indicesByModel[modelID]; !exists {
+			modelOrder = append(modelOrder, modelID)
+		}
+		indicesByModel[modelID] = append(indicesByModel[modelID], i)
+	}
+
+	for _, modelID := range modelOrder {
+		idxs := indicesByModel[modelID]
+		if len(idxs) == 0 {
+			continue
+		}
+		reranker, err := s.rerankLoader.GetRerankModel(modelCtx, modelID)
+		if err != nil || reranker == nil {
+			logger.Warnf(ctx, "[OntologyRetrieval] load rerank model %q failed, degrading softly: %v", modelID, err)
+			continue
+		}
+		maxRunes := rerank.MaxPassageRunes(reranker, query)
+		docs := make([]string, len(idxs))
+		for pos, hitIdx := range idxs {
+			docs[pos] = clipRetrievalRunes(buildRetrievalRerankDoc(merged[hitIdx], contexts), maxRunes)
+		}
+
+		rCtx, cancel := context.WithTimeout(ctx, timeout)
+		ranked, rerankErr := reranker.Rerank(rCtx, query, docs)
+		cancel()
+		if rerankErr != nil {
+			logger.Warnf(ctx, "[OntologyRetrieval] rerank failed with model %q, degrading softly: %v", modelID, rerankErr)
+			continue
+		}
+		if len(ranked) == 0 {
+			continue
+		}
+
+		bestByPos := make(map[int]float64, len(ranked))
+		for _, r := range ranked {
+			if r.Index < 0 || r.Index >= len(idxs) {
+				continue
+			}
+			if prev, exists := bestByPos[r.Index]; !exists || r.RelevanceScore > prev {
+				bestByPos[r.Index] = r.RelevanceScore
+			}
+		}
+		for pos, score := range bestByPos {
+			hit := &merged[idxs[pos]]
+			boosted := score
+			if isCertifiedHit(*hit, contexts) {
+				boosted += certifiedRerankBoost
+			}
+			hit.Score = boosted
+		}
+	}
+
+	// 各语义对象类型分别按重排得分（叠加 certified 加权）截断至目标 TopK，同时保留精确名称命中与物理兜底项。
+	out := make([]rawSearchHit, 0, len(merged))
+	semanticByType := make(map[string][]rawSearchHit, 3)
+	for _, h := range merged {
+		if isSemanticObjectType(h.ObjectType) {
+			semanticByType[h.ObjectType] = append(semanticByType[h.ObjectType], h)
+			continue
+		}
+		out = append(out, h)
+	}
+
+	for _, objType := range []string{
+		types.OntologyObjectTypeTerm,
+		types.OntologyObjectTypeColumnAttribute,
+		types.OntologyObjectTypeSQLAttribute,
+	} {
+		list := semanticByType[objType]
+		if len(list) == 0 {
+			continue
+		}
+		sort.SliceStable(list, func(i, j int) bool {
+			return list[i].Score > list[j].Score
+		})
+		limit := semanticTopK[objType]
+		if limit <= 0 || len(list) <= limit {
+			out = append(out, list...)
+			continue
+		}
+		keptSemantic := 0
+		for _, item := range list {
+			if hasMatchSource(item.Sources, MatchSourceNameExact) {
+				out = append(out, item)
+				keptSemantic++
+				continue
+			}
+			if keptSemantic < limit {
+				out = append(out, item)
+				keptSemantic++
+			}
+		}
+	}
+
+	sortRawHitsByScore(out)
+	return out
+}
+
+func isSemanticObjectType(objType string) bool {
+	return objType == types.OntologyObjectTypeTerm ||
+		objType == types.OntologyObjectTypeColumnAttribute ||
+		objType == types.OntologyObjectTypeSQLAttribute
+}
+
+func hasMatchSource(sources []MatchSource, target MatchSource) bool {
+	for _, s := range sources {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}
+
+func isCertifiedHit(hit rawSearchHit, contexts *ResolvedContexts) bool {
+	if contexts == nil {
+		return false
+	}
+	switch hit.ObjectType {
+	case types.OntologyObjectTypeTerm:
+		return contexts.Terms[hit.ObjectID].Certified
+	case types.OntologyObjectTypeColumnAttribute:
+		return contexts.ColumnAttributes[hit.ObjectID].Certified
+	case types.OntologyObjectTypeSQLAttribute:
+		return contexts.SQLAttributes[hit.ObjectID].Certified
+	default:
+		return false
+	}
+}
+
+func buildRetrievalRerankDoc(hit rawSearchHit, contexts *ResolvedContexts) string {
+	var parts []string
+	if contexts != nil {
+		switch hit.ObjectType {
+		case types.OntologyObjectTypeTerm:
+			if term, ok := contexts.Terms[hit.ObjectID]; ok {
+				parts = appendNonEmpty(parts, term.Name, term.DisplayName, term.Description)
+				if len(term.Synonyms) > 0 {
+					parts = append(parts, "synonyms: "+strings.Join(term.Synonyms, ", "))
+				}
+			}
+		case types.OntologyObjectTypeColumnAttribute:
+			if attr, ok := contexts.ColumnAttributes[hit.ObjectID]; ok {
+				colRef := strings.Trim(attr.TableName+"."+attr.ColumnName, ".")
+				parts = appendNonEmpty(parts, attr.Name, colRef, attr.Description, attr.TermName)
+			}
+		case types.OntologyObjectTypeSQLAttribute:
+			if sa, ok := contexts.SQLAttributes[hit.ObjectID]; ok {
+				parts = appendNonEmpty(parts, sa.Name, sa.TermName, sa.Description, sa.SQLExpression)
+			}
+		}
+	}
+	if len(parts) == 0 {
+		parts = appendNonEmpty(parts, hit.Name, hit.DisplayName, hit.Description, hit.Content)
+	}
+	return strings.Join(parts, " | ")
+}
+
+func appendNonEmpty(dst []string, vals ...string) []string {
+	for _, v := range vals {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			dst = append(dst, trimmed)
+		}
+	}
+	return dst
+}
+
+func clipRetrievalRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes])
 }
 
 func buildSearchResult(res *SearchResult, merged []rawSearchHit, contexts *ResolvedContexts) {
@@ -1467,6 +1740,36 @@ func (s *pgSearchStore) ListDatabaseEmbeddingModels(
 	out := make(map[string]string, len(rows))
 	for _, r := range rows {
 		out[r.ID] = strings.TrimSpace(r.EmbeddingModelID)
+	}
+	return out, nil
+}
+
+func (s *pgSearchStore) ListDatabaseRerankModels(
+	ctx context.Context,
+	tenantID uint64,
+	databaseIDs []string,
+) (map[string]string, error) {
+	if !s.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	dbIDs := compactUniqueStrings(databaseIDs)
+	if tenantID == 0 || len(dbIDs) == 0 {
+		return map[string]string{}, nil
+	}
+	var rows []struct {
+		ID            string `gorm:"column:id"`
+		RerankModelID string `gorm:"column:rerank_model_id"`
+	}
+	if err := s.db.WithContext(ctx).
+		Table("ont_databases").
+		Select("id, rerank_model_id").
+		Where("tenant_id = ? AND id IN ?", tenantID, dbIDs).
+		Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("query ontology database rerank models: %w", err)
+	}
+	out := make(map[string]string, len(rows))
+	for _, r := range rows {
+		out[r.ID] = strings.TrimSpace(r.RerankModelID)
 	}
 	return out, nil
 }

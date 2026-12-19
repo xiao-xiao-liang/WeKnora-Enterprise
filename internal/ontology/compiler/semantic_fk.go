@@ -15,6 +15,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/models/embedding"
+	"github.com/Tencent/WeKnora/internal/models/rerank"
 	"github.com/Tencent/WeKnora/internal/ontology/connector"
 	"github.com/Tencent/WeKnora/internal/ontology/vector"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -49,6 +50,8 @@ type SemanticFKConfig struct {
 	VectorStore       vector.Store
 	ChatLoader        ChatModelLoader
 	EmbeddingLoader   EmbeddingModelLoader
+	RerankLoader      RerankModelLoader
+	RerankTimeout     time.Duration
 	MaxLLMConcurrency int
 	JSONRetries       int
 	SearchTopK        int
@@ -64,6 +67,7 @@ type SemanticFKResult struct {
 	DefaultJoinCount       int
 	RejectedDisjoint       int
 	RejectedJoinCheck      int
+	RerankApplied          bool
 }
 
 // AttributeEnrichInput 封装 Stage 3 列属性一句话描述生成与向量化所需的全库上下文。
@@ -96,6 +100,7 @@ type AttributeEnrichResult struct {
 	TermEmbeddings         int
 	AttributeEmbeddings    int
 	SQLAttributeEmbeddings int
+	FastChatModelUsed      bool
 }
 
 type llmSemanticFKTargetPayload struct {
@@ -475,16 +480,30 @@ func ResolveSemanticFKs(
 		}
 	}
 
+	var reranker rerank.Reranker
+	rerankTimeout := cfg.RerankTimeout
+	if rerankTimeout <= 0 {
+		rerankTimeout = DefaultRerankTimeout
+	}
+	if len(jobs) > 0 && cfg.RerankLoader != nil && strings.TrimSpace(db.RerankModelID) != "" {
+		loadedRerank, err := cfg.RerankLoader.GetRerankModel(modelCtx, strings.TrimSpace(db.RerankModelID))
+		if err != nil {
+			logger.Warnf(ctx, "[OntologySemanticFK] load rerank model %q failed, degrading to vector order: %v", db.RerankModelID, err)
+		} else {
+			reranker = loadedRerank
+		}
+	}
+
 	// Step 2: 并发解析 LLM 候选外键并强制真实库 VerifyJoin 实数验证
 	if len(jobs) > 0 && llm != nil && conn != nil {
 		// 预先批量计算候选源列查询向量，减少 Embedder 调用次数
+		jobQueryTexts := make([]string, len(jobs))
 		jobQueryVectors := make([][]float32, len(jobs))
+		for i, job := range jobs {
+			jobQueryTexts[i] = buildFKQueryEmbeddingText(job.srcSchema, job.srcTable, job.srcCol, job.rationale)
+		}
 		if embedder != nil {
-			queryTexts := make([]string, len(jobs))
-			for i, job := range jobs {
-				queryTexts[i] = buildFKQueryEmbeddingText(job.srcSchema, job.srcTable, job.srcCol, job.rationale)
-			}
-			vecs, embErr := embedder.BatchEmbed(modelCtx, queryTexts)
+			vecs, embErr := embedder.BatchEmbed(modelCtx, jobQueryTexts)
 			if embErr != nil {
 				logger.Warnf(ctx, "[OntologySemanticFK] batch embed fk queries failed: %v", embErr)
 			} else if len(vecs) == len(jobs) {
@@ -499,15 +518,21 @@ func ResolveSemanticFKs(
 		for idx := range jobs {
 			i := idx
 			job := jobs[i]
+			qText := jobQueryTexts[i]
 			qVec := jobQueryVectors[i]
 			g.Go(func() error {
+				fetchK := searchTopK
+				if reranker != nil {
+					fetchK = searchTopK * 2
+				}
 				candidates := retrieveFKTargetCandidates(
 					gCtx,
 					db,
 					job.srcTable,
 					job.srcCol,
 					qVec,
-					searchTopK,
+					fetchK,
+					reranker == nil,
 					cfg.VectorStore,
 					schemaByID,
 					tableByID,
@@ -519,6 +544,16 @@ func ResolveSemanticFKs(
 				)
 				if len(candidates) == 0 {
 					return nil
+				}
+				if reranker != nil {
+					var applied bool
+					candidates, applied = rerankFKTargetCandidates(gCtx, reranker, rerankTimeout, qText, candidates)
+					candidates = limitFKTargetCandidates(candidates, searchTopK)
+					if applied {
+						mu.Lock()
+						res.RerankApplied = true
+						mu.Unlock()
+					}
 				}
 
 				promptItems := make([]semanticFKCandidatePromptItem, 0, len(candidates))
@@ -664,6 +699,7 @@ func retrieveFKTargetCandidates(
 	srcCol *types.OntologyColumn,
 	queryVec []float32,
 	topK int,
+	applyCap bool,
 	vecStore vector.Store,
 	schemaByID map[string]*types.OntologySchema,
 	tableByID map[string]*types.OntologyTable,
@@ -780,14 +816,120 @@ func retrieveFKTargetCandidates(
 		}
 		return out[i].col.Name < out[j].col.Name
 	})
-	limit := topK
-	if len(candidatesByColID) > defaultFKFallbackShortlistLimit && limit > defaultFKFallbackShortlistLimit {
-		limit = defaultFKFallbackShortlistLimit
+	if applyCap {
+		return limitFKTargetCandidates(out, topK)
 	}
-	if len(out) > limit {
-		out = out[:limit]
+	if topK > 0 && len(out) > topK {
+		out = out[:topK]
 	}
 	return out
+}
+
+func limitFKTargetCandidates(candidates []fkTargetCandidate, topK int) []fkTargetCandidate {
+	limit := topK
+	if len(candidates) > defaultFKFallbackShortlistLimit && limit > defaultFKFallbackShortlistLimit {
+		limit = defaultFKFallbackShortlistLimit
+	}
+	if limit > 0 && len(candidates) > limit {
+		return candidates[:limit]
+	}
+	return candidates
+}
+
+func rerankFKTargetCandidates(
+	ctx context.Context,
+	reranker rerank.Reranker,
+	timeout time.Duration,
+	queryText string,
+	candidates []fkTargetCandidate,
+) ([]fkTargetCandidate, bool) {
+	if reranker == nil || len(candidates) <= 1 || strings.TrimSpace(queryText) == "" {
+		return candidates, false
+	}
+	maxRunes := rerank.MaxPassageRunes(reranker, queryText)
+	docs := make([]string, len(candidates))
+	for i, c := range candidates {
+		var b strings.Builder
+		if c.schemaName != "" {
+			b.WriteString(c.schemaName)
+			b.WriteByte('.')
+		}
+		fmt.Fprintf(&b, "%s.%s (%s)", c.table.Name, c.col.Name, c.col.DataType)
+		if c.isPK {
+			b.WriteString(" [PK]")
+		}
+		if desc := strings.TrimSpace(c.col.Description); desc != "" {
+			fmt.Fprintf(&b, ": %s", desc)
+		}
+		docs[i] = clipRunes(b.String(), maxRunes)
+	}
+
+	rCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	ranked, err := reranker.Rerank(rCtx, queryText, docs)
+	if err != nil {
+		logger.Warnf(ctx, "[OntologySemanticFK] rerank candidates failed (%s), degrading to vector order: %v",
+			reranker.GetModelID(), err)
+		return candidates, false
+	}
+	if len(ranked) == 0 {
+		return candidates, false
+	}
+
+	bestByIdx := make(map[int]float64, len(ranked))
+	orderedIndices := make([]int, 0, len(ranked))
+	for _, r := range ranked {
+		if r.Index < 0 || r.Index >= len(candidates) {
+			continue
+		}
+		if prev, seen := bestByIdx[r.Index]; seen {
+			if r.RelevanceScore > prev {
+				bestByIdx[r.Index] = r.RelevanceScore
+			}
+			continue
+		}
+		bestByIdx[r.Index] = r.RelevanceScore
+		orderedIndices = append(orderedIndices, r.Index)
+	}
+	if len(orderedIndices) == 0 {
+		return candidates, false
+	}
+
+	sort.SliceStable(orderedIndices, func(i, j int) bool {
+		si := bestByIdx[orderedIndices[i]]
+		sj := bestByIdx[orderedIndices[j]]
+		if si != sj {
+			return si > sj
+		}
+		return orderedIndices[i] < orderedIndices[j]
+	})
+
+	reordered := make([]fkTargetCandidate, 0, len(candidates))
+	used := make(map[int]struct{}, len(orderedIndices))
+	for _, idx := range orderedIndices {
+		used[idx] = struct{}{}
+		item := candidates[idx]
+		item.score = bestByIdx[idx]
+		reordered = append(reordered, item)
+	}
+	for i, c := range candidates {
+		if _, ok := used[i]; !ok {
+			reordered = append(reordered, c)
+		}
+	}
+	return reordered, true
+}
+
+func clipRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes])
 }
 
 func buildFKQueryEmbeddingText(schemaName string, tbl *types.OntologyTable, col *types.OntologyColumn, rationale string) string {
@@ -1128,11 +1270,30 @@ func DescribeAndEmbedColumnAttributes(
 		jsonRetries = DefaultJSONParseRetries
 	}
 
-	if len(toDescribe) > 0 && cfg.ChatLoader != nil && strings.TrimSpace(db.ChatModelID) != "" {
-		llm, err := cfg.ChatLoader.GetChatModel(modelCtx, strings.TrimSpace(db.ChatModelID))
-		if err != nil {
-			logger.Warnf(ctx, "[OntologyAttributeEnrich] load chat model %q failed: %v", db.ChatModelID, err)
-		} else if llm != nil {
+	if len(toDescribe) > 0 && cfg.ChatLoader != nil && (strings.TrimSpace(db.ChatModelID) != "" || strings.TrimSpace(db.FastChatModelID) != "") {
+		var llm chat.Chat
+		fastLoaded := false
+		if fastID := strings.TrimSpace(db.FastChatModelID); fastID != "" {
+			loadedFast, loadErr := cfg.ChatLoader.GetChatModel(modelCtx, fastID)
+			if loadErr != nil || loadedFast == nil {
+				logger.Warnf(ctx, "[OntologyAttributeEnrich] load fast_chat_model_id %q failed, falling back to primary chat model: %v", fastID, loadErr)
+			} else {
+				llm = loadedFast
+				fastLoaded = true
+			}
+		}
+		if llm == nil && strings.TrimSpace(db.ChatModelID) != "" {
+			loadedPrimary, loadErr := cfg.ChatLoader.GetChatModel(modelCtx, strings.TrimSpace(db.ChatModelID))
+			if loadErr != nil {
+				logger.Warnf(ctx, "[OntologyAttributeEnrich] load chat model %q failed: %v", db.ChatModelID, loadErr)
+			} else {
+				llm = loadedPrimary
+			}
+		}
+		if llm != nil {
+			if fastLoaded {
+				res.FastChatModelUsed = true
+			}
 			var mu sync.Mutex
 			g, gCtx := errgroup.WithContext(ctx)
 			g.SetLimit(maxLLM)

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/models/chat"
+	"github.com/Tencent/WeKnora/internal/models/rerank"
 	"github.com/Tencent/WeKnora/internal/ontology/connector"
 	"github.com/Tencent/WeKnora/internal/ontology/vector"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -632,4 +633,143 @@ func TestCompileDatabase_FullRecompilePreservesGovernanceAndSyncsSQLAttributes(t
 
 	_, hasSQLAttrVec := vecStore.records["db-gov-e2e\x00"+types.OntologyObjectTypeSQLAttribute+"\x00sa-gmv"]
 	require.True(t, hasSQLAttrVec)
+}
+
+func TestCompileDatabase_ModelTieringAndRerankStats(t *testing.T) {
+	ctx := context.Background()
+	db := &types.OntologyDatabase{
+		ID:               "db-tier-e2e",
+		TenantID:         405,
+		Dialect:          types.OntologyDialectPostgres,
+		ChatModelID:      "chat-main",
+		FastChatModelID:  "chat-fast",
+		EmbeddingModelID: "emb-1",
+		RerankModelID:    "rk-1",
+	}
+
+	isNotNull := false
+	conn := &stubFullPipelineConnector{
+		snapshot: &connector.CatalogSnapshot{
+			Schemas: []connector.SchemaInfo{{Name: "public"}},
+			Tables: []connector.TableInfo{
+				{
+					Schema:      "public",
+					Name:        "customers",
+					TableType:   connector.TableTypeBaseTable,
+					PrimaryKeys: []string{"id"},
+					RowCountEst: 2,
+					Columns: []connector.ColumnInfo{
+						{Schema: "public", Table: "customers", Name: "id", DataType: "bigint", IsNullable: &isNotNull, OrdinalPosition: 1},
+						{Schema: "public", Table: "customers", Name: "name", DataType: "text", OrdinalPosition: 2},
+					},
+				},
+				{
+					Schema:      "public",
+					Name:        "orders",
+					TableType:   connector.TableTypeBaseTable,
+					PrimaryKeys: []string{"id"},
+					RowCountEst: 2,
+					Columns: []connector.ColumnInfo{
+						{Schema: "public", Table: "orders", Name: "id", DataType: "bigint", IsNullable: &isNotNull, OrdinalPosition: 1},
+						{Schema: "public", Table: "orders", Name: "cust_ref", DataType: "bigint", OrdinalPosition: 2},
+					},
+				},
+			},
+		},
+		verifyJoinFn: func(_, lt, lc, _, rt, rc string) (bool, error) {
+			return lt == "orders" && lc == "cust_ref" && rt == "customers" && rc == "id", nil
+		},
+	}
+
+	primaryLLM := &stubSemanticChatModel{fn: func(_ context.Context, msgs []chat.Message, _ *chat.ChatOptions) (*types.ChatResponse, error) {
+		sys := msgs[0].Content
+		prompt := msgs[len(msgs)-1].Content
+		switch {
+		case strings.Contains(sys, "target_column_id"):
+			return &types.ChatResponse{Content: `{"target_column_id":"` + extractPromptTargetColID(prompt, "customers", "id") + `","rationale":"customer id"}`}, nil
+		case strings.Contains(sys, "fk_suggestions"):
+			if strings.Contains(prompt, "Table: public.orders") {
+				return &types.ChatResponse{Content: `{"fk_suggestions":[{"column_name":"cust_ref","rationale":"links to customers"}],"pk_column_names":["id"],"is_junction_table":false,"not_useful_column_names":[]}`}, nil
+			}
+			return &types.ChatResponse{Content: `{"fk_suggestions":[],"pk_column_names":["id"],"is_junction_table":false,"not_useful_column_names":[]}`}, nil
+		default:
+			if strings.Contains(prompt, "orders") {
+				return &types.ChatResponse{Content: `{"terms":[{"name":"Order","display_name":"Order","description":"Order","synonyms":[],"attributes":[{"source_column":"id","display_name":"Order ID"}]}]}`}, nil
+			}
+			return &types.ChatResponse{Content: `{"terms":[{"name":"Customer","display_name":"Customer","description":"Customer","synonyms":[],"attributes":[{"source_column":"id","display_name":"Customer ID"},{"source_column":"name","display_name":"Name"}]}]}`}, nil
+		}
+	}}
+
+	fastLLM := &stubSemanticChatModel{fn: func(_ context.Context, msgs []chat.Message, _ *chat.ChatOptions) (*types.ChatResponse, error) {
+		sys := msgs[0].Content
+		if strings.Contains(sys, "attribute_id") {
+			return &types.ChatResponse{Content: `{"descriptions":[]}`}, nil
+		}
+		return &types.ChatResponse{Content: `{"descriptions":[{"column_name":"name","description":"Customer full name"},{"column_name":"cust_ref","description":"Customer ref"}]}`}, nil
+	}}
+
+	rk := &stubFKTestReranker{
+		modelID: "rk-1",
+		fn: func(_ context.Context, _ string, docs []string) ([]rerank.RankResult, error) {
+			out := make([]rerank.RankResult, len(docs))
+			for i := range docs {
+				out[i] = rerank.RankResult{Index: i, RelevanceScore: float64(len(docs)-i) / float64(len(docs))}
+			}
+			return out, nil
+		},
+	}
+
+	catRepo := newStubIngestCatalogRepo(true)
+	semRepo := newStubFullSemanticRepo()
+	baseVecStore := newStubIngestVectorStore(true)
+	vecStore := &stubSearchVectorStore{
+		stubIngestVectorStore: baseVecStore,
+		searchFn: func(_ context.Context, _ []float32, filter vector.SearchFilter, topK int) ([]vector.SearchHit, error) {
+			baseVecStore.mu.Lock()
+			defer baseVecStore.mu.Unlock()
+			var hits []vector.SearchHit
+			for _, rec := range baseVecStore.records {
+				if rec.DatabaseID == filter.DatabaseID && rec.ObjectType == types.OntologyObjectTypeColumn {
+					hits = append(hits, vector.SearchHit{ObjectType: rec.ObjectType, ObjectID: rec.ObjectID, Score: 0.7})
+				}
+			}
+			if len(hits) > topK {
+				hits = hits[:topK]
+			}
+			return hits, nil
+		},
+	}
+
+	stats, err := CompileDatabase(ctx, conn, db, types.OntologyCompileModeFull, nil, CompileDeps{
+		CatalogRepo:     catRepo,
+		SemanticRepo:    semRepo,
+		VectorStore:     vecStore,
+		ChatLoader:      &multiChatModelLoader{models: map[string]chat.Chat{"chat-main": primaryLLM, "chat-fast": fastLLM}},
+		EmbeddingLoader: &stubEmbeddingModelLoader{embedder: &stubIngestEmbedder{}},
+		RerankLoader:    &stubFKRerankLoader{reranker: rk},
+	})
+	require.NoError(t, err)
+	require.Equal(t, true, stats["fast_chat_model_used"])
+	require.Equal(t, true, stats["rerank_applied"])
+	require.Equal(t, 1, stats["inferred_semantic_fks"])
+}
+
+func extractPromptTargetColID(prompt, tableName, colName string) string {
+	marker := " : public." + tableName + "." + colName + " "
+	idx := strings.Index(prompt, marker)
+	if idx < 0 {
+		return ""
+	}
+	sub := prompt[:idx]
+	key := `target_column_id="`
+	kIdx := strings.LastIndex(sub, key)
+	if kIdx < 0 {
+		return ""
+	}
+	rest := sub[kIdx+len(key):]
+	end := strings.IndexByte(rest, '"')
+	if end < 0 {
+		return ""
+	}
+	return rest[:end]
 }

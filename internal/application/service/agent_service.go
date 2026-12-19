@@ -1766,6 +1766,7 @@ func (s *agentService) initOntologyRuntime(
 			Store:           retrieval.NewPostgresSearchStore(s.db),
 			VectorStore:     s.ontologyVectorStore,
 			EmbeddingLoader: s.modelService,
+			RerankLoader:    s.modelService,
 		})
 		retriever = retrieval.NewRetriever(searcher, retrieval.NewPostgresExpansionStore(s.db))
 	}

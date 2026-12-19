@@ -726,3 +726,117 @@ func TestTableSemantic_FullCompilePreservesCertifiedJunctionAndNotUseful(t *test
 	require.NotContains(t, attrColIDs, "col-cert-hide")
 	require.NotContains(t, attrColIDs, "col-draft-junk")
 }
+
+type multiChatModelLoader struct {
+	mu     sync.Mutex
+	models map[string]chat.Chat
+	errs   map[string]error
+	calls  []string
+}
+
+func (l *multiChatModelLoader) GetChatModel(_ context.Context, modelID string) (chat.Chat, error) {
+	l.mu.Lock()
+	l.calls = append(l.calls, modelID)
+	l.mu.Unlock()
+	if err := l.errs[modelID]; err != nil {
+		return nil, err
+	}
+	if m, ok := l.models[modelID]; ok {
+		return m, nil
+	}
+	return nil, fmt.Errorf("model %q not found", modelID)
+}
+
+func TestCompileTablesSemantics_FastChatModelRoutingAndFallback(t *testing.T) {
+	ctx := context.Background()
+
+	var primaryStages []string
+	var fastStages []string
+	var mu sync.Mutex
+
+	recordCall := func(target *[]string, msgs []chat.Message) (*types.ChatResponse, error) {
+		sys := ""
+		if len(msgs) > 0 {
+			sys = msgs[0].Content
+		}
+		mu.Lock()
+		switch {
+		case strings.Contains(sys, "fk_suggestions"):
+			*target = append(*target, "fk_grain")
+			mu.Unlock()
+			return &types.ChatResponse{Content: `{"fk_suggestions":[],"pk_column_names":["id"],"is_junction_table":false,"not_useful_column_names":[]}`}, nil
+		case strings.Contains(sys, "documenting columns"):
+			*target = append(*target, "col_desc")
+			mu.Unlock()
+			return &types.ChatResponse{Content: `{"descriptions":[{"column_name":"status","description":"Order status"}]}`}, nil
+		default:
+			*target = append(*target, "term")
+			mu.Unlock()
+			return &types.ChatResponse{Content: `{"terms":[{"name":"Order","display_name":"Order","description":"Sales order","synonyms":[],"attributes":[{"source_column":"id","display_name":"ID"},{"source_column":"status","display_name":"Status"}]}]}`}, nil
+		}
+	}
+
+	primaryLLM := &stubSemanticChatModel{fn: func(_ context.Context, msgs []chat.Message, _ *chat.ChatOptions) (*types.ChatResponse, error) {
+		return recordCall(&primaryStages, msgs)
+	}}
+	fastLLM := &stubSemanticChatModel{fn: func(_ context.Context, msgs []chat.Message, _ *chat.ChatOptions) (*types.ChatResponse, error) {
+		return recordCall(&fastStages, msgs)
+	}}
+
+	tbl := &types.OntologyTable{ID: "tbl-o", TenantID: 7, DatabaseID: "db-tier", Name: "orders", PK: types.OntologyStringList{"id"}}
+	cols := []*types.OntologyColumn{
+		{ID: "col-id", TenantID: 7, DatabaseID: "db-tier", TableID: "tbl-o", Name: "id", DataType: "bigint", Description: "Order ID"},
+		{ID: "col-st", TenantID: 7, DatabaseID: "db-tier", TableID: "tbl-o", Name: "status", DataType: "text", Description: ""},
+	}
+
+	t.Run("routes_column_desc_to_fast_model_and_complex_tasks_to_primary", func(t *testing.T) {
+		primaryStages = nil
+		fastStages = nil
+		store := newStubTableSemanticStore()
+		loader := &multiChatModelLoader{
+			models: map[string]chat.Chat{"chat-main": primaryLLM, "chat-fast": fastLLM},
+		}
+		db := &types.OntologyDatabase{
+			ID:              "db-tier",
+			TenantID:        7,
+			Name:            "sales",
+			ChatModelID:     "chat-main",
+			FastChatModelID: "chat-fast",
+		}
+		res, err := CompileTablesSemantics(ctx, db, []TableInput{{SchemaName: "public", Table: tbl, Columns: cols}}, TableSemanticConfig{
+			SemanticStore: store,
+			ChatLoader:    loader,
+			Mode:          types.OntologyCompileModeFull,
+		})
+		require.NoError(t, err)
+		require.True(t, res.FastChatModelUsed)
+		require.Equal(t, []string{"col_desc"}, fastStages)
+		require.ElementsMatch(t, []string{"fk_grain", "term"}, primaryStages)
+	})
+
+	t.Run("fast_model_load_failure_silently_falls_back_to_primary", func(t *testing.T) {
+		primaryStages = nil
+		fastStages = nil
+		store := newStubTableSemanticStore()
+		loader := &multiChatModelLoader{
+			models: map[string]chat.Chat{"chat-main": primaryLLM},
+			errs:   map[string]error{"chat-fast-bad": errors.New("quota exhausted")},
+		}
+		db := &types.OntologyDatabase{
+			ID:              "db-tier",
+			TenantID:        7,
+			Name:            "sales",
+			ChatModelID:     "chat-main",
+			FastChatModelID: "chat-fast-bad",
+		}
+		res, err := CompileTablesSemantics(ctx, db, []TableInput{{SchemaName: "public", Table: tbl, Columns: cols}}, TableSemanticConfig{
+			SemanticStore: store,
+			ChatLoader:    loader,
+			Mode:          types.OntologyCompileModeFull,
+		})
+		require.NoError(t, err)
+		require.False(t, res.FastChatModelUsed)
+		require.Empty(t, fastStages)
+		require.ElementsMatch(t, []string{"fk_grain", "col_desc", "term"}, primaryStages)
+	})
+}

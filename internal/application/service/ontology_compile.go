@@ -140,6 +140,7 @@ func BuildOntologyCompilePipeline(
 			VectorStore:     vecStore,
 			ChatLoader:      modelSvc,
 			EmbeddingLoader: modelSvc,
+			RerankLoader:    modelSvc,
 		})
 	}
 }

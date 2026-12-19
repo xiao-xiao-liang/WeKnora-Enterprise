@@ -2303,6 +2303,18 @@ func (e *memOntologyEnv) ListDatabaseEmbeddingModels(_ context.Context, tenantID
 	return out, nil
 }
 
+func (e *memOntologyEnv) ListDatabaseRerankModels(_ context.Context, tenantID uint64, databaseIDs []string) (map[string]string, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	out := make(map[string]string, len(databaseIDs))
+	for _, id := range databaseIDs {
+		if db, ok := e.databases[id]; ok && db.TenantID == tenantID {
+			out[id] = db.RerankModelID
+		}
+	}
+	return out, nil
+}
+
 func (e *memOntologyEnv) FetchSemanticCoverage(_ context.Context, tenantID uint64, databaseIDs []string, tableIDs, columnIDs []string) (map[string]struct{}, map[string]struct{}, error) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()

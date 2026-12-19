@@ -8,8 +8,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/models/chat"
+	"github.com/Tencent/WeKnora/internal/models/rerank"
 	"github.com/Tencent/WeKnora/internal/ontology/vector"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
@@ -901,4 +903,191 @@ func TestDescribeAndEmbedColumnAttributes_SyncsAndPrunesSQLAttributes(t *testing
 	require.Contains(t, rec.Content, "sql_attribute: net_gmv")
 	require.Contains(t, rec.Content, "term: Order")
 	require.Contains(t, rec.Content, "SUM(amount - discount)")
+}
+
+type stubFKTestReranker struct {
+	modelID string
+	fn      func(ctx context.Context, query string, documents []string) ([]rerank.RankResult, error)
+}
+
+func (r *stubFKTestReranker) Rerank(ctx context.Context, query string, documents []string) ([]rerank.RankResult, error) {
+	return r.fn(ctx, query, documents)
+}
+func (r *stubFKTestReranker) GetModelName() string { return "stub-rerank" }
+func (r *stubFKTestReranker) GetModelID() string   { return r.modelID }
+
+type stubFKRerankLoader struct {
+	reranker rerank.Reranker
+	err      error
+}
+
+func (l *stubFKRerankLoader) GetRerankModel(context.Context, string) (rerank.Reranker, error) {
+	if l.err != nil {
+		return nil, l.err
+	}
+	return l.reranker, nil
+}
+
+func TestResolveSemanticFKs_RerankAndSoftDegradation(t *testing.T) {
+	ctx := context.Background()
+	schema := &types.OntologySchema{ID: "sch-1", TenantID: 77, DatabaseID: "db-rk", Name: "public"}
+	tables := []*types.OntologyTable{
+		{ID: "t-orders", TenantID: 77, DatabaseID: "db-rk", SchemaID: "sch-1", Name: "orders", PK: types.OntologyStringList{"id"}},
+		{ID: "t-decoy", TenantID: 77, DatabaseID: "db-rk", SchemaID: "sch-1", Name: "legacy_logs", PK: types.OntologyStringList{"id"}},
+		{ID: "t-accounts", TenantID: 77, DatabaseID: "db-rk", SchemaID: "sch-1", Name: "accounts", PK: types.OntologyStringList{"id"}},
+	}
+	boolTrue := true
+	columns := []*types.OntologyColumn{
+		{ID: "c-o-id", TenantID: 77, DatabaseID: "db-rk", TableID: "t-orders", Name: "id", DataType: "bigint", IsUnique: &boolTrue},
+		{ID: "c-o-acct", TenantID: 77, DatabaseID: "db-rk", TableID: "t-orders", Name: "buyer_ref", DataType: "varchar(32)"},
+		{ID: "c-decoy-id", TenantID: 77, DatabaseID: "db-rk", TableID: "t-decoy", Name: "id", DataType: "varchar(32)", IsUnique: &boolTrue},
+		{ID: "c-acct-id", TenantID: 77, DatabaseID: "db-rk", TableID: "t-accounts", Name: "id", DataType: "varchar(32)", IsUnique: &boolTrue, Description: "Account identifier"},
+	}
+
+	vecStore := &stubSearchVectorStore{
+		stubIngestVectorStore: newStubIngestVectorStore(true),
+		searchFn: func(_ context.Context, _ []float32, _ vector.SearchFilter, topK int) ([]vector.SearchHit, error) {
+			// Verify 2x candidate expansion when reranker is enabled (SearchTopK=1 -> topK=2).
+			hits := []vector.SearchHit{
+				{ObjectType: types.OntologyObjectTypeColumn, ObjectID: "c-decoy-id", Score: 0.95},
+				{ObjectType: types.OntologyObjectTypeColumn, ObjectID: "c-acct-id", Score: 0.60},
+			}
+			if topK < len(hits) {
+				return hits[:topK], nil
+			}
+			return hits, nil
+		},
+	}
+
+	conn := &stubVerifyJoinConnector{
+		verifyFn: func(_, lt, lc, _, rt, rc string) (bool, error) {
+			return lt == "orders" && lc == "buyer_ref" && rt == "accounts" && rc == "id", nil
+		},
+	}
+
+	// LLM intentionally picks the top candidate presented to it, proving rerank ordering matters when SearchTopK=1.
+	pickFirstLLM := &stubSemanticChatModel{fn: func(_ context.Context, msgs []chat.Message, _ *chat.ChatOptions) (*types.ChatResponse, error) {
+		prompt := msgs[len(msgs)-1].Content
+		if strings.Contains(prompt, `target_column_id="c-acct-id"`) {
+			return &types.ChatResponse{Content: `{"target_column_id":"c-acct-id","rationale":"accounts"}`}, nil
+		}
+		return &types.ChatResponse{Content: `{"target_column_id":"c-decoy-id","rationale":"decoy"}`}, nil
+	}}
+
+	input := SemanticFKInput{
+		Mode:      types.OntologyCompileModeFull,
+		Schemas:   []*types.OntologySchema{schema},
+		Tables:    tables,
+		Columns:   columns,
+		TableSemantics: []TableSemanticResult{
+			{TableID: "t-orders", TableName: "orders", FKSuggestions: []FKSuggestion{{ColumnName: "buyer_ref", Rationale: "points to account"}}},
+		},
+	}
+
+	t.Run("rerank_promotes_lower_vector_candidate", func(t *testing.T) {
+		db := &types.OntologyDatabase{
+			ID:               "db-rk",
+			TenantID:         77,
+			ChatModelID:      "chat-1",
+			EmbeddingModelID: "emb-1",
+			RerankModelID:    "rk-1",
+		}
+		rk := &stubFKTestReranker{
+			modelID: "rk-1",
+			fn: func(_ context.Context, _ string, docs []string) ([]rerank.RankResult, error) {
+				require.Len(t, docs, 2)
+				results := make([]rerank.RankResult, len(docs))
+				for i, d := range docs {
+					score := 0.1
+					if strings.Contains(d, "accounts.id") {
+						score = 0.99
+					}
+					results[i] = rerank.RankResult{Index: i, RelevanceScore: score}
+				}
+				return results, nil
+			},
+		}
+		res, err := ResolveSemanticFKs(ctx, conn, db, input, SemanticFKConfig{
+			VectorStore:     vecStore,
+			ChatLoader:      &stubChatModelLoader{chatModel: pickFirstLLM},
+			EmbeddingLoader: &stubEmbeddingModelLoader{embedder: &stubIngestEmbedder{}},
+			RerankLoader:    &stubFKRerankLoader{reranker: rk},
+			SearchTopK:      1,
+		})
+		require.NoError(t, err)
+		require.True(t, res.RerankApplied)
+		require.Len(t, res.SemanticFKs, 1)
+		require.Equal(t, "c-acct-id", res.SemanticFKs[0].TargetColumnID)
+	})
+
+	t.Run("rerank_timeout_soft_degrades_to_vector_order", func(t *testing.T) {
+		db := &types.OntologyDatabase{
+			ID:               "db-rk",
+			TenantID:         77,
+			ChatModelID:      "chat-1",
+			EmbeddingModelID: "emb-1",
+			RerankModelID:    "rk-slow",
+		}
+		slowRK := &stubFKTestReranker{
+			modelID: "rk-slow",
+			fn: func(ctx context.Context, _ string, _ []string) ([]rerank.RankResult, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		}
+		res, err := ResolveSemanticFKs(ctx, conn, db, input, SemanticFKConfig{
+			VectorStore:     vecStore,
+			ChatLoader:      &stubChatModelLoader{chatModel: pickFirstLLM},
+			EmbeddingLoader: &stubEmbeddingModelLoader{embedder: &stubIngestEmbedder{}},
+			RerankLoader:    &stubFKRerankLoader{reranker: slowRK},
+			RerankTimeout:   20 * time.Millisecond,
+			SearchTopK:      1,
+		})
+		require.NoError(t, err)
+		require.False(t, res.RerankApplied)
+		// Soft degraded to vector order (decoy is top-1 -> VerifyJoin returns false -> 0 FKs, no error).
+		require.Empty(t, res.SemanticFKs)
+	})
+}
+
+func TestDescribeAndEmbedColumnAttributes_UsesFastChatModelWithFallback(t *testing.T) {
+	ctx := context.Background()
+	schema := &types.OntologySchema{ID: "sch-1", TenantID: 78, DatabaseID: "db-attr", Name: "public"}
+	tbl := &types.OntologyTable{ID: "t-1", TenantID: 78, DatabaseID: "db-attr", SchemaID: "sch-1", Name: "orders"}
+	col := &types.OntologyColumn{ID: "c-1", TenantID: 78, DatabaseID: "db-attr", TableID: "t-1", Name: "total_amount", DataType: "numeric"}
+	term := &types.OntologyTerm{ID: "term-1", TenantID: 78, DatabaseID: "db-attr", Name: "Order"}
+	attr := &types.OntologyColumnAttribute{ID: "attr-1", TenantID: 78, DatabaseID: "db-attr", TermID: "term-1", ColumnID: "c-1", Name: "TotalAmount"}
+
+	var primaryCalls, fastCalls int
+	primaryLLM := &stubSemanticChatModel{fn: func(_ context.Context, _ []chat.Message, _ *chat.ChatOptions) (*types.ChatResponse, error) {
+		primaryCalls++
+		return &types.ChatResponse{Content: `{"descriptions":[{"attribute_id":"attr-1","description":"Primary desc"}]}`}, nil
+	}}
+	fastLLM := &stubSemanticChatModel{fn: func(_ context.Context, _ []chat.Message, _ *chat.ChatOptions) (*types.ChatResponse, error) {
+		fastCalls++
+		return &types.ChatResponse{Content: `{"descriptions":[{"attribute_id":"attr-1","description":"Fast desc"}]}`}, nil
+	}}
+
+	res, err := DescribeAndEmbedColumnAttributes(ctx, &types.OntologyDatabase{
+		ID:              "db-attr",
+		TenantID:        78,
+		ChatModelID:     "chat-main",
+		FastChatModelID: "chat-fast",
+	}, AttributeEnrichInput{
+		Mode:             types.OntologyCompileModeFull,
+		Schemas:          []*types.OntologySchema{schema},
+		Tables:           []*types.OntologyTable{tbl},
+		Columns:          []*types.OntologyColumn{col},
+		Terms:            []*types.OntologyTerm{term},
+		ColumnAttributes: []*types.OntologyColumnAttribute{attr},
+	}, AttributeEnrichConfig{
+		ChatLoader: &multiChatModelLoader{
+			models: map[string]chat.Chat{"chat-main": primaryLLM, "chat-fast": fastLLM},
+		},
+	})
+	require.NoError(t, err)
+	require.True(t, res.FastChatModelUsed)
+	require.Equal(t, 1, fastCalls)
+	require.Equal(t, 0, primaryCalls)
+	require.Equal(t, "Fast desc", attr.Description)
 }

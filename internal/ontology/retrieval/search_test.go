@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Tencent/WeKnora/internal/models/embedding"
+	"github.com/Tencent/WeKnora/internal/models/rerank"
 	"github.com/Tencent/WeKnora/internal/ontology/vector"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/stretchr/testify/require"
@@ -99,6 +102,7 @@ func (s *stubVectorStore) Search(ctx context.Context, queryVector []float32, fil
 type stubSearchStore struct {
 	available        bool
 	dbModels         map[string]string
+	rerankModels     map[string]string
 	coveredTables    map[string]struct{}
 	coveredColumns   map[string]struct{}
 	searchByNameFn   func(ctx context.Context, req NameSearchQuery) ([]NameHit, error)
@@ -115,6 +119,16 @@ func (s *stubSearchStore) ListDatabaseEmbeddingModels(ctx context.Context, tenan
 	out := make(map[string]string)
 	for _, id := range databaseIDs {
 		if m, ok := s.dbModels[id]; ok {
+			out[id] = m
+		}
+	}
+	return out, nil
+}
+
+func (s *stubSearchStore) ListDatabaseRerankModels(ctx context.Context, tenantID uint64, databaseIDs []string) (map[string]string, error) {
+	out := make(map[string]string)
+	for _, id := range databaseIDs {
+		if m, ok := s.rerankModels[id]; ok {
 			out[id] = m
 		}
 	}
@@ -556,6 +570,8 @@ func TestSearch_PostgresStoreSQLAndLiteDegradation(t *testing.T) {
 		require.False(t, st.IsAvailable())
 		_, err := st.ListDatabaseEmbeddingModels(ctx, 1, []string{"db-1"})
 		require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+		_, err = st.(RerankConfigStore).ListDatabaseRerankModels(ctx, 1, []string{"db-1"})
+		require.ErrorIs(t, err, types.ErrOntologyUnavailable)
 		_, _, err = st.FetchSemanticCoverage(ctx, 1, []string{"db-1"}, []string{"t1"}, []string{"c1"})
 		require.ErrorIs(t, err, types.ErrOntologyUnavailable)
 		_, err = st.SearchByName(ctx, NameSearchQuery{TenantID: 1, DatabaseIDs: []string{"db-1"}, ObjectTypes: []string{types.OntologyObjectTypeTable}, Tokens: []string{"orders"}})
@@ -582,6 +598,16 @@ func TestSearch_PostgresStoreSQLAndLiteDegradation(t *testing.T) {
 	models, err := st.ListDatabaseEmbeddingModels(ctx, 10, []string{"db-1", "db-2"})
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"db-1": "emb-1", "db-2": "emb-2"}, models)
+
+	// 2a-2. ListDatabaseRerankModels 强制 tenant_id 与 id IN (...)
+	mock.ExpectQuery(`SELECT id, rerank_model_id FROM "ont_databases" WHERE tenant_id = \$1 AND id IN \(\$2,\$3\)`).
+		WithArgs(uint64(10), "db-1", "db-2").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "rerank_model_id"}).
+			AddRow("db-1", "rk-1").
+			AddRow("db-2", ""))
+	rkModels, err := st.(RerankConfigStore).ListDatabaseRerankModels(ctx, 10, []string{"db-1", "db-2"})
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"db-1": "rk-1", "db-2": ""}, rkModels)
 
 	// 2b. FetchSemanticCoverage 表覆盖必须通过 ont_table_terms JOIN ont_terms 校验 database_id
 	mock.ExpectQuery(`SELECT DISTINCT tt\.table_id FROM ont_table_terms AS tt JOIN ont_terms AS t ON t\.id = tt\.term_id WHERE tt\.tenant_id = \$1 AND t\.tenant_id = \$2 AND t\.database_id IN \(\$3\) AND tt\.table_id IN \(\$4,\$5\)`).
@@ -669,4 +695,162 @@ func TestSearch_ErrorAndEdgeCases(t *testing.T) {
 	expr, args := buildSynonymWholeWordExpr([]string{"订单"})
 	require.True(t, strings.Contains(expr, `syn ILIKE ? ESCAPE '\'`))
 	require.Equal(t, []any{"%订单%"}, args)
+}
+
+type stubRetrievalReranker struct {
+	modelID string
+	calls   int
+	fn      func(ctx context.Context, query string, documents []string) ([]rerank.RankResult, error)
+}
+
+func (r *stubRetrievalReranker) Rerank(ctx context.Context, query string, documents []string) ([]rerank.RankResult, error) {
+	r.calls++
+	return r.fn(ctx, query, documents)
+}
+func (r *stubRetrievalReranker) GetModelName() string { return "stub-rerank" }
+func (r *stubRetrievalReranker) GetModelID() string   { return r.modelID }
+
+type stubRetrievalRerankLoader struct {
+	reranker rerank.Reranker
+	calls    int
+	err      error
+}
+
+func (l *stubRetrievalRerankLoader) GetRerankModel(context.Context, string) (rerank.Reranker, error) {
+	l.calls++
+	if l.err != nil {
+		return nil, l.err
+	}
+	return l.reranker, nil
+}
+
+func TestSearch_Rerank2xPoolCertifiedBoostAndSoftDegradation(t *testing.T) {
+	ctx := context.Background()
+
+	// Construct 10 Term candidates (2x pool of DefaultTermTopK=8 -> vector store has 10, returns topK requested).
+	allHits := make([]vector.SearchHit, 0, 10)
+	termsCtx := make(map[string]ResolvedTerm, 10)
+	for i := 0; i < 10; i++ {
+		id := fmt.Sprintf("term-%d", i)
+		allHits = append(allHits, vector.SearchHit{
+			DatabaseID: "db-1",
+			ObjectType: types.OntologyObjectTypeTerm,
+			ObjectID:   id,
+			Score:      0.95 - float64(i)*0.05, // term-8 (0.55) and term-9 (0.50) sit outside 1x Top-8
+		})
+		termsCtx[id] = ResolvedTerm{
+			DatabaseID:  "db-1",
+			TermID:      id,
+			Name:        fmt.Sprintf("Concept_%d", i),
+			DisplayName: fmt.Sprintf("Concept %d", i),
+			Description: fmt.Sprintf("Business concept %d", i),
+			Certified:   i == 8, // term-8 is certified
+			TableIDs:    []string{"tbl-1"},
+		}
+	}
+
+	var seenSearchK []int
+	vecStore := &stubVectorStore{
+		available: true,
+		searchFn: func(_ context.Context, _ []float32, filter vector.SearchFilter, topK int) ([]vector.SearchHit, error) {
+			if filter.ObjectType == types.OntologyObjectTypeTerm {
+				seenSearchK = append(seenSearchK, topK)
+				if topK >= len(allHits) {
+					return append([]vector.SearchHit(nil), allHits...), nil
+				}
+				return append([]vector.SearchHit(nil), allHits[:topK]...), nil
+			}
+			return nil, nil
+		},
+	}
+
+	baseStore := func(rkModel string) *stubSearchStore {
+		return &stubSearchStore{
+			available:    true,
+			dbModels:     map[string]string{"db-1": "emb-1"},
+			rerankModels: map[string]string{"db-1": rkModel},
+			contexts: &ResolvedContexts{
+				Tables: map[string]ResolvedTable{"tbl-1": {DatabaseID: "db-1", SchemaName: "public", TableID: "tbl-1", TableName: "orders"}},
+				Terms:  termsCtx,
+			},
+		}
+	}
+
+	embedLoader := &stubEmbeddingLoader{models: map[string]embedding.Embedder{
+		"emb-1": &stubEmbedder{modelID: "emb-1", dim: 3, vec: []float32{1, 0, 0}},
+	}}
+
+	t.Run("no_rerank_model_uses_1x_topK_zero_overhead", func(t *testing.T) {
+		seenSearchK = nil
+		rkLoader := &stubRetrievalRerankLoader{}
+		searcher := NewSearcher(SearcherDeps{
+			Store:           baseStore(""),
+			VectorStore:     vecStore,
+			EmbeddingLoader: embedLoader,
+			RerankLoader:    rkLoader,
+		})
+		res, err := searcher.Search(ctx, SearchRequest{TenantID: 1, DatabaseIDs: []string{"db-1"}, Query: "orders metric", Kinds: []string{KindTerm}})
+		require.NoError(t, err)
+		require.Equal(t, 0, rkLoader.calls)
+		require.Equal(t, []int{DefaultTermTopK}, seenSearchK)
+		require.Len(t, res.Terms, DefaultTermTopK)
+		require.Equal(t, "term-0", res.Terms[0].TermID)
+	})
+
+	t.Run("rerank_enabled_expands_2x_promotes_certified_and_truncates_to_topK", func(t *testing.T) {
+		seenSearchK = nil
+		rk := &stubRetrievalReranker{
+			modelID: "rk-1",
+			fn: func(_ context.Context, _ string, docs []string) ([]rerank.RankResult, error) {
+				require.Len(t, docs, 10)
+				results := make([]rerank.RankResult, len(docs))
+				for i, d := range docs {
+					switch {
+					case strings.Contains(d, "Concept_8"):
+						results[i] = rerank.RankResult{Index: i, RelevanceScore: 0.90} // +0.15 certified -> 1.05
+					case strings.Contains(d, "Concept_9"):
+						results[i] = rerank.RankResult{Index: i, RelevanceScore: 0.92} // uncertified -> 0.92
+					default:
+						results[i] = rerank.RankResult{Index: i, RelevanceScore: 0.20 + float64(i)*0.01}
+					}
+				}
+				return results, nil
+			},
+		}
+		searcher := NewSearcher(SearcherDeps{
+			Store:           baseStore("rk-1"),
+			VectorStore:     vecStore,
+			EmbeddingLoader: embedLoader,
+			RerankLoader:    &stubRetrievalRerankLoader{reranker: rk},
+		})
+		res, err := searcher.Search(ctx, SearchRequest{TenantID: 1, DatabaseIDs: []string{"db-1"}, Query: "orders metric", Kinds: []string{KindTerm}})
+		require.NoError(t, err)
+		require.Equal(t, 1, rk.calls)
+		require.Equal(t, []int{DefaultTermTopK * 2}, seenSearchK)
+		require.Len(t, res.Terms, DefaultTermTopK)
+		require.Equal(t, "term-8", res.Terms[0].TermID)
+		require.Equal(t, "term-9", res.Terms[1].TermID)
+		require.InDelta(t, 1.05, res.Terms[0].Score, 1e-6)
+	})
+
+	t.Run("rerank_error_or_timeout_soft_degrades_to_vector_ranking", func(t *testing.T) {
+		slowRK := &stubRetrievalReranker{
+			modelID: "rk-timeout",
+			fn: func(ctx context.Context, _ string, _ []string) ([]rerank.RankResult, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		}
+		searcher := NewSearcher(SearcherDeps{
+			Store:           baseStore("rk-timeout"),
+			VectorStore:     vecStore,
+			EmbeddingLoader: embedLoader,
+			RerankLoader:    &stubRetrievalRerankLoader{reranker: slowRK},
+			RerankTimeout:   15 * time.Millisecond,
+		})
+		res, err := searcher.Search(ctx, SearchRequest{TenantID: 1, DatabaseIDs: []string{"db-1"}, Query: "orders metric", Kinds: []string{KindTerm}})
+		require.NoError(t, err)
+		require.Len(t, res.Terms, DefaultTermTopK)
+		require.Equal(t, "term-0", res.Terms[0].TermID)
+	})
 }
