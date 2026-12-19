@@ -11,8 +11,10 @@ import (
 
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/models/embedding"
 	"github.com/Tencent/WeKnora/internal/ontology/compiler"
 	"github.com/Tencent/WeKnora/internal/ontology/pii"
+	"github.com/Tencent/WeKnora/internal/ontology/retrieval"
 	"github.com/Tencent/WeKnora/internal/ontology/sqlguard"
 	"github.com/Tencent/WeKnora/internal/ontology/vector"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -26,6 +28,7 @@ const (
 	sqlAttributeDryRunMaxRows     = 5
 	sqlAttributeDryRunFetchLimit  = sqlAttributeDryRunMaxRows + 1
 	sqlAttributeDryRunTimeout     = 10 * time.Second
+	answerableEmbedTimeout        = 2 * time.Second
 )
 
 type ontologyGovernanceService struct {
@@ -2136,4 +2139,693 @@ func toSQLAttributeDTO(sa *types.OntologySQLAttribute, termName string) interfac
 		CreatedAt:     sa.CreatedAt,
 		UpdatedAt:     sa.UpdatedAt,
 	}
+}
+
+func (s *ontologyGovernanceService) CheckAnswerable(
+	ctx context.Context,
+	tenantID uint64,
+	input *interfaces.OntologyMultiCheckAnswerableInput,
+) (*interfaces.OntologyCheckAnswerableResult, error) {
+	if !s.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	if tenantID == 0 {
+		return nil, apperrors.NewUnauthorizedError("workspace context is required")
+	}
+	if input == nil {
+		return nil, apperrors.NewBadRequestError("check answerable payload is required")
+	}
+	question := strings.TrimSpace(input.Question)
+	if question == "" {
+		return nil, apperrors.NewBadRequestError("question is required")
+	}
+
+	seen := make(map[string]struct{}, len(input.DatabaseIDs))
+	dbIDs := make([]string, 0, len(input.DatabaseIDs))
+	for _, rawID := range input.DatabaseIDs {
+		trimmed := strings.TrimSpace(rawID)
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		dbIDs = append(dbIDs, trimmed)
+	}
+	if len(dbIDs) == 0 {
+		return nil, apperrors.NewBadRequestError("database_ids is required")
+	}
+
+	// 逐库校验租户归属：任意不存在或跨租户 ID 立即返回 404，杜绝跨租户探测。
+	metas := make(map[string]*retrieval.AnswerableDatabaseMetadata, len(dbIDs))
+	for _, dbID := range dbIDs {
+		db, err := s.dbRepo.GetByID(ctx, tenantID, dbID)
+		if err != nil {
+			return nil, err
+		}
+		if db == nil || db.TenantID != tenantID {
+			return nil, types.ErrOntologyDatabaseNotFound
+		}
+		schemas, err := s.catalogRepo.ListSchemas(ctx, tenantID, db.ID)
+		if err != nil {
+			return nil, err
+		}
+		tables, err := s.catalogRepo.ListTables(ctx, tenantID, db.ID)
+		if err != nil {
+			return nil, err
+		}
+		columns, err := s.catalogRepo.ListColumnsByDatabase(ctx, tenantID, db.ID)
+		if err != nil {
+			return nil, err
+		}
+		declaredFKs, err := s.catalogRepo.ListForeignKeys(ctx, tenantID, db.ID)
+		if err != nil {
+			return nil, err
+		}
+		semanticFKs, err := s.semanticRepo.ListSemanticFKs(ctx, tenantID, db.ID)
+		if err != nil {
+			return nil, err
+		}
+		terms, err := s.semanticRepo.ListTerms(ctx, tenantID, db.ID)
+		if err != nil {
+			return nil, err
+		}
+		sqlAttrs, err := s.semanticRepo.ListSQLAttributes(ctx, tenantID, db.ID)
+		if err != nil {
+			return nil, err
+		}
+
+		metas[db.ID] = &retrieval.AnswerableDatabaseMetadata{
+			Database:      db,
+			Schemas:       schemas,
+			Tables:        tables,
+			Columns:       columns,
+			DeclaredFKs:   declaredFKs,
+			SemanticFKs:   semanticFKs,
+			TermsCount:    len(terms),
+			SQLAttrsCount: len(sqlAttrs),
+		}
+	}
+
+	adapter := &governanceAnswerableStore{
+		tenantID:     tenantID,
+		metas:        metas,
+		semanticRepo: s.semanticRepo,
+	}
+
+	searcherDeps := retrieval.SearcherDeps{
+		Store: adapter,
+	}
+	var chatLoader retrieval.ChatModelLoader
+	// 默认轻量预检（use_llm=false）仅走纯内部元数据检索，不调用嵌入、精排或对话模型，确保确定性与亚秒级响应；
+	// 精排（Rerank）在预检场景始终禁用；仅显式 use_llm=true 时按需启用向量召回（带超时软降级）与单次 LLM 缺口解释。
+	if input.UseLLM && s.modelSvc != nil {
+		chatLoader = s.modelSvc
+		if s.vecStore != nil && s.vecStore.IsAvailable() {
+			searcherDeps.VectorStore = s.vecStore
+			searcherDeps.EmbeddingLoader = &answerableSoftEmbeddingLoader{
+				loader:  s.modelSvc,
+				timeout: answerableEmbedTimeout,
+			}
+		}
+	}
+	searcher := retrieval.NewSearcher(searcherDeps)
+	checker := retrieval.NewAnswerabilityChecker(retrieval.AnswerabilityCheckerDeps{
+		Searcher:   searcher,
+		Store:      adapter,
+		ChatLoader: chatLoader,
+	})
+
+	out, err := checker.CheckAnswerable(ctx, retrieval.CheckAnswerableRequest{
+		TenantID:    tenantID,
+		DatabaseIDs: dbIDs,
+		Question:    question,
+		UseLLM:      input.UseLLM,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	dto := &interfaces.OntologyCheckAnswerableResult{
+		Status:                out.Status,
+		Confidence:            out.Confidence,
+		Reason:                out.Reason,
+		MissingConcepts:       append([]string{}, out.MissingConcepts...),
+		MatchedTerms:          make([]interfaces.OntologyAnswerableTermDTO, 0, len(out.MatchedTerms)),
+		MatchedTables:         make([]interfaces.OntologyAnswerableTableDTO, 0, len(out.MatchedTables)),
+		MatchedSQLAttributes:  make([]interfaces.OntologyAnswerableMetricDTO, 0, len(out.MatchedSQLAttributes)),
+		JoinConnected:         out.JoinConnected,
+		JoinPaths:             append([]string{}, out.JoinPaths...),
+		BlockedColumns:        make([]interfaces.OntologyAnswerableBlockedColumnDTO, 0, len(out.BlockedColumns)),
+		UncompiledDatabaseIDs: append([]string{}, out.UncompiledDatabaseIDs...),
+		LLMUsed:               out.LLMUsed,
+	}
+	if dto.MissingConcepts == nil {
+		dto.MissingConcepts = []string{}
+	}
+	if dto.JoinPaths == nil {
+		dto.JoinPaths = []string{}
+	}
+	if dto.UncompiledDatabaseIDs == nil {
+		dto.UncompiledDatabaseIDs = []string{}
+	}
+	for _, tm := range out.MatchedTerms {
+		dto.MatchedTerms = append(dto.MatchedTerms, interfaces.OntologyAnswerableTermDTO{
+			DatabaseID:  tm.DatabaseID,
+			TermID:      tm.TermID,
+			Name:        tm.Name,
+			DisplayName: tm.DisplayName,
+			Certified:   tm.Certified,
+			Score:       tm.Score,
+		})
+	}
+	for _, tbl := range out.MatchedTables {
+		dto.MatchedTables = append(dto.MatchedTables, interfaces.OntologyAnswerableTableDTO{
+			DatabaseID: tbl.DatabaseID,
+			TableID:    tbl.TableID,
+			SchemaName: tbl.SchemaName,
+			TableName:  tbl.TableName,
+			Score:      tbl.Score,
+		})
+	}
+	for _, sa := range out.MatchedSQLAttributes {
+		dto.MatchedSQLAttributes = append(dto.MatchedSQLAttributes, interfaces.OntologyAnswerableMetricDTO{
+			DatabaseID:  sa.DatabaseID,
+			AttributeID: sa.AttributeID,
+			Name:        sa.Name,
+			TermName:    sa.TermName,
+			Certified:   sa.Certified,
+			Score:       sa.Score,
+		})
+	}
+	for _, bc := range out.BlockedColumns {
+		dto.BlockedColumns = append(dto.BlockedColumns, interfaces.OntologyAnswerableBlockedColumnDTO{
+			DatabaseID: bc.DatabaseID,
+			SchemaName: bc.SchemaName,
+			TableName:  bc.TableName,
+			ColumnName: bc.ColumnName,
+			PIIType:    bc.PIIType,
+			PIIPolicy:  bc.PIIPolicy,
+		})
+	}
+	return dto, nil
+}
+
+// governanceAnswerableStore 基于已校验租户归属的内部仓储快照实现检索与预检所需接口，零外部业务库连接。
+type governanceAnswerableStore struct {
+	tenantID     uint64
+	metas        map[string]*retrieval.AnswerableDatabaseMetadata
+	semanticRepo interfaces.OntologySemanticRepository
+}
+
+func (g *governanceAnswerableStore) IsAvailable() bool { return true }
+
+func (g *governanceAnswerableStore) LoadAnswerabilityMetadata(_ context.Context, tenantID uint64, databaseIDs []string) (map[string]*retrieval.AnswerableDatabaseMetadata, error) {
+	if tenantID != g.tenantID {
+		return map[string]*retrieval.AnswerableDatabaseMetadata{}, nil
+	}
+	out := make(map[string]*retrieval.AnswerableDatabaseMetadata, len(databaseIDs))
+	for _, id := range databaseIDs {
+		if m, ok := g.metas[id]; ok {
+			out[id] = m
+		}
+	}
+	return out, nil
+}
+
+// answerableSoftEmbeddingLoader 在可回答性预检显式启用 use_llm=true 时为查询向量化提供有界超时与软降级。
+// 任意加载或嵌入失败均记录告警并返回 nil，由 Searcher 跳过向量召回并平滑回退至内部元数据检索。
+type answerableSoftEmbeddingLoader struct {
+	loader  retrieval.EmbeddingModelLoader
+	timeout time.Duration
+}
+
+func (l *answerableSoftEmbeddingLoader) GetEmbeddingModel(ctx context.Context, modelID string) (embedding.Embedder, error) {
+	if l == nil || l.loader == nil {
+		return nil, nil
+	}
+	timeout := l.timeout
+	if timeout <= 0 {
+		timeout = answerableEmbedTimeout
+	}
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	embedder, err := l.loader.GetEmbeddingModel(callCtx, modelID)
+	if err != nil {
+		logger.Warnf(ctx, "[OntologyAnswerable] load embedding model %q failed, degrading to metadata search: %v", modelID, err)
+		return nil, nil
+	}
+	if embedder == nil {
+		return nil, nil
+	}
+	return &answerableSoftEmbedder{
+		Embedder: embedder,
+		modelID:  modelID,
+		timeout:  timeout,
+	}, nil
+}
+
+type answerableSoftEmbedder struct {
+	embedding.Embedder
+	modelID string
+	timeout time.Duration
+}
+
+func (e *answerableSoftEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
+	if e == nil || e.Embedder == nil {
+		return nil, nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, e.timeout)
+	defer cancel()
+
+	vec, err := e.Embedder.Embed(callCtx, text)
+	if err != nil {
+		logger.Warnf(ctx, "[OntologyAnswerable] embed query with model %q failed, degrading to metadata search: %v", e.modelID, err)
+		return nil, nil
+	}
+	if len(vec) == 0 {
+		return nil, nil
+	}
+	return vec, nil
+}
+
+func (g *governanceAnswerableStore) ListDatabaseEmbeddingModels(_ context.Context, tenantID uint64, databaseIDs []string) (map[string]string, error) {
+	out := make(map[string]string, len(databaseIDs))
+	if tenantID != g.tenantID {
+		return out, nil
+	}
+	for _, id := range databaseIDs {
+		if m, ok := g.metas[id]; ok && m.Database != nil {
+			out[id] = strings.TrimSpace(m.Database.EmbeddingModelID)
+		}
+	}
+	return out, nil
+}
+
+func (g *governanceAnswerableStore) FetchSemanticCoverage(ctx context.Context, tenantID uint64, databaseIDs []string, tableIDs, columnIDs []string) (map[string]struct{}, map[string]struct{}, error) {
+	coveredTables := make(map[string]struct{})
+	coveredColumns := make(map[string]struct{})
+	if tenantID != g.tenantID {
+		return coveredTables, coveredColumns, nil
+	}
+	wantTbl := make(map[string]struct{}, len(tableIDs))
+	for _, id := range tableIDs {
+		wantTbl[id] = struct{}{}
+	}
+	wantCol := make(map[string]struct{}, len(columnIDs))
+	for _, id := range columnIDs {
+		wantCol[id] = struct{}{}
+	}
+	for _, dbID := range databaseIDs {
+		if len(wantTbl) > 0 {
+			links, err := g.semanticRepo.ListTableTerms(ctx, tenantID, dbID)
+			if err != nil {
+				return nil, nil, err
+			}
+			for _, lk := range links {
+				if lk != nil {
+					if _, ok := wantTbl[lk.TableID]; ok {
+						coveredTables[lk.TableID] = struct{}{}
+					}
+				}
+			}
+		}
+		if len(wantCol) > 0 {
+			attrs, err := g.semanticRepo.ListColumnAttributes(ctx, tenantID, dbID)
+			if err != nil {
+				return nil, nil, err
+			}
+			for _, ca := range attrs {
+				if ca != nil {
+					if _, ok := wantCol[ca.ColumnID]; ok {
+						coveredColumns[ca.ColumnID] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+	return coveredTables, coveredColumns, nil
+}
+
+func (g *governanceAnswerableStore) SearchByName(ctx context.Context, req retrieval.NameSearchQuery) ([]retrieval.NameHit, error) {
+	if req.TenantID != g.tenantID || len(req.Tokens) == 0 {
+		return []retrieval.NameHit{}, nil
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = retrieval.DefaultNameSearchLimit
+	}
+	typeSet := make(map[string]struct{}, len(req.ObjectTypes))
+	for _, ot := range req.ObjectTypes {
+		typeSet[ot] = struct{}{}
+	}
+	exactProbe := strings.ToLower(strings.Join(req.Tokens, " "))
+	matchesAll := func(text string) bool {
+		if text == "" {
+			return false
+		}
+		lower := strings.ToLower(text)
+		for _, tok := range req.Tokens {
+			if !strings.Contains(lower, strings.ToLower(tok)) {
+				return false
+			}
+		}
+		return true
+	}
+
+	var hits []retrieval.NameHit
+	for _, dbID := range req.DatabaseIDs {
+		meta := g.metas[dbID]
+		if meta == nil {
+			continue
+		}
+		if _, ok := typeSet[types.OntologyObjectTypeTable]; ok {
+			for _, tbl := range meta.Tables {
+				if tbl == nil {
+					continue
+				}
+				if matchesAll(tbl.Name) || (req.IncludeDescription && matchesAll(tbl.Description)) {
+					hits = append(hits, retrieval.NameHit{
+						DatabaseID:  dbID,
+						ObjectType:  types.OntologyObjectTypeTable,
+						ObjectID:    tbl.ID,
+						Name:        tbl.Name,
+						Description: tbl.Description,
+						Exact:       strings.EqualFold(tbl.Name, exactProbe),
+					})
+				}
+			}
+		}
+		if _, ok := typeSet[types.OntologyObjectTypeColumn]; ok {
+			for _, col := range meta.Columns {
+				if col == nil {
+					continue
+				}
+				if matchesAll(col.Name) || (req.IncludeDescription && matchesAll(col.Description)) {
+					hits = append(hits, retrieval.NameHit{
+						DatabaseID:  dbID,
+						ObjectType:  types.OntologyObjectTypeColumn,
+						ObjectID:    col.ID,
+						Name:        col.Name,
+						Description: col.Description,
+						Exact:       strings.EqualFold(col.Name, exactProbe),
+					})
+				}
+			}
+		}
+		if _, ok := typeSet[types.OntologyObjectTypeTerm]; ok {
+			terms, err := g.semanticRepo.ListTerms(ctx, g.tenantID, dbID)
+			if err != nil {
+				return nil, err
+			}
+			for _, tm := range terms {
+				if tm == nil {
+					continue
+				}
+				synHit := false
+				for _, syn := range tm.Synonyms {
+					if matchesAll(syn) {
+						synHit = true
+						break
+					}
+				}
+				if matchesAll(tm.Name) || matchesAll(tm.DisplayName) || synHit || (req.IncludeDescription && matchesAll(tm.Description)) {
+					exact := strings.EqualFold(tm.Name, exactProbe) || (tm.DisplayName != "" && strings.EqualFold(tm.DisplayName, exactProbe))
+					hits = append(hits, retrieval.NameHit{
+						DatabaseID:  dbID,
+						ObjectType:  types.OntologyObjectTypeTerm,
+						ObjectID:    tm.ID,
+						Name:        tm.Name,
+						DisplayName: tm.DisplayName,
+						Description: tm.Description,
+						Exact:       exact,
+					})
+				}
+			}
+		}
+		if _, ok := typeSet[types.OntologyObjectTypeColumnAttribute]; ok {
+			attrs, err := g.semanticRepo.ListColumnAttributes(ctx, g.tenantID, dbID)
+			if err != nil {
+				return nil, err
+			}
+			for _, ca := range attrs {
+				if ca == nil {
+					continue
+				}
+				if matchesAll(ca.Name) || (req.IncludeDescription && matchesAll(ca.Description)) {
+					hits = append(hits, retrieval.NameHit{
+						DatabaseID:  dbID,
+						ObjectType:  types.OntologyObjectTypeColumnAttribute,
+						ObjectID:    ca.ID,
+						Name:        ca.Name,
+						Description: ca.Description,
+						Exact:       strings.EqualFold(ca.Name, exactProbe),
+					})
+				}
+			}
+		}
+		if _, ok := typeSet[types.OntologyObjectTypeSQLAttribute]; ok {
+			sqlAttrs, err := g.semanticRepo.ListSQLAttributes(ctx, g.tenantID, dbID)
+			if err != nil {
+				return nil, err
+			}
+			for _, sa := range sqlAttrs {
+				if sa == nil {
+					continue
+				}
+				if matchesAll(sa.Name) || (req.IncludeDescription && matchesAll(sa.Description)) {
+					hits = append(hits, retrieval.NameHit{
+						DatabaseID:  dbID,
+						ObjectType:  types.OntologyObjectTypeSQLAttribute,
+						ObjectID:    sa.ID,
+						Name:        sa.Name,
+						Description: sa.Description,
+						Exact:       strings.EqualFold(sa.Name, exactProbe),
+					})
+				}
+			}
+		}
+	}
+
+	sort.SliceStable(hits, func(i, j int) bool {
+		if hits[i].Exact != hits[j].Exact {
+			return hits[i].Exact
+		}
+		return len(hits[i].Name) < len(hits[j].Name)
+	})
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	return hits, nil
+}
+
+func (g *governanceAnswerableStore) ResolveHitContexts(ctx context.Context, tenantID uint64, databaseIDs []string, req retrieval.ContextResolveRequest) (*retrieval.ResolvedContexts, error) {
+	out := &retrieval.ResolvedContexts{
+		Tables:           make(map[string]retrieval.ResolvedTable),
+		Columns:          make(map[string]retrieval.ResolvedColumn),
+		Terms:            make(map[string]retrieval.ResolvedTerm),
+		ColumnAttributes: make(map[string]retrieval.ResolvedColumnAttribute),
+		SQLAttributes:    make(map[string]retrieval.ResolvedSQLAttribute),
+	}
+	if tenantID != g.tenantID {
+		return out, nil
+	}
+
+	toSet := func(ids []string) map[string]struct{} {
+		m := make(map[string]struct{}, len(ids))
+		for _, id := range ids {
+			m[id] = struct{}{}
+		}
+		return m
+	}
+	wantTables := toSet(req.TableIDs)
+	wantCols := toSet(req.ColumnIDs)
+	wantTerms := toSet(req.TermIDs)
+	wantColAttrs := toSet(req.ColumnAttributeIDs)
+	wantSQLAttrs := toSet(req.SQLAttributeIDs)
+
+	for _, dbID := range databaseIDs {
+		meta := g.metas[dbID]
+		if meta == nil {
+			continue
+		}
+		schemaByID := make(map[string]string, len(meta.Schemas))
+		for _, s := range meta.Schemas {
+			if s != nil {
+				schemaByID[s.ID] = s.Name
+			}
+		}
+		tableByID := make(map[string]*types.OntologyTable, len(meta.Tables))
+		for _, t := range meta.Tables {
+			if t != nil {
+				tableByID[t.ID] = t
+			}
+		}
+		colByID := make(map[string]*types.OntologyColumn, len(meta.Columns))
+		for _, c := range meta.Columns {
+			if c != nil {
+				colByID[c.ID] = c
+			}
+		}
+
+		terms, err := g.semanticRepo.ListTerms(ctx, g.tenantID, dbID)
+		if err != nil {
+			return nil, err
+		}
+		termByID := make(map[string]*types.OntologyTerm, len(terms))
+		for _, tm := range terms {
+			if tm != nil {
+				termByID[tm.ID] = tm
+			}
+		}
+
+		if len(wantTerms) > 0 {
+			links, err := g.semanticRepo.ListTableTerms(ctx, g.tenantID, dbID)
+			if err != nil {
+				return nil, err
+			}
+			tablesByTerm := make(map[string][]string)
+			for _, lk := range links {
+				if lk != nil {
+					tablesByTerm[lk.TermID] = append(tablesByTerm[lk.TermID], lk.TableID)
+					if _, ok := wantTerms[lk.TermID]; ok {
+						wantTables[lk.TableID] = struct{}{}
+					}
+				}
+			}
+			for id := range wantTerms {
+				if tm := termByID[id]; tm != nil {
+					out.Terms[id] = retrieval.ResolvedTerm{
+						DatabaseID:       dbID,
+						TermID:           tm.ID,
+						Name:             tm.Name,
+						DisplayName:      tm.DisplayName,
+						Description:      tm.Description,
+						Synonyms:         []string(tm.Synonyms),
+						GenerationStatus: tm.GenerationStatus,
+						Certified:        tm.Certified,
+						TableIDs:         tablesByTerm[tm.ID],
+					}
+				}
+			}
+		}
+
+		if len(wantColAttrs) > 0 {
+			attrs, err := g.semanticRepo.ListColumnAttributes(ctx, g.tenantID, dbID)
+			if err != nil {
+				return nil, err
+			}
+			for _, ca := range attrs {
+				if ca == nil {
+					continue
+				}
+				if _, ok := wantColAttrs[ca.ID]; !ok {
+					continue
+				}
+				col := colByID[ca.ColumnID]
+				if col == nil {
+					continue
+				}
+				tbl := tableByID[col.TableID]
+				if tbl == nil {
+					continue
+				}
+				termName := ""
+				if tm := termByID[ca.TermID]; tm != nil {
+					termName = tm.Name
+				}
+				out.ColumnAttributes[ca.ID] = retrieval.ResolvedColumnAttribute{
+					DatabaseID:  dbID,
+					AttributeID: ca.ID,
+					TermID:      ca.TermID,
+					TermName:    termName,
+					ColumnID:    col.ID,
+					TableID:     tbl.ID,
+					SchemaName:  schemaByID[tbl.SchemaID],
+					TableName:   tbl.Name,
+					ColumnName:  col.Name,
+					Name:        ca.Name,
+					Description: ca.Description,
+					Certified:   ca.Certified,
+				}
+				wantCols[col.ID] = struct{}{}
+				wantTables[tbl.ID] = struct{}{}
+			}
+		}
+
+		if len(wantSQLAttrs) > 0 {
+			sqlAttrs, err := g.semanticRepo.ListSQLAttributes(ctx, g.tenantID, dbID)
+			if err != nil {
+				return nil, err
+			}
+			for _, sa := range sqlAttrs {
+				if sa == nil {
+					continue
+				}
+				if _, ok := wantSQLAttrs[sa.ID]; !ok {
+					continue
+				}
+				termName := ""
+				if tm := termByID[sa.TermID]; tm != nil {
+					termName = tm.Name
+				}
+				out.SQLAttributes[sa.ID] = retrieval.ResolvedSQLAttribute{
+					DatabaseID:    dbID,
+					AttributeID:   sa.ID,
+					TermID:        sa.TermID,
+					TermName:      termName,
+					Name:          sa.Name,
+					Description:   sa.Description,
+					SQLExpression: sa.SQLExpression,
+					Certified:     sa.Certified,
+				}
+			}
+		}
+
+		for id := range wantCols {
+			if col := colByID[id]; col != nil {
+				tbl := tableByID[col.TableID]
+				schemaName, tblName := "", ""
+				if tbl != nil {
+					schemaName = schemaByID[tbl.SchemaID]
+					tblName = tbl.Name
+					wantTables[tbl.ID] = struct{}{}
+				}
+				out.Columns[col.ID] = retrieval.ResolvedColumn{
+					DatabaseID:           dbID,
+					SchemaName:           schemaName,
+					TableID:              col.TableID,
+					TableName:            tblName,
+					ColumnID:             col.ID,
+					ColumnName:           col.Name,
+					DataType:             col.DataType,
+					Description:          col.Description,
+					DescriptionCertified: col.DescriptionCertified,
+					IsNotUseful:          col.IsNotUseful,
+					Format:               col.Format,
+				}
+			}
+		}
+
+		for id := range wantTables {
+			if tbl := tableByID[id]; tbl != nil {
+				out.Tables[tbl.ID] = retrieval.ResolvedTable{
+					DatabaseID:           dbID,
+					SchemaID:             tbl.SchemaID,
+					SchemaName:           schemaByID[tbl.SchemaID],
+					TableID:              tbl.ID,
+					TableName:            tbl.Name,
+					TableType:            tbl.TableType,
+					PK:                   []string(tbl.PK),
+					IsJunctionTable:      tbl.IsJunctionTable,
+					RowCountEst:          tbl.RowCountEst,
+					Description:          tbl.Description,
+					DescriptionCertified: tbl.DescriptionCertified,
+				}
+			}
+		}
+	}
+	return out, nil
 }

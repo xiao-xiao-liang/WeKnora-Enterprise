@@ -451,6 +451,8 @@ func TestOntologyAPIContract(t *testing.T) {
 		{path: "/ontology/databases/{id}/sql-attributes/validate", method: "post"},
 		{path: "/ontology/databases/{id}/sql-attributes/{attr_id}", method: "put"},
 		{path: "/ontology/databases/{id}/sql-attributes/{attr_id}", method: "delete"},
+		{path: "/ontology/databases/{id}/check-answerable", method: "post"},
+		{path: "/ontology/check-answerable", method: "post"},
 	}
 
 	for _, tt := range swaggerDocuments() {
@@ -518,6 +520,12 @@ func TestOntologyAPIContract(t *testing.T) {
 			assertQueryParam("/ontology/databases/{id}/terms", "certified")
 			for _, qName := range []string{"term_id", "certified", "search", "page", "page_size"} {
 				assertQueryParam("/ontology/databases/{id}/sql-attributes", qName)
+			}
+			for _, ansPath := range []string{"/ontology/databases/{id}/check-answerable", "/ontology/check-answerable"} {
+				resp404, has404 := spec.Paths[ansPath]["post"].Responses["404"]
+				if !has404 || resp404.Schema.Ref != appErrorRef {
+					t.Fatalf("POST %s must document 404 response with schema %q", ansPath, appErrorRef)
+				}
 			}
 
 			validateProps := spec.Definitions[sqlAttrValidateResultDef].Properties

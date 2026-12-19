@@ -983,3 +983,47 @@ func TestOntologyGovernanceSecurity_SQLAttributeValidateGuardrails(t *testing.T)
 	require.Contains(t, good.ReferencedTables, "public.orders")
 	require.Contains(t, good.ReferencedColumns, "public.orders.amount")
 }
+
+func TestOntologyGovernanceSecurity_CheckAnswerableCrossTenantAndLite(t *testing.T) {
+	ctx := context.Background()
+	dbRepo := newHandlerTestOntologyDBRepo()
+	catalogRepo := newGovSecCatalogRepo()
+	semanticRepo := newGovSecSemanticRepo()
+	dbSvc := service.NewOntologyDatabaseService(dbRepo, nil)
+	govSvc := service.NewOntologyGovernanceService(dbRepo, catalogRepo, semanticRepo, dbSvc, nil, nil)
+	h := NewOntologyHandler(dbSvc, nil, govSvc)
+
+	require.NoError(t, dbRepo.Create(ctx, &types.OntologyDatabase{ID: "db-t10", TenantID: 10, Name: "t10_sales", Dialect: types.OntologyDialectPostgres}))
+	require.NoError(t, dbRepo.Create(ctx, &types.OntologyDatabase{ID: "db-t20", TenantID: 20, Name: "t20_secret", Dialect: types.OntologyDialectPostgres}))
+
+	r := newOntologyTestRouter(h, 10, "user-10")
+
+	// 1. 单库跨租户探测返回 404
+	reqSingle := httptest.NewRequest(http.MethodPost, "/api/v1/ontology/databases/db-t20/check-answerable", bytes.NewBufferString(`{"question":"orders"}`))
+	reqSingle.Header.Set("Content-Type", "application/json")
+	wSingle := httptest.NewRecorder()
+	r.ServeHTTP(wSingle, reqSingle)
+	require.Equal(t, http.StatusNotFound, wSingle.Code)
+
+	// 2. 多库混入跨租户库 ID 必须整批拒绝并返回 404
+	reqMulti := httptest.NewRequest(http.MethodPost, "/api/v1/ontology/check-answerable", bytes.NewBufferString(`{"database_ids":["db-t10","db-t20"],"question":"orders"}`))
+	reqMulti.Header.Set("Content-Type", "application/json")
+	wMulti := httptest.NewRecorder()
+	r.ServeHTTP(wMulti, reqMulti)
+	require.Equal(t, http.StatusNotFound, wMulti.Code)
+
+	// 3. 合法本租户未编译库返回 200 且 status=unanswerable
+	reqOK := httptest.NewRequest(http.MethodPost, "/api/v1/ontology/databases/db-t10/check-answerable", bytes.NewBufferString(`{"question":"orders"}`))
+	reqOK.Header.Set("Content-Type", "application/json")
+	wOK := httptest.NewRecorder()
+	r.ServeHTTP(wOK, reqOK)
+	require.Equal(t, http.StatusOK, wOK.Code)
+	var body struct {
+		Success bool                                      `json:"success"`
+		Data    interfaces.OntologyCheckAnswerableResult  `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wOK.Body.Bytes(), &body))
+	require.True(t, body.Success)
+	require.Equal(t, "unanswerable", body.Data.Status)
+	require.Equal(t, []string{"db-t10"}, body.Data.UncompiledDatabaseIDs)
+}

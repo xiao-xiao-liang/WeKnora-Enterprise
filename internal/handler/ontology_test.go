@@ -113,6 +113,7 @@ type stubOntologyGovernanceService struct {
 	updateSAFn  func(ctx context.Context, tenantID uint64, dbID, attrID string, input *interfaces.OntologySQLAttributeUpdateInput) (*interfaces.OntologySQLAttributeMutationResult, error)
 	deleteSAFn  func(ctx context.Context, tenantID uint64, dbID, attrID string) (*interfaces.OntologySyncResult, error)
 	valSAFn     func(ctx context.Context, tenantID uint64, dbID string, input *interfaces.OntologySQLAttributeValidateInput) (*interfaces.OntologySQLAttributeValidateResult, error)
+	checkAnsFn  func(ctx context.Context, tenantID uint64, input *interfaces.OntologyMultiCheckAnswerableInput) (*interfaces.OntologyCheckAnswerableResult, error)
 }
 
 func (s *stubOntologyGovernanceService) IsAvailable() bool { return s.available }
@@ -212,6 +213,12 @@ func (s *stubOntologyGovernanceService) ValidateSQLAttribute(ctx context.Context
 	}
 	return &interfaces.OntologySQLAttributeValidateResult{Valid: true, Mode: "query"}, nil
 }
+func (s *stubOntologyGovernanceService) CheckAnswerable(ctx context.Context, tenantID uint64, input *interfaces.OntologyMultiCheckAnswerableInput) (*interfaces.OntologyCheckAnswerableResult, error) {
+	if s.checkAnsFn != nil {
+		return s.checkAnsFn(ctx, tenantID, input)
+	}
+	return &interfaces.OntologyCheckAnswerableResult{Status: "answerable", Confidence: 0.9, JoinConnected: true}, nil
+}
 
 func newOntologyTestRouter(h *OntologyHandler, tenantID uint64, userID string) *gin.Engine {
 	gin.SetMode(gin.TestMode)
@@ -229,6 +236,7 @@ func newOntologyTestRouter(h *OntologyHandler, tenantID uint64, userID string) *
 			c.Next()
 		})
 	}
+	r.POST("/api/v1/ontology/check-answerable", h.CheckAnswerableMulti)
 	v1 := r.Group("/api/v1/ontology/databases")
 	v1.GET("", h.ListDatabases)
 	v1.POST("", h.CreateDatabase)
@@ -243,6 +251,7 @@ func newOntologyTestRouter(h *OntologyHandler, tenantID uint64, userID string) *
 	v1.GET("/:id/catalog", h.GetCatalog)
 	v1.GET("/:id/terms", h.GetTerms)
 	v1.GET("/:id/graph", h.GetGraph)
+	v1.POST("/:id/check-answerable", h.CheckAnswerable)
 	v1.PUT("/:id/tables/:table_id", h.UpdateTable)
 	v1.PUT("/:id/columns/:column_id", h.UpdateColumn)
 	v1.PUT("/:id/terms/:term_id", h.UpdateTerm)
@@ -647,6 +656,8 @@ func TestOntologyHandler_EndpointsAndErrorMapping(t *testing.T) {
 			{http.MethodPost, "/api/v1/ontology/databases/db-1/sql-attributes/validate"},
 			{http.MethodPut, "/api/v1/ontology/databases/db-1/sql-attributes/sa-1"},
 			{http.MethodDelete, "/api/v1/ontology/databases/db-1/sql-attributes/sa-1"},
+			{http.MethodPost, "/api/v1/ontology/databases/db-1/check-answerable"},
+			{http.MethodPost, "/api/v1/ontology/check-answerable"},
 		} {
 			req := httptest.NewRequest(tc.method, tc.path, nil)
 			w := httptest.NewRecorder()

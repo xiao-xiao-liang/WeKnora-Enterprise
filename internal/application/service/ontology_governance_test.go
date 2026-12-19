@@ -5,7 +5,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/models/chat"
 	"github.com/Tencent/WeKnora/internal/models/embedding"
+	"github.com/Tencent/WeKnora/internal/models/rerank"
 	"github.com/Tencent/WeKnora/internal/ontology/connector"
 	"github.com/Tencent/WeKnora/internal/ontology/vector"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -615,6 +617,193 @@ func TestOntologyGovernanceService_PIIGovernanceScrubAndGraphStats(t *testing.T)
 	require.Contains(t, string(customMaskRes.Column.SampleValues), "1*********8")
 	customVec := vecStore.records[types.OntologyObjectTypeColumn+":col-usr-contact-mask"]
 	require.NotContains(t, customVec.Content, "13812345678")
+}
+
+func TestOntologyGovernanceService_CheckAnswerable(t *testing.T) {
+	ctx := context.Background()
+	_, catalogRepo, semanticRepo, _, _, govSvc, _ := setupGovernanceTestEnv(t)
+
+	// 1. Lite 模式安全返回 ErrOntologyUnavailable
+	liteDB := newStubOntologyDBRepo(false)
+	liteCat := newStubOntologyCatalogRepo(false, liteDB)
+	liteSem := newStubServiceSemanticRepo(false, liteCat)
+	liteSvc := NewOntologyGovernanceService(liteDB, liteCat, liteSem, nil, nil, nil)
+	_, err := liteSvc.CheckAnswerable(ctx, 10, &interfaces.OntologyMultiCheckAnswerableInput{
+		DatabaseIDs: []string{"db-1"},
+		Question:    "orders",
+	})
+	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+
+	// 2. 跨租户或不存在库 ID 拒绝返回 ErrOntologyDatabaseNotFound
+	_, err = govSvc.CheckAnswerable(ctx, 10, &interfaces.OntologyMultiCheckAnswerableInput{
+		DatabaseIDs: []string{"db-1", "db-t20"},
+		Question:    "orders",
+	})
+	require.ErrorIs(t, err, types.ErrOntologyDatabaseNotFound)
+
+	// 3. 命中已编译表与术语且无阻断列 -> answerable / partial
+	require.NoError(t, catalogRepo.UpsertColumn(ctx, &types.OntologyColumn{
+		ID: "col-secret-token", TenantID: 10, DatabaseID: "db-1", TableID: "tbl-orders",
+		Name: "secret_token", DataType: "text", PIIType: types.OntologyPIITypeSecret, PIIPolicy: types.OntologyPIIPolicyBlock,
+	}))
+	okRes, err := govSvc.CheckAnswerable(ctx, 10, &interfaces.OntologyMultiCheckAnswerableInput{
+		DatabaseIDs: []string{"db-1"},
+		Question:    "orders",
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, "unanswerable", okRes.Status)
+	require.NotEmpty(t, okRes.MatchedTables)
+
+	// 4. 核心命中列被 block -> unanswerable
+	blockedRes, err := govSvc.CheckAnswerable(ctx, 10, &interfaces.OntologyMultiCheckAnswerableInput{
+		DatabaseIDs: []string{"db-1"},
+		Question:    "`secret_token`",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "unanswerable", blockedRes.Status)
+	require.NotEmpty(t, blockedRes.BlockedColumns)
+
+	_ = semanticRepo
+}
+
+type countingAnswerableModelSvc struct {
+	interfaces.ModelService
+	embedModelCalls  int
+	embedCalls       int
+	rerankModelCalls int
+	rerankCalls      int
+	chatModelCalls   int
+	chatCalls        int
+	embedErr         error
+	chatResp         string
+}
+
+func (s *countingAnswerableModelSvc) reset() {
+	s.embedModelCalls = 0
+	s.embedCalls = 0
+	s.rerankModelCalls = 0
+	s.rerankCalls = 0
+	s.chatModelCalls = 0
+	s.chatCalls = 0
+}
+
+func (s *countingAnswerableModelSvc) GetEmbeddingModel(context.Context, string) (embedding.Embedder, error) {
+	s.embedModelCalls++
+	return &countingAnswerableEmbedder{parent: s}, nil
+}
+
+func (s *countingAnswerableModelSvc) GetRerankModel(context.Context, string) (rerank.Reranker, error) {
+	s.rerankModelCalls++
+	return &countingAnswerableReranker{parent: s}, nil
+}
+
+func (s *countingAnswerableModelSvc) GetChatModel(context.Context, string) (chat.Chat, error) {
+	s.chatModelCalls++
+	return &countingAnswerableChatModel{parent: s}, nil
+}
+
+type countingAnswerableEmbedder struct {
+	stubServiceEmbedder
+	parent *countingAnswerableModelSvc
+}
+
+func (e *countingAnswerableEmbedder) Embed(context.Context, string) ([]float32, error) {
+	e.parent.embedCalls++
+	if e.parent.embedErr != nil {
+		return nil, e.parent.embedErr
+	}
+	return []float32{0.1, 0.2}, nil
+}
+
+type countingAnswerableReranker struct {
+	parent *countingAnswerableModelSvc
+}
+
+func (r *countingAnswerableReranker) Rerank(context.Context, string, []string) ([]rerank.RankResult, error) {
+	r.parent.rerankCalls++
+	return nil, nil
+}
+func (r *countingAnswerableReranker) GetModelName() string { return "counting-rerank" }
+func (r *countingAnswerableReranker) GetModelID() string   { return "rk-1" }
+
+type countingAnswerableChatModel struct {
+	stubServiceChatModel
+	parent *countingAnswerableModelSvc
+}
+
+func (m *countingAnswerableChatModel) Chat(context.Context, []chat.Message, *chat.ChatOptions) (*types.ChatResponse, error) {
+	m.parent.chatCalls++
+	return &types.ChatResponse{Content: m.parent.chatResp}, nil
+}
+
+func TestOntologyGovernanceService_CheckAnswerableModelCallCounts(t *testing.T) {
+	ctx := context.Background()
+	dbRepo, catalogRepo, semanticRepo, vecStore, _, _, _ := setupGovernanceTestEnv(t)
+
+	// 为测试库配齐全部 4 类模型 ID，验证预检在不同 use_llm 模式下的实际调用次数。
+	db, err := dbRepo.GetByID(ctx, 10, "db-1")
+	require.NoError(t, err)
+	db.EmbeddingModelID = "emb-1"
+	db.RerankModelID = "rk-1"
+	db.ChatModelID = "chat-main"
+	db.FastChatModelID = "chat-fast"
+	require.NoError(t, dbRepo.Update(ctx, db))
+
+	modelSvc := &countingAnswerableModelSvc{
+		chatResp: `{"reason":"已匹配到 orders 表与相关元数据","missing_concepts":[]}`,
+	}
+	govSvc := NewOntologyGovernanceService(dbRepo, catalogRepo, semanticRepo, nil, vecStore, modelSvc)
+
+	// 1. 默认 use_llm=false：纯内部元数据检索，零嵌入、零精排、零对话模型调用。
+	modelSvc.reset()
+	resDefault, err := govSvc.CheckAnswerable(ctx, 10, &interfaces.OntologyMultiCheckAnswerableInput{
+		DatabaseIDs: []string{"db-1"},
+		Question:    "orders",
+		UseLLM:      false,
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, "unanswerable", resDefault.Status)
+	require.NotEmpty(t, resDefault.MatchedTables)
+	require.False(t, resDefault.LLMUsed)
+	require.Zero(t, modelSvc.embedModelCalls)
+	require.Zero(t, modelSvc.embedCalls)
+	require.Zero(t, modelSvc.rerankModelCalls)
+	require.Zero(t, modelSvc.rerankCalls)
+	require.Zero(t, modelSvc.chatModelCalls)
+	require.Zero(t, modelSvc.chatCalls)
+
+	// 2. 显式 use_llm=true：启用嵌入（有界超时软降级）与单次对话解释，但仍严禁调用 Rerank。
+	modelSvc.reset()
+	resLLM, err := govSvc.CheckAnswerable(ctx, 10, &interfaces.OntologyMultiCheckAnswerableInput{
+		DatabaseIDs: []string{"db-1"},
+		Question:    "orders",
+		UseLLM:      true,
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, "unanswerable", resLLM.Status)
+	require.True(t, resLLM.LLMUsed)
+	require.Equal(t, "已匹配到 orders 表与相关元数据", resLLM.Reason)
+	require.Equal(t, 1, modelSvc.embedModelCalls)
+	require.Equal(t, 1, modelSvc.embedCalls)
+	require.Zero(t, modelSvc.rerankModelCalls)
+	require.Zero(t, modelSvc.rerankCalls)
+	require.Equal(t, 1, modelSvc.chatModelCalls)
+	require.Equal(t, 1, modelSvc.chatCalls)
+
+	// 3. 显式 use_llm=true 且嵌入报错：软降级回退至内部元数据检索，不中断预检，且仍零 Rerank。
+	modelSvc.reset()
+	modelSvc.embedErr = errors.New("embed timeout")
+	resDegraded, err := govSvc.CheckAnswerable(ctx, 10, &interfaces.OntologyMultiCheckAnswerableInput{
+		DatabaseIDs: []string{"db-1"},
+		Question:    "orders",
+		UseLLM:      true,
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, "unanswerable", resDegraded.Status)
+	require.NotEmpty(t, resDegraded.MatchedTables)
+	require.Equal(t, 1, modelSvc.embedCalls)
+	require.Zero(t, modelSvc.rerankModelCalls)
+	require.Zero(t, modelSvc.rerankCalls)
 }
 
 var _ connector.Connector = (*stubGovVerifyConnector)(nil)

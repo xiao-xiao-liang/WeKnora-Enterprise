@@ -16313,6 +16313,90 @@
                 ]
             }
         },
+        "/ontology/check-answerable": {
+            "post": {
+                "description": "Run a lightweight metadata-only pre-check across multiple bound databases (verifies tenant ownership for every database ID)",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Ontology"
+                ],
+                "summary": "Check whether multiple ontology databases can answer a question",
+                "parameters": [
+                    {
+                        "description": "Multi-database answerability pre-check payload",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyMultiCheckAnswerableInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Answerability pre-check result",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/internal_handler.DataResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyCheckAnswerableResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.ErrorMessageResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "One or more databases not found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "503": {
+                        "description": "Ontology service unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ]
+            }
+        },
         "/ontology/databases": {
             "get": {
                 "description": "List external business database connections configured in the current workspace",
@@ -16831,6 +16915,97 @@
                     },
                     "400": {
                         "description": "Invalid query parameters",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_handler.ErrorMessageResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Database not found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    },
+                    "503": {
+                        "description": "Ontology service unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    },
+                    {
+                        "ApiKeyAuth": []
+                    }
+                ]
+            }
+        },
+        "/ontology/databases/{id}/check-answerable": {
+            "post": {
+                "description": "Run a lightweight metadata-only pre-check (no external database connection or SQL execution) evaluating term/table/metric coverage, JoinGraph connectivity, and PII block restrictions",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Ontology"
+                ],
+                "summary": "Check whether a single ontology database can answer a question",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Database ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Answerability pre-check payload",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyCheckAnswerableInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Answerability pre-check result",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/internal_handler.DataResponse"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyCheckAnswerableResult"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid request",
                         "schema": {
                             "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError"
                         }
@@ -36688,6 +36863,15 @@
                 "ordinal_position": {
                     "type": "integer"
                 },
+                "pii_certified": {
+                    "type": "boolean"
+                },
+                "pii_policy": {
+                    "type": "string"
+                },
+                "pii_type": {
+                    "type": "string"
+                },
                 "sample_values": {
                     "type": "object"
                 },
@@ -41941,6 +42125,95 @@
                 }
             }
         },
+        "github_com_Tencent_WeKnora_internal_types_interfaces.OntologyAnswerableBlockedColumnDTO": {
+            "type": "object",
+            "properties": {
+                "column_name": {
+                    "type": "string"
+                },
+                "database_id": {
+                    "type": "string"
+                },
+                "pii_policy": {
+                    "type": "string"
+                },
+                "pii_type": {
+                    "type": "string"
+                },
+                "schema_name": {
+                    "type": "string"
+                },
+                "table_name": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_types_interfaces.OntologyAnswerableMetricDTO": {
+            "type": "object",
+            "properties": {
+                "attribute_id": {
+                    "type": "string"
+                },
+                "certified": {
+                    "type": "boolean"
+                },
+                "database_id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "score": {
+                    "type": "number"
+                },
+                "term_name": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_types_interfaces.OntologyAnswerableTableDTO": {
+            "type": "object",
+            "properties": {
+                "database_id": {
+                    "type": "string"
+                },
+                "schema_name": {
+                    "type": "string"
+                },
+                "score": {
+                    "type": "number"
+                },
+                "table_id": {
+                    "type": "string"
+                },
+                "table_name": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_types_interfaces.OntologyAnswerableTermDTO": {
+            "type": "object",
+            "properties": {
+                "certified": {
+                    "type": "boolean"
+                },
+                "database_id": {
+                    "type": "string"
+                },
+                "display_name": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "score": {
+                    "type": "number"
+                },
+                "term_id": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_types_interfaces.OntologyCatalogDTO": {
             "type": "object",
             "properties": {
@@ -42034,6 +42307,79 @@
                 }
             }
         },
+        "github_com_Tencent_WeKnora_internal_types_interfaces.OntologyCheckAnswerableInput": {
+            "type": "object",
+            "properties": {
+                "question": {
+                    "type": "string"
+                },
+                "use_llm": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_types_interfaces.OntologyCheckAnswerableResult": {
+            "type": "object",
+            "properties": {
+                "blocked_columns": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyAnswerableBlockedColumnDTO"
+                    }
+                },
+                "confidence": {
+                    "type": "number"
+                },
+                "join_connected": {
+                    "type": "boolean"
+                },
+                "join_paths": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "llm_used": {
+                    "type": "boolean"
+                },
+                "matched_sql_attributes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyAnswerableMetricDTO"
+                    }
+                },
+                "matched_tables": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyAnswerableTableDTO"
+                    }
+                },
+                "matched_terms": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyAnswerableTermDTO"
+                    }
+                },
+                "missing_concepts": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "uncompiled_database_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_types_interfaces.OntologyColumnAttributeDTO": {
             "type": "object",
             "properties": {
@@ -42111,6 +42457,15 @@
                 },
                 "is_not_useful": {
                     "type": "boolean"
+                },
+                "pii_certified": {
+                    "type": "boolean"
+                },
+                "pii_policy": {
+                    "type": "string"
+                },
+                "pii_type": {
+                    "type": "string"
                 }
             }
         },
@@ -42218,6 +42573,9 @@
                 "embedding_model_id": {
                     "type": "string"
                 },
+                "fast_chat_model_id": {
+                    "type": "string"
+                },
                 "host": {
                     "type": "string"
                 },
@@ -42229,6 +42587,9 @@
                 },
                 "port": {
                     "type": "integer"
+                },
+                "rerank_model_id": {
+                    "type": "string"
                 },
                 "schema_whitelist": {
                     "type": "array",
@@ -42271,6 +42632,9 @@
                 "embedding_model_id": {
                     "type": "string"
                 },
+                "fast_chat_model_id": {
+                    "type": "string"
+                },
                 "has_password": {
                     "type": "boolean"
                 },
@@ -42288,6 +42652,9 @@
                 },
                 "port": {
                     "type": "integer"
+                },
+                "rerank_model_id": {
+                    "type": "string"
                 },
                 "schema_whitelist": {
                     "type": "array",
@@ -42327,6 +42694,9 @@
                 "embedding_model_id": {
                     "type": "string"
                 },
+                "fast_chat_model_id": {
+                    "type": "string"
+                },
                 "host": {
                     "type": "string"
                 },
@@ -42338,6 +42708,9 @@
                 },
                 "port": {
                     "type": "integer"
+                },
+                "rerank_model_id": {
+                    "type": "string"
                 },
                 "schema_whitelist": {
                     "type": "array",
@@ -42479,6 +42852,9 @@
                 "manual_fks": {
                     "type": "integer"
                 },
+                "pii_columns_count": {
+                    "type": "integer"
+                },
                 "rejected_fks": {
                     "type": "integer"
                 },
@@ -42507,6 +42883,23 @@
                 },
                 "name": {
                     "type": "string"
+                }
+            }
+        },
+        "github_com_Tencent_WeKnora_internal_types_interfaces.OntologyMultiCheckAnswerableInput": {
+            "type": "object",
+            "properties": {
+                "database_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "question": {
+                    "type": "string"
+                },
+                "use_llm": {
+                    "type": "boolean"
                 }
             }
         },

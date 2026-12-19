@@ -12,6 +12,10 @@ func RegisterOntologyRoutes(r *gin.RouterGroup, h *handler.OntologyHandler, g *r
 	if h == nil {
 		return
 	}
+	ontRoot := g.apiKeyGroup(r.Group("/ontology"), apiKeyFullAccess())
+	{
+		ontRoot.POST("/check-answerable", g.Viewer(), h.CheckAnswerableMulti)
+	}
 	dbs := g.apiKeyGroup(r.Group("/ontology/databases"), apiKeyFullAccess())
 	{
 		dbs.GET("", g.Viewer(), h.ListDatabases)
@@ -27,6 +31,7 @@ func RegisterOntologyRoutes(r *gin.RouterGroup, h *handler.OntologyHandler, g *r
 		dbs.GET("/:id/catalog", g.Viewer(), h.GetCatalog)
 		dbs.GET("/:id/terms", g.Viewer(), h.GetTerms)
 		dbs.GET("/:id/graph", g.Viewer(), h.GetGraph)
+		dbs.POST("/:id/check-answerable", g.Viewer(), h.CheckAnswerable)
 
 		dbs.PUT("/:id/tables/:table_id", g.Admin(), h.UpdateTable)
 		dbs.PUT("/:id/columns/:column_id", g.Admin(), h.UpdateColumn)

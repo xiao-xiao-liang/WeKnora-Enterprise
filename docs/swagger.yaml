@@ -6832,6 +6832,12 @@ definitions:
         type: string
       ordinal_position:
         type: integer
+      pii_certified:
+        type: boolean
+      pii_policy:
+        type: string
+      pii_type:
+        type: string
       sample_values:
         type: object
       table_id:
@@ -10989,6 +10995,64 @@ definitions:
         type: integer
         x-agent: true
     type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyAnswerableBlockedColumnDTO:
+    properties:
+      column_name:
+        type: string
+      database_id:
+        type: string
+      pii_policy:
+        type: string
+      pii_type:
+        type: string
+      schema_name:
+        type: string
+      table_name:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyAnswerableMetricDTO:
+    properties:
+      attribute_id:
+        type: string
+      certified:
+        type: boolean
+      database_id:
+        type: string
+      name:
+        type: string
+      score:
+        type: number
+      term_name:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyAnswerableTableDTO:
+    properties:
+      database_id:
+        type: string
+      schema_name:
+        type: string
+      score:
+        type: number
+      table_id:
+        type: string
+      table_name:
+        type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyAnswerableTermDTO:
+    properties:
+      certified:
+        type: boolean
+      database_id:
+        type: string
+      display_name:
+        type: string
+      name:
+        type: string
+      score:
+        type: number
+      term_id:
+        type: string
+    type: object
   github_com_Tencent_WeKnora_internal_types_interfaces.OntologyCatalogDTO:
     properties:
       database_id:
@@ -11050,6 +11114,54 @@ definitions:
       table_type:
         type: string
     type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyCheckAnswerableInput:
+    properties:
+      question:
+        type: string
+      use_llm:
+        type: boolean
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyCheckAnswerableResult:
+    properties:
+      blocked_columns:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyAnswerableBlockedColumnDTO'
+        type: array
+      confidence:
+        type: number
+      join_connected:
+        type: boolean
+      join_paths:
+        items:
+          type: string
+        type: array
+      llm_used:
+        type: boolean
+      matched_sql_attributes:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyAnswerableMetricDTO'
+        type: array
+      matched_tables:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyAnswerableTableDTO'
+        type: array
+      matched_terms:
+        items:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyAnswerableTermDTO'
+        type: array
+      missing_concepts:
+        items:
+          type: string
+        type: array
+      reason:
+        type: string
+      status:
+        type: string
+      uncompiled_database_ids:
+        items:
+          type: string
+        type: array
+    type: object
   github_com_Tencent_WeKnora_internal_types_interfaces.OntologyColumnAttributeDTO:
     properties:
       certified:
@@ -11101,6 +11213,12 @@ definitions:
         type: boolean
       is_not_useful:
         type: boolean
+      pii_certified:
+        type: boolean
+      pii_policy:
+        type: string
+      pii_type:
+        type: string
     type: object
   github_com_Tencent_WeKnora_internal_types_interfaces.OntologyColumnGovernanceResult:
     properties:
@@ -11170,6 +11288,8 @@ definitions:
         type: string
       embedding_model_id:
         type: string
+      fast_chat_model_id:
+        type: string
       host:
         type: string
       name:
@@ -11178,6 +11298,8 @@ definitions:
         type: string
       port:
         type: integer
+      rerank_model_id:
+        type: string
       schema_whitelist:
         items:
           type: string
@@ -11205,6 +11327,8 @@ definitions:
         type: string
       embedding_model_id:
         type: string
+      fast_chat_model_id:
+        type: string
       has_password:
         type: boolean
       host:
@@ -11217,6 +11341,8 @@ definitions:
         type: string
       port:
         type: integer
+      rerank_model_id:
+        type: string
       schema_whitelist:
         items:
           type: string
@@ -11242,6 +11368,8 @@ definitions:
         type: string
       embedding_model_id:
         type: string
+      fast_chat_model_id:
+        type: string
       host:
         type: string
       name:
@@ -11250,6 +11378,8 @@ definitions:
         type: string
       port:
         type: integer
+      rerank_model_id:
+        type: string
       schema_whitelist:
         items:
           type: string
@@ -11342,6 +11472,8 @@ definitions:
         type: integer
       manual_fks:
         type: integer
+      pii_columns_count:
+        type: integer
       rejected_fks:
         type: integer
       sql_attributes_count:
@@ -11361,6 +11493,17 @@ definitions:
         type: string
       name:
         type: string
+    type: object
+  github_com_Tencent_WeKnora_internal_types_interfaces.OntologyMultiCheckAnswerableInput:
+    properties:
+      database_ids:
+        items:
+          type: string
+        type: array
+      question:
+        type: string
+      use_llm:
+        type: boolean
     type: object
   github_com_Tencent_WeKnora_internal_types_interfaces.OntologySQLAttributeCreateInput:
     properties:
@@ -26340,6 +26483,57 @@ paths:
       summary: 标记通知已读
       tags:
       - 通知
+  /ontology/check-answerable:
+    post:
+      consumes:
+      - application/json
+      description: Run a lightweight metadata-only pre-check across multiple bound
+        databases (verifies tenant ownership for every database ID)
+      parameters:
+      - description: Multi-database answerability pre-check payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyMultiCheckAnswerableInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Answerability pre-check result
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyCheckAnswerableResult'
+              type: object
+        "400":
+          description: Invalid request
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorMessageResponse'
+        "404":
+          description: One or more databases not found
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "503":
+          description: Ontology service unavailable
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: Check whether multiple ontology databases can answer a question
+      tags:
+      - Ontology
   /ontology/databases:
     get:
       description: List external business database connections configured in the current
@@ -26632,6 +26826,63 @@ paths:
       - Bearer: []
       - ApiKeyAuth: []
       summary: Browse ontology physical catalog
+      tags:
+      - Ontology
+  /ontology/databases/{id}/check-answerable:
+    post:
+      consumes:
+      - application/json
+      description: Run a lightweight metadata-only pre-check (no external database
+        connection or SQL execution) evaluating term/table/metric coverage, JoinGraph
+        connectivity, and PII block restrictions
+      parameters:
+      - description: Database ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Answerability pre-check payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyCheckAnswerableInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Answerability pre-check result
+          schema:
+            allOf:
+            - $ref: '#/definitions/internal_handler.DataResponse'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_Tencent_WeKnora_internal_types_interfaces.OntologyCheckAnswerableResult'
+              type: object
+        "400":
+          description: Invalid request
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_handler.ErrorMessageResponse'
+        "404":
+          description: Database not found
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+        "503":
+          description: Ontology service unavailable
+          schema:
+            $ref: '#/definitions/github_com_Tencent_WeKnora_internal_errors.AppError'
+      security:
+      - Bearer: []
+      - ApiKeyAuth: []
+      summary: Check whether a single ontology database can answer a question
       tags:
       - Ontology
   /ontology/databases/{id}/column-attributes/{attr_id}:

@@ -545,6 +545,7 @@ type OntologyGovernanceService interface {
 	UpdateSQLAttribute(ctx context.Context, tenantID uint64, databaseID, attrID string, input *OntologySQLAttributeUpdateInput) (*OntologySQLAttributeMutationResult, error)
 	DeleteSQLAttribute(ctx context.Context, tenantID uint64, databaseID, attrID string) (*OntologySyncResult, error)
 	ValidateSQLAttribute(ctx context.Context, tenantID uint64, databaseID string, input *OntologySQLAttributeValidateInput) (*OntologySQLAttributeValidateResult, error)
+	CheckAnswerable(ctx context.Context, tenantID uint64, input *OntologyMultiCheckAnswerableInput) (*OntologyCheckAnswerableResult, error)
 }
 
 // OntologySQLAttributeDTO 描述业务术语下沉淀的标准指标口径及其关联术语名称。
@@ -623,4 +624,72 @@ type OntologySQLAttributesDTO struct {
 	Page       int                       `json:"page"`
 	PageSize   int                       `json:"page_size"`
 	Items      []OntologySQLAttributeDTO `json:"items"`
+}
+
+// OntologyCheckAnswerableInput 描述单库可回答性预检请求载荷。
+type OntologyCheckAnswerableInput struct {
+	Question string `json:"question"`
+	UseLLM   bool   `json:"use_llm"`
+}
+
+// OntologyMultiCheckAnswerableInput 描述多库联合可回答性预检请求载荷。
+type OntologyMultiCheckAnswerableInput struct {
+	DatabaseIDs []string `json:"database_ids"`
+	Question    string   `json:"question"`
+	UseLLM      bool     `json:"use_llm"`
+}
+
+// OntologyAnswerableTermDTO 描述预检命中的业务术语摘要。
+type OntologyAnswerableTermDTO struct {
+	DatabaseID  string  `json:"database_id"`
+	TermID      string  `json:"term_id"`
+	Name        string  `json:"name"`
+	DisplayName string  `json:"display_name,omitempty"`
+	Certified   bool    `json:"certified"`
+	Score       float64 `json:"score"`
+}
+
+// OntologyAnswerableTableDTO 描述预检命中的物理表摘要。
+type OntologyAnswerableTableDTO struct {
+	DatabaseID string  `json:"database_id"`
+	TableID    string  `json:"table_id"`
+	SchemaName string  `json:"schema_name,omitempty"`
+	TableName  string  `json:"table_name"`
+	Score      float64 `json:"score"`
+}
+
+// OntologyAnswerableMetricDTO 描述预检命中的标准 SQL 指标摘要。
+type OntologyAnswerableMetricDTO struct {
+	DatabaseID  string  `json:"database_id"`
+	AttributeID string  `json:"attribute_id"`
+	Name        string  `json:"name"`
+	TermName    string  `json:"term_name,omitempty"`
+	Certified   bool    `json:"certified"`
+	Score       float64 `json:"score"`
+}
+
+// OntologyAnswerableBlockedColumnDTO 描述预检命中的受 PII block 策略阻断的敏感列。
+type OntologyAnswerableBlockedColumnDTO struct {
+	DatabaseID string `json:"database_id"`
+	SchemaName string `json:"schema_name,omitempty"`
+	TableName  string `json:"table_name"`
+	ColumnName string `json:"column_name"`
+	PIIType    string `json:"pii_type,omitempty"`
+	PIIPolicy  string `json:"pii_policy"`
+}
+
+// OntologyCheckAnswerableResult 描述轻量可回答性预检结果。
+type OntologyCheckAnswerableResult struct {
+	Status                string                               `json:"status"`
+	Confidence            float64                              `json:"confidence"`
+	Reason                string                               `json:"reason"`
+	MissingConcepts       []string                             `json:"missing_concepts"`
+	MatchedTerms          []OntologyAnswerableTermDTO          `json:"matched_terms"`
+	MatchedTables         []OntologyAnswerableTableDTO         `json:"matched_tables"`
+	MatchedSQLAttributes  []OntologyAnswerableMetricDTO        `json:"matched_sql_attributes"`
+	JoinConnected         bool                                 `json:"join_connected"`
+	JoinPaths             []string                             `json:"join_paths"`
+	BlockedColumns        []OntologyAnswerableBlockedColumnDTO `json:"blocked_columns"`
+	UncompiledDatabaseIDs []string                             `json:"uncompiled_database_ids"`
+	LLMUsed               bool                                 `json:"llm_used"`
 }

@@ -126,6 +126,9 @@ func (s *routerStubOntologyGovernanceService) DeleteSQLAttribute(context.Context
 func (s *routerStubOntologyGovernanceService) ValidateSQLAttribute(context.Context, uint64, string, *interfaces.OntologySQLAttributeValidateInput) (*interfaces.OntologySQLAttributeValidateResult, error) {
 	return &interfaces.OntologySQLAttributeValidateResult{Valid: true, Mode: "query"}, nil
 }
+func (s *routerStubOntologyGovernanceService) CheckAnswerable(context.Context, uint64, *interfaces.OntologyMultiCheckAnswerableInput) (*interfaces.OntologyCheckAnswerableResult, error) {
+	return &interfaces.OntologyCheckAnswerableResult{Status: "answerable", Confidence: 0.9, JoinConnected: true}, nil
+}
 
 func TestRegisterOntologyRoutes_APIKeyAndRBAC(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -177,6 +180,8 @@ func TestRegisterOntologyRoutes_APIKeyAndRBAC(t *testing.T) {
 		{http.MethodGet, "/api/v1/ontology/databases/:id/catalog"},
 		{http.MethodGet, "/api/v1/ontology/databases/:id/terms"},
 		{http.MethodGet, "/api/v1/ontology/databases/:id/graph"},
+		{http.MethodPost, "/api/v1/ontology/databases/:id/check-answerable"},
+		{http.MethodPost, "/api/v1/ontology/check-answerable"},
 		{http.MethodPut, "/api/v1/ontology/databases/:id/tables/:table_id"},
 		{http.MethodPut, "/api/v1/ontology/databases/:id/columns/:column_id"},
 		{http.MethodPut, "/api/v1/ontology/databases/:id/terms/:term_id"},
@@ -213,6 +218,8 @@ func TestRegisterOntologyRoutes_APIKeyAndRBAC(t *testing.T) {
 		{http.MethodGet, "/api/v1/ontology/databases/db-1/catalog", "", http.StatusOK},
 		{http.MethodGet, "/api/v1/ontology/databases/db-1/terms", "", http.StatusOK},
 		{http.MethodGet, "/api/v1/ontology/databases/db-1/graph", "", http.StatusOK},
+		{http.MethodPost, "/api/v1/ontology/databases/db-1/check-answerable", `{"question":"orders"}`, http.StatusOK},
+		{http.MethodPost, "/api/v1/ontology/check-answerable", `{"database_ids":["db-1"],"question":"orders"}`, http.StatusOK},
 		{http.MethodGet, "/api/v1/ontology/databases/db-1/sql-attributes", "", http.StatusOK},
 		{http.MethodPost, "/api/v1/ontology/databases", `{"name":"x"}`, http.StatusForbidden},
 		{http.MethodPost, "/api/v1/ontology/databases/test", `{"dialect":"postgres"}`, http.StatusForbidden},

@@ -591,3 +591,79 @@ func (h *OntologyHandler) GetGraph(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": res})
 }
+
+// CheckAnswerable godoc
+// @Summary      Check whether a single ontology database can answer a question
+// @Description  Run a lightweight metadata-only pre-check (no external database connection or SQL execution) evaluating term/table/metric coverage, JoinGraph connectivity, and PII block restrictions
+// @Tags         Ontology
+// @Accept       json
+// @Produce      json
+// @Param        id       path      string                                    true  "Database ID"
+// @Param        request  body      interfaces.OntologyCheckAnswerableInput   true  "Answerability pre-check payload"
+// @Success      200      {object}  handler.DataResponse{data=interfaces.OntologyCheckAnswerableResult}  "Answerability pre-check result"
+// @Failure      400      {object}  apperrors.AppError                        "Invalid request"
+// @Failure      401      {object}  apperrors.AppError                        "Unauthorized"
+// @Failure      403      {object}  handler.ErrorMessageResponse              "Forbidden"
+// @Failure      404      {object}  apperrors.AppError                        "Database not found"
+// @Failure      503      {object}  apperrors.AppError                        "Ontology service unavailable"
+// @Security     Bearer
+// @Security     ApiKeyAuth
+// @Router       /ontology/databases/{id}/check-answerable [post]
+func (h *OntologyHandler) CheckAnswerable(c *gin.Context) {
+	tenantID, dbID, ok := h.requireDBParam(c)
+	if !ok {
+		return
+	}
+	var req interfaces.OntologyCheckAnswerableInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		_ = c.Error(apperrors.NewBadRequestError(err.Error()))
+		return
+	}
+	res, err := h.governanceService.CheckAnswerable(c.Request.Context(), tenantID, &interfaces.OntologyMultiCheckAnswerableInput{
+		DatabaseIDs: []string{dbID},
+		Question:    req.Question,
+		UseLLM:      req.UseLLM,
+	})
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": res})
+}
+
+// CheckAnswerableMulti godoc
+// @Summary      Check whether multiple ontology databases can answer a question
+// @Description  Run a lightweight metadata-only pre-check across multiple bound databases (verifies tenant ownership for every database ID)
+// @Tags         Ontology
+// @Accept       json
+// @Produce      json
+// @Param        request  body      interfaces.OntologyMultiCheckAnswerableInput  true  "Multi-database answerability pre-check payload"
+// @Success      200      {object}  handler.DataResponse{data=interfaces.OntologyCheckAnswerableResult}  "Answerability pre-check result"
+// @Failure      400      {object}  apperrors.AppError                            "Invalid request"
+// @Failure      401      {object}  apperrors.AppError                            "Unauthorized"
+// @Failure      403      {object}  handler.ErrorMessageResponse                  "Forbidden"
+// @Failure      404      {object}  apperrors.AppError                            "One or more databases not found"
+// @Failure      503      {object}  apperrors.AppError                            "Ontology service unavailable"
+// @Security     Bearer
+// @Security     ApiKeyAuth
+// @Router       /ontology/check-answerable [post]
+func (h *OntologyHandler) CheckAnswerableMulti(c *gin.Context) {
+	tenantID, _, ok := h.callerIdentity(c)
+	if !ok {
+		return
+	}
+	if !h.ensureGovernanceAvailable(c) {
+		return
+	}
+	var req interfaces.OntologyMultiCheckAnswerableInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		_ = c.Error(apperrors.NewBadRequestError(err.Error()))
+		return
+	}
+	res, err := h.governanceService.CheckAnswerable(c.Request.Context(), tenantID, &req)
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": res})
+}

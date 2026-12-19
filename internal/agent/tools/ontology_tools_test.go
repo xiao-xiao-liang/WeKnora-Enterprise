@@ -721,3 +721,52 @@ func TestOntologyTools_PIIBlockingMaskingAndEmptyProbeProtection(t *testing.T) {
 	require.True(t, emptyRes.Success)
 	require.Equal(t, 2, conn.execCalls)
 }
+
+func TestOntologyTools_RetrieveZeroHitsIncludesUnanswerableHint(t *testing.T) {
+	ctx := context.Background()
+	state := NewOntologyTurnState(1, "attendance anomalies", []OntologyDatabaseMeta{
+		{ID: "db-1", Name: "sales", Dialect: "postgres"},
+	})
+	retriever := &stubOntologyRetriever{
+		fn: func(_ context.Context, req retrieval.RetrieveRequest) (*retrieval.RetrieveResult, error) {
+			if req.Query == "" {
+				return &retrieval.RetrieveResult{Purpose: retrieval.PurposeInformation, Text: "Overview"}, nil
+			}
+			if req.Query == "orders" {
+				return &retrieval.RetrieveResult{
+					Purpose:         retrieval.PurposeSQL,
+					Text:            "Table public.orders",
+					ShownTableNames: []string{"public.orders"},
+				}, nil
+			}
+			return &retrieval.RetrieveResult{
+				Purpose:      req.Purpose,
+				Text:         "No matching schema objects found.",
+				SearchResult: &retrieval.SearchResult{},
+			}, nil
+		},
+	}
+
+	tool := NewOntologyRetrieveTool(state, retriever)
+
+	// 1. 零命中且无候选表/术语时附带 unanswerable_hint
+	zeroRes, err := tool.Execute(ctx, json.RawMessage(`{"query":"员工考勤异常"}`))
+	require.NoError(t, err)
+	require.True(t, zeroRes.Success)
+	require.Contains(t, zeroRes.Output, "[unanswerable_hint]")
+	require.NotEmpty(t, zeroRes.Data["unanswerable_hint"])
+
+	// 2. 正常命中不得附带 unanswerable_hint
+	hitRes, err := tool.Execute(ctx, json.RawMessage(`{"query":"orders"}`))
+	require.NoError(t, err)
+	require.True(t, hitRes.Success)
+	require.NotContains(t, hitRes.Output, "[unanswerable_hint]")
+	_, hasHint := hitRes.Data["unanswerable_hint"]
+	require.False(t, hasHint)
+
+	// 3. 空查询 purpose='information' 概览不得误触发 unanswerable_hint
+	ovRes, err := tool.Execute(ctx, json.RawMessage(`{"purpose":"information"}`))
+	require.NoError(t, err)
+	require.True(t, ovRes.Success)
+	require.NotContains(t, ovRes.Output, "[unanswerable_hint]")
+}

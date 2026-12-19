@@ -107,17 +107,43 @@ func (t *OntologyRetrieveTool) Execute(ctx context.Context, args json.RawMessage
 	t.state.RecordRetrieveResult(purpose, res)
 	t.state.MarkCallCompleted(callKey)
 
+	output := res.Text
+	data := map[string]any{
+		"purpose":           purpose,
+		"database_ids":      dbIDs,
+		"shown_table_names": res.ShownTableNames,
+		"used_terms":        res.UsedTerms,
+		"sql_budget_left":   t.state.SQLBudgetRemaining(),
+	}
+	if isZeroHitRetrieveResult(query, res) {
+		const hint = "No matching tables, terms, or metrics were found in the bound business databases. Politely tell the user that the current data scope does not cover this question instead of guessing table/column names or retrying endlessly."
+		if strings.TrimSpace(output) != "" {
+			output += "\n\n"
+		}
+		output += "[unanswerable_hint] " + hint
+		data["unanswerable_hint"] = hint
+	}
+
 	return &types.ToolResult{
 		Success: true,
-		Output:  res.Text,
-		Data: map[string]any{
-			"purpose":           purpose,
-			"database_ids":      dbIDs,
-			"shown_table_names": res.ShownTableNames,
-			"used_terms":        res.UsedTerms,
-			"sql_budget_left":   t.state.SQLBudgetRemaining(),
-		},
+		Output:  output,
+		Data:    data,
 	}, nil
+}
+
+func isZeroHitRetrieveResult(query string, res *retrieval.RetrieveResult) bool {
+	if strings.TrimSpace(query) == "" || res == nil {
+		return false
+	}
+	if len(res.ShownTableNames) > 0 || len(res.TableDetails) > 0 || len(res.UsedTerms) > 0 {
+		return false
+	}
+	if sr := res.SearchResult; sr != nil {
+		if len(sr.Hits) > 0 || len(sr.Tables) > 0 || len(sr.Terms) > 0 || len(sr.SQLAttributes) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func buildRetrieveCallKey(dbIDs []string, purpose string, kinds []string, query string) string {
