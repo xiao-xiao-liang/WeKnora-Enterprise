@@ -604,6 +604,83 @@ func (c *PostgresConnector) VerifyJoin(ctx context.Context, leftSchema, leftTabl
 	return len(res.Rows) > 0, nil
 }
 
+// ExtractQueryHistory 从当前数据库的 pg_stat_statements 视图只读抽取高频 SELECT/WITH 查询。
+// 使用独立的 DefaultQueryHistoryMaxSQLChars 截断上限，避免复用 500 字符单元格截断逻辑破坏长 SQL 的 AST 解析。
+func (c *PostgresConnector) ExtractQueryHistory(ctx context.Context, limit int) ([]QueryHistoryEntry, error) {
+	if c == nil || c.backend == nil {
+		return nil, fmt.Errorf("PostgreSQL connection is not initialized")
+	}
+	effLimit := normalizeQueryHistoryLimit(limit)
+	timeout := c.cfg.QueryTimeout
+	if timeout <= 0 {
+		timeout = DefaultQueryTimeout
+	}
+
+	execCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	tx, err := c.backend.BeginReadOnly(execCtx)
+	if err != nil {
+		return nil, fmt.Errorf("begin PostgreSQL read-only transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+
+	if err := applyPGStatementTimeout(execCtx, tx, timeout); err != nil {
+		return nil, err
+	}
+
+	const query = `
+SELECT query, calls
+FROM pg_stat_statements
+WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+  AND query IS NOT NULL
+  AND btrim(query) <> ''
+ORDER BY calls DESC
+LIMIT $1`
+
+	rows, err := tx.Query(execCtx, query, effLimit)
+	if err != nil {
+		return nil, mapPGQueryHistoryError(err)
+	}
+	defer rows.Close()
+
+	entries := make([]QueryHistoryEntry, 0)
+	for rows.Next() {
+		vals, scanErr := rows.Values()
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan PostgreSQL query history row: %w", scanErr)
+		}
+		if len(vals) < 2 {
+			continue
+		}
+		sqlText := strings.TrimSpace(truncateRunes(toString(vals[0]), DefaultQueryHistoryMaxSQLChars))
+		if !isReadOnlyHistorySQL(sqlText) {
+			continue
+		}
+		entries = append(entries, QueryHistoryEntry{
+			SQL:   sqlText,
+			Count: clampHistoryCount(toInt64(vals[1])),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapPGQueryHistoryError(err)
+	}
+	return entries, nil
+}
+
+func mapPGQueryHistoryError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "42501":
+			return fmt.Errorf("insufficient privilege to read pg_stat_statements: grant pg_read_all_stats or SELECT on pg_stat_statements (or use upload mode): %w", err)
+		case "42P01", "55000":
+			return fmt.Errorf("pg_stat_statements is not enabled or installed on the target PostgreSQL database (enable the extension or use upload mode): %w", err)
+		}
+	}
+	return fmt.Errorf("extract PostgreSQL query history: %w", err)
+}
+
 func isPGTypeMismatchError(err error) bool {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {

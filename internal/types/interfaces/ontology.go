@@ -135,6 +135,8 @@ type OntologyMiningRepository interface {
 	GetCandidateByID(ctx context.Context, tenantID uint64, databaseID, candidateID string) (*types.OntologyMiningCandidate, error)
 	ListCandidates(ctx context.Context, tenantID uint64, databaseID, status, candidateType string, page, pageSize int) ([]*types.OntologyMiningCandidate, int, error)
 	UpdateCandidateReview(ctx context.Context, tenantID uint64, databaseID, candidateID, status, reviewedBy, rejectReason, acceptedObjectID string, reviewedAt time.Time) (*types.OntologyMiningCandidate, error)
+	AcceptCandidateAsSemanticFK(ctx context.Context, tenantID uint64, databaseID, candidateID, reviewedBy string, reviewedAt time.Time, fk *types.OntologySemanticFK, sourceTableID, targetTableID string) (*types.OntologyMiningCandidate, error)
+	AcceptCandidateAsSQLAttribute(ctx context.Context, tenantID uint64, databaseID, candidateID, reviewedBy string, reviewedAt time.Time, attr *types.OntologySQLAttribute) (*types.OntologyMiningCandidate, error)
 }
 
 // OntologyCatalogRepository 定义物理目录（Schema/表/列/外键）与编译运行记录持久化接口。
@@ -739,4 +741,78 @@ type OntologyCheckAnswerableResult struct {
 	BlockedColumns        []OntologyAnswerableBlockedColumnDTO `json:"blocked_columns"`
 	UncompiledDatabaseIDs []string                             `json:"uncompiled_database_ids"`
 	LLMUsed               bool                                 `json:"llm_used"`
+}
+
+// OntologyMineHistoryInput 描述触发一次历史 SQL 挖掘任务的输入参数。
+type OntologyMineHistoryInput struct {
+	SourceType string `json:"source_type"`
+	Format     string `json:"format,omitempty"`
+	Content    string `json:"content,omitempty"`
+	Limit      int    `json:"limit,omitempty"`
+	VerifyJoin *bool  `json:"verify_join,omitempty"`
+	CreatedBy  string `json:"created_by,omitempty"`
+}
+
+// OntologyMiningRunsQuery 描述分页查询历史挖掘任务的参数。
+type OntologyMiningRunsQuery struct {
+	Page     int `form:"page" json:"page"`
+	PageSize int `form:"page_size" json:"page_size"`
+}
+
+// OntologyMiningRunsDTO 描述分页返回的历史挖掘任务列表。
+type OntologyMiningRunsDTO struct {
+	DatabaseID string                           `json:"database_id"`
+	Total      int                              `json:"total"`
+	Page       int                              `json:"page"`
+	PageSize   int                              `json:"page_size"`
+	Items      []*types.OntologyQueryHistoryRun `json:"items"`
+}
+
+// OntologyMiningCandidatesQuery 描述筛选与分页查询挖掘候选的参数。
+type OntologyMiningCandidatesQuery struct {
+	Status        string `form:"status" json:"status"`
+	CandidateType string `form:"candidate_type" json:"candidate_type"`
+	Page          int    `form:"page" json:"page"`
+	PageSize      int    `form:"page_size" json:"page_size"`
+}
+
+// OntologyMiningCandidatesDTO 描述分页返回的历史挖掘候选列表。
+type OntologyMiningCandidatesDTO struct {
+	DatabaseID string                           `json:"database_id"`
+	Total      int                              `json:"total"`
+	Page       int                              `json:"page"`
+	PageSize   int                              `json:"page_size"`
+	Items      []*types.OntologyMiningCandidate `json:"items"`
+}
+
+// OntologyMiningReviewInput 描述管理员审阅采纳或拒绝候选时的输入及可选覆写字段。
+type OntologyMiningReviewInput struct {
+	Action        string  `json:"action"`
+	ReviewedBy    string  `json:"reviewed_by,omitempty"`
+	RejectReason  string  `json:"reject_reason,omitempty"`
+	Name          *string `json:"name,omitempty"`
+	Description   *string `json:"description,omitempty"`
+	SQLExpression *string `json:"sql_expression,omitempty"`
+	IsDefaultJoin *bool   `json:"is_default_join,omitempty"`
+	VerifyJoin    *bool   `json:"verify_join,omitempty"`
+	Certified     *bool   `json:"certified,omitempty"`
+}
+
+// OntologyMiningReviewResult 描述一次候选审阅操作的结果与可选向量同步状态。
+type OntologyMiningReviewResult struct {
+	Candidate        *types.OntologyMiningCandidate `json:"candidate"`
+	AcceptedObjectID string                         `json:"accepted_object_id,omitempty"`
+	EmbeddingSynced  bool                           `json:"embedding_synced"`
+	EmbeddingWarning string                         `json:"embedding_warning,omitempty"`
+}
+
+// OntologyMiningService 定义历史查询日志挖掘编排、任务执行与候选审阅采纳闭环服务接口。
+type OntologyMiningService interface {
+	IsAvailable() bool
+	TriggerMining(ctx context.Context, tenantID uint64, databaseID string, input *OntologyMineHistoryInput) (*types.OntologyQueryHistoryRun, error)
+	ExecuteMiningRun(ctx context.Context, tenantID uint64, databaseID, runID string, uploadedEntries []byte, limit int, verifyJoin bool) error
+	Handle(ctx context.Context, task *asynq.Task) error
+	ListRuns(ctx context.Context, tenantID uint64, databaseID string, query *OntologyMiningRunsQuery) (*OntologyMiningRunsDTO, error)
+	ListCandidates(ctx context.Context, tenantID uint64, databaseID string, query *OntologyMiningCandidatesQuery) (*OntologyMiningCandidatesDTO, error)
+	ReviewMiningCandidate(ctx context.Context, tenantID uint64, databaseID, candidateID string, input *OntologyMiningReviewInput) (*OntologyMiningReviewResult, error)
 }

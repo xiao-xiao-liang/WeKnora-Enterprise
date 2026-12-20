@@ -526,6 +526,81 @@ func (c *MySQLConnector) VerifyJoin(ctx context.Context, leftSchema, leftTable, 
 	return len(res.Rows) > 0, nil
 }
 
+// ExtractQueryHistory 从当前数据库的 performance_schema.events_statements_summary_by_digest 只读抽取高频 SELECT/WITH 查询。
+// 使用独立的 DefaultQueryHistoryMaxSQLChars 截断上限，避免复用 500 字符单元格截断逻辑破坏长 SQL 的 AST 解析。
+func (c *MySQLConnector) ExtractQueryHistory(ctx context.Context, limit int) ([]QueryHistoryEntry, error) {
+	if c == nil || c.db == nil {
+		return nil, fmt.Errorf("MySQL connection is not initialized")
+	}
+	effLimit := normalizeQueryHistoryLimit(limit)
+	timeout := c.cfg.QueryTimeout
+	if timeout <= 0 {
+		timeout = DefaultQueryTimeout
+	}
+
+	execCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	tx, err := c.db.BeginTx(execCtx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin MySQL read-only transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rawQuery := `
+SELECT DIGEST_TEXT, COUNT_STAR
+FROM performance_schema.events_statements_summary_by_digest
+WHERE SCHEMA_NAME = DATABASE()
+  AND DIGEST_TEXT IS NOT NULL
+  AND DIGEST_TEXT <> ''
+ORDER BY COUNT_STAR DESC
+LIMIT ?`
+	finalQuery := injectMySQLMaxExecutionTime(rawQuery, timeout)
+
+	rows, err := tx.QueryContext(execCtx, finalQuery, effLimit)
+	if err != nil {
+		return nil, mapMySQLQueryHistoryError(err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	entries := make([]QueryHistoryEntry, 0)
+	for rows.Next() {
+		var rawSQL sql.NullString
+		var countVal any
+		if scanErr := rows.Scan(&rawSQL, &countVal); scanErr != nil {
+			return nil, fmt.Errorf("scan MySQL query history row: %w", scanErr)
+		}
+		if !rawSQL.Valid {
+			continue
+		}
+		sqlText := strings.TrimSpace(truncateRunes(rawSQL.String, DefaultQueryHistoryMaxSQLChars))
+		if !isReadOnlyHistorySQL(sqlText) {
+			continue
+		}
+		entries = append(entries, QueryHistoryEntry{
+			SQL:   sqlText,
+			Count: clampHistoryCount(mysqlToInt64(countVal)),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapMySQLQueryHistoryError(err)
+	}
+	return entries, nil
+}
+
+func mapMySQLQueryHistoryError(err error) error {
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) {
+		switch mysqlErr.Number {
+		case 1142, 1044:
+			return fmt.Errorf("insufficient privilege to read performance_schema.events_statements_summary_by_digest: grant SELECT privilege (or use upload mode): %w", err)
+		case 1146:
+			return fmt.Errorf("performance_schema.events_statements_summary_by_digest is not available on the target MySQL database (enable performance_schema or use upload mode): %w", err)
+		}
+	}
+	return fmt.Errorf("extract MySQL query history: %w", err)
+}
+
 func isMySQLTypeMismatchError(err error) bool {
 	var mysqlErr *mysql.MySQLError
 	if !errors.As(err, &mysqlErr) {

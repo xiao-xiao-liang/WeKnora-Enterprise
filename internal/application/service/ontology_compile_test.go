@@ -1143,16 +1143,116 @@ func (r *stubServiceSemanticRepo) ListSemanticFKs(_ context.Context, tenantID ui
 func (r *stubServiceSemanticRepo) ReplaceSemanticFKs(_ context.Context, tenantID uint64, databaseID string, fks []*types.OntologySemanticFK) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	undirectedKey := func(a, b string) string {
+		if a <= b {
+			return a + "\x00" + b
+		}
+		return b + "\x00" + a
+	}
+	colTable := func(colID string) string {
+		if r.catalog == nil {
+			return ""
+		}
+		r.catalog.mu.Lock()
+		defer r.catalog.mu.Unlock()
+		if col := r.catalog.columns[colID]; col != nil && col.TenantID == tenantID && col.DatabaseID == databaseID {
+			return col.TableID
+		}
+		return ""
+	}
+	pairKey := func(src, tgt string) string {
+		st, tt := colTable(src), colTable(tgt)
+		if st == "" || tt == "" {
+			return ""
+		}
+		if st <= tt {
+			return st + "\x00" + tt
+		}
+		return tt + "\x00" + st
+	}
+
 	var kept []*types.OntologySemanticFK
+	protectedByDir := make(map[string]*types.OntologySemanticFK)
+	rejectedUndirected := make(map[string]struct{})
+	protectedDefaultPairs := make(map[string]bool)
 	for _, fk := range r.semanticFKs {
 		if fk.TenantID != tenantID || fk.DatabaseID != databaseID {
 			kept = append(kept, fk)
+			continue
+		}
+		if fk.SourceType == types.OntologyFKSourceManual || fk.Certified || fk.IsRejected || fk.IsDefaultJoin {
+			cp := *fk
+			kept = append(kept, &cp)
+			src := strings.TrimSpace(cp.SourceColumnID)
+			tgt := strings.TrimSpace(cp.TargetColumnID)
+			protectedByDir[src+"\x00"+tgt] = &cp
+			if cp.IsRejected {
+				rejectedUndirected[undirectedKey(src, tgt)] = struct{}{}
+			}
+			if cp.IsDefaultJoin && !cp.IsRejected {
+				if pk := pairKey(src, tgt); pk != "" {
+					protectedDefaultPairs[pk] = true
+				}
+			}
 		}
 	}
+
+	seenDirected := make(map[string]struct{}, len(fks))
 	for _, fk := range fks {
+		if fk == nil {
+			continue
+		}
+		src := strings.TrimSpace(fk.SourceColumnID)
+		tgt := strings.TrimSpace(fk.TargetColumnID)
+		if src == "" || tgt == "" {
+			continue
+		}
+		srcType := strings.TrimSpace(fk.SourceType)
+		if srcType == "" {
+			srcType = types.OntologyFKSourceDeclared
+		}
+		dirKey := src + "\x00" + tgt
+		pk := pairKey(src, tgt)
+		if pf, ok := protectedByDir[dirKey]; ok {
+			if !pf.IsRejected && !fk.IsRejected &&
+				strings.TrimSpace(pf.ID) != "" &&
+				strings.TrimSpace(fk.ID) == strings.TrimSpace(pf.ID) &&
+				!pf.IsDefaultJoin && fk.IsDefaultJoin &&
+				(pk == "" || !protectedDefaultPairs[pk]) {
+				pf.IsDefaultJoin = true
+				if pk != "" {
+					protectedDefaultPairs[pk] = true
+				}
+			}
+			continue
+		}
+		if srcType == types.OntologyFKSourceManual || fk.Certified || fk.IsRejected {
+			continue
+		}
+		if _, ok := rejectedUndirected[undirectedKey(src, tgt)]; ok {
+			continue
+		}
+		if _, ok := seenDirected[dirKey]; ok {
+			continue
+		}
+		seenDirected[dirKey] = struct{}{}
+
 		cp := *fk
 		cp.TenantID = tenantID
 		cp.DatabaseID = databaseID
+		cp.SourceColumnID = src
+		cp.TargetColumnID = tgt
+		cp.SourceType = srcType
+		cp.Certified = false
+		cp.IsRejected = false
+		if cp.IsDefaultJoin && pk != "" {
+			if protectedDefaultPairs[pk] {
+				cp.IsDefaultJoin = false
+			} else {
+				protectedDefaultPairs[pk] = true
+			}
+		}
 		kept = append(kept, &cp)
 	}
 	r.semanticFKs = kept
@@ -1378,6 +1478,35 @@ func (r *stubServiceSemanticRepo) GetSemanticFKByID(_ context.Context, tenantID 
 	return nil, types.ErrOntologyObjectNotFound
 }
 
+func (r *stubServiceSemanticRepo) clearCompetingDefaultJoinsLocked(tenantID uint64, databaseID, excludeFKID, srcColID, tgtColID string) {
+	if r.catalog == nil {
+		return
+	}
+	colTable := func(colID string) string {
+		r.catalog.mu.Lock()
+		defer r.catalog.mu.Unlock()
+		if col := r.catalog.columns[colID]; col != nil && col.TenantID == tenantID && col.DatabaseID == databaseID {
+			return col.TableID
+		}
+		return ""
+	}
+	srcTbl := colTable(srcColID)
+	tgtTbl := colTable(tgtColID)
+	if srcTbl == "" || tgtTbl == "" {
+		return
+	}
+	for _, existing := range r.semanticFKs {
+		if existing == nil || existing.TenantID != tenantID || existing.DatabaseID != databaseID || existing.ID == excludeFKID || !existing.IsDefaultJoin {
+			continue
+		}
+		eSrc := colTable(existing.SourceColumnID)
+		eTgt := colTable(existing.TargetColumnID)
+		if (eSrc == srcTbl && eTgt == tgtTbl) || (eSrc == tgtTbl && eTgt == srcTbl) {
+			existing.IsDefaultJoin = false
+		}
+	}
+}
+
 func (r *stubServiceSemanticRepo) CreateSemanticFK(_ context.Context, fk *types.OntologySemanticFK) error {
 	if !r.available {
 		return types.ErrOntologyUnavailable
@@ -1388,6 +1517,9 @@ func (r *stubServiceSemanticRepo) CreateSemanticFK(_ context.Context, fk *types.
 		if existing.SourceColumnID == fk.SourceColumnID && existing.TargetColumnID == fk.TargetColumnID {
 			return types.ErrOntologySemanticFKConflict
 		}
+	}
+	if fk.IsDefaultJoin {
+		r.clearCompetingDefaultJoinsLocked(fk.TenantID, fk.DatabaseID, "", fk.SourceColumnID, fk.TargetColumnID)
 	}
 	cp := *fk
 	r.semanticFKs = append(r.semanticFKs, &cp)
@@ -1409,6 +1541,13 @@ func (r *stubServiceSemanticRepo) UpdateSemanticFK(
 	defer r.mu.Unlock()
 	for _, fk := range r.semanticFKs {
 		if fk.TenantID == tenantID && fk.DatabaseID == databaseID && fk.ID == fkID {
+			settingDefault := isDefaultJoin != nil && *isDefaultJoin && (isRejected == nil || !*isRejected)
+			if settingDefault {
+				if fk.IsRejected && isRejected == nil {
+					return nil, errors.New("cannot set a rejected semantic foreign key as default join")
+				}
+				r.clearCompetingDefaultJoinsLocked(tenantID, databaseID, fk.ID, fk.SourceColumnID, fk.TargetColumnID)
+			}
 			if isDefaultJoin != nil {
 				fk.IsDefaultJoin = *isDefaultJoin
 			}

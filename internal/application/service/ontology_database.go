@@ -745,6 +745,19 @@ func (c *redactingConnector) ExecuteReadOnly(ctx context.Context, query string, 
 	return res, nil
 }
 
+// ExtractQueryHistory 转发可选的历史查询抽取接口并对连接凭据错误脱敏。
+func (c *redactingConnector) ExtractQueryHistory(ctx context.Context, limit int) ([]connector.QueryHistoryEntry, error) {
+	extractor, ok := c.inner.(connector.QueryHistoryExtractor)
+	if !ok {
+		return nil, types.ErrOntologyQueryHistoryUnsupported
+	}
+	entries, err := extractor.ExtractQueryHistory(ctx, limit)
+	if err != nil {
+		return nil, sanitizeOntologyError(err, c.secrets...)
+	}
+	return entries, nil
+}
+
 var ontologyEncTokenRE = regexp.MustCompile(regexp.QuoteMeta(utils.EncPrefix) + `[A-Za-z0-9_-]+`)
 
 // redactOntologySecrets 脱敏错误信息或日志中的加密凭据片段与明文/URL/JSON 转义密码。

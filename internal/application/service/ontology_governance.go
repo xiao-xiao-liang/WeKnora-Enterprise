@@ -550,10 +550,6 @@ func (s *ontologyGovernanceService) CreateManualSemanticFK(
 		return nil, err
 	}
 
-	if fk.IsDefaultJoin {
-		s.clearCompetingDefaultJoins(ctx, tenantID, db.ID, fk.ID, srcCol.TableID, tgtCol.TableID)
-	}
-
 	return &interfaces.OntologySemanticFKDTO{
 		ID:             fk.ID,
 		SourceColumnID: fk.SourceColumnID,
@@ -607,14 +603,6 @@ func (s *ontologyGovernanceService) UpdateSemanticFK(
 	)
 	if err != nil {
 		return nil, err
-	}
-
-	if updated.IsDefaultJoin && !updated.IsRejected {
-		srcCol, srcErr := s.catalogRepo.GetColumnByID(ctx, tenantID, db.ID, updated.SourceColumnID)
-		tgtCol, tgtErr := s.catalogRepo.GetColumnByID(ctx, tenantID, db.ID, updated.TargetColumnID)
-		if srcErr == nil && tgtErr == nil && srcCol != nil && tgtCol != nil {
-			s.clearCompetingDefaultJoins(ctx, tenantID, db.ID, updated.ID, srcCol.TableID, tgtCol.TableID)
-		}
 	}
 
 	dto := s.buildSemanticFKDTO(ctx, tenantID, db.ID, updated)
@@ -1006,39 +994,6 @@ func (s *ontologyGovernanceService) validateTermOwnership(
 	return nil
 }
 
-func (s *ontologyGovernanceService) clearCompetingDefaultJoins(
-	ctx context.Context,
-	tenantID uint64,
-	databaseID, keepFKID, tableA, tableB string,
-) {
-	fks, err := s.semanticRepo.ListSemanticFKs(ctx, tenantID, databaseID)
-	if err != nil || len(fks) == 0 {
-		return
-	}
-	cols, err := s.catalogRepo.ListColumnsByDatabase(ctx, tenantID, databaseID)
-	if err != nil {
-		return
-	}
-	colTable := make(map[string]string, len(cols))
-	for _, col := range cols {
-		if col != nil {
-			colTable[col.ID] = col.TableID
-		}
-	}
-	targetPair := unorderedPairKey(tableA, tableB)
-	fFalse := false
-	for _, fk := range fks {
-		if fk == nil || fk.ID == keepFKID || !fk.IsDefaultJoin {
-			continue
-		}
-		if unorderedPairKey(colTable[fk.SourceColumnID], colTable[fk.TargetColumnID]) == targetPair {
-			if _, updErr := s.semanticRepo.UpdateSemanticFK(ctx, tenantID, databaseID, fk.ID, &fFalse, nil, nil); updErr != nil {
-				logger.Warnf(ctx, "[OntologyGovernance] clear competing default join %s failed: %v", fk.ID, updErr)
-			}
-		}
-	}
-}
-
 func (s *ontologyGovernanceService) buildSemanticFKDTO(
 	ctx context.Context,
 	tenantID uint64,
@@ -1346,6 +1301,32 @@ func (s *ontologyGovernanceService) CreateSQLAttribute(
 		EmbeddingSynced:  synced,
 		EmbeddingWarning: warning,
 	}, nil
+}
+
+// SyncSQLAttributeEmbedding 在 SQL 属性已落库提交后执行单对象 best-effort 向量同步，
+// 供同包挖掘采纳事务提交后复用，避免在数据库事务内发起外部嵌入模型调用。
+func (s *ontologyGovernanceService) SyncSQLAttributeEmbedding(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID string,
+	term *types.OntologyTerm,
+	attr *types.OntologySQLAttribute,
+) (bool, string) {
+	if attr == nil {
+		return false, "sql attribute is nil"
+	}
+	db, err := s.requireDatabase(ctx, tenantID, databaseID)
+	if err != nil {
+		return false, redactOntologySecrets(err.Error())
+	}
+	text := compiler.FormatSQLAttributeEmbeddingText(term, attr)
+	return s.syncRecords(ctx, db, []vector.Record{{
+		TenantID:   tenantID,
+		DatabaseID: db.ID,
+		ObjectType: types.OntologyObjectTypeSQLAttribute,
+		ObjectID:   attr.ID,
+		Content:    text,
+	}})
 }
 
 func (s *ontologyGovernanceService) UpdateSQLAttribute(

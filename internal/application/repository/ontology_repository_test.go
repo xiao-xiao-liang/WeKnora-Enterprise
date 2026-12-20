@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"sort"
 	"testing"
 	"time"
 
@@ -874,12 +875,37 @@ func TestOntologySemanticRepository_PostgresOperations(t *testing.T) {
 		repo := NewOntologySemanticRepository(db)
 
 		mock.ExpectBegin()
-		mock.ExpectQuery(`SELECT \* FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND \(source_type = \$3 OR certified = TRUE OR is_rejected = TRUE\)`).
+		mock.ExpectQuery(`SELECT "source_column_id","target_column_id" FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2`).
+			WithArgs(uint64(42), "db-1").
+			WillReturnRows(sqlmock.NewRows([]string{"source_column_id", "target_column_id"}).
+				AddRow("col-m1", "col-m2").
+				AddRow("col-r1", "col-r2"))
+		mock.ExpectQuery(`SELECT "id","table_id" FROM "ont_columns" WHERE tenant_id = \$1 AND database_id = \$2 AND id IN \(\$3,\$4,\$5,\$6,\$7,\$8\)`).
+			WithArgs(uint64(42), "db-1", "col-cust-id", "col-m1", "col-m2", "col-order-cust", "col-r1", "col-r2").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "table_id"}).
+				AddRow("col-cust-id", "t-customers").
+				AddRow("col-m1", "t-orders").
+				AddRow("col-m2", "t-users").
+				AddRow("col-order-cust", "t-orders").
+				AddRow("col-r1", "t-a").
+				AddRow("col-r2", "t-b"))
+		lockKeys := []int64{
+			defaultJoinPairLockKey(42, "db-1", "t-orders", "t-customers"),
+			defaultJoinPairLockKey(42, "db-1", "t-orders", "t-users"),
+			defaultJoinPairLockKey(42, "db-1", "t-a", "t-b"),
+		}
+		sort.Slice(lockKeys, func(i, j int) bool { return lockKeys[i] < lockKeys[j] })
+		for _, k := range lockKeys {
+			mock.ExpectExec(`SELECT pg_advisory_xact_lock\(\$1\)`).
+				WithArgs(k).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+		}
+		mock.ExpectQuery(`SELECT \* FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND \(source_type = \$3 OR certified = TRUE OR is_rejected = TRUE OR is_default_join = TRUE\)`).
 			WithArgs(uint64(42), "db-1", types.OntologyFKSourceManual).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "source_column_id", "target_column_id", "source_type", "is_data_backed", "is_default_join", "certified", "is_rejected"}).
 				AddRow("sfk-manual", uint64(42), "db-1", "col-m1", "col-m2", types.OntologyFKSourceManual, false, true, true, false).
 				AddRow("sfk-rej", uint64(42), "db-1", "col-r1", "col-r2", types.OntologyFKSourceInferred, true, false, false, true))
-		mock.ExpectExec(`DELETE FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND source_type <> \$3 AND certified = FALSE AND is_rejected = FALSE`).
+		mock.ExpectExec(`DELETE FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND source_type <> \$3 AND certified = FALSE AND is_rejected = FALSE AND is_default_join = FALSE`).
 			WithArgs(uint64(42), "db-1", types.OntologyFKSourceManual).
 			WillReturnResult(sqlmock.NewResult(0, 2))
 		mock.ExpectExec(`INSERT INTO "ont_semantic_fks"`).
@@ -915,23 +941,47 @@ func TestOntologySemanticRepository_PostgresOperations(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("ReplaceSemanticFKs updates is_default_join on active manual and certified rows without touching rejected rows", func(t *testing.T) {
+	t.Run("ReplaceSemanticFKs promotes inactive manual default join without downgrading protected default or touching rejected rows", func(t *testing.T) {
 		db, mock := newOntologyPostgresMockDB(t)
 		repo := NewOntologySemanticRepository(db)
 
 		mock.ExpectBegin()
-		mock.ExpectQuery(`SELECT \* FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND \(source_type = \$3 OR certified = TRUE OR is_rejected = TRUE\)`).
+		mock.ExpectQuery(`SELECT "source_column_id","target_column_id" FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2`).
+			WithArgs(uint64(42), "db-1").
+			WillReturnRows(sqlmock.NewRows([]string{"source_column_id", "target_column_id"}).
+				AddRow("col-c1", "col-c2").
+				AddRow("col-m1", "col-m2").
+				AddRow("col-r1", "col-r2"))
+		mock.ExpectQuery(`SELECT "id","table_id" FROM "ont_columns" WHERE tenant_id = \$1 AND database_id = \$2 AND id IN \(\$3,\$4,\$5,\$6,\$7,\$8\)`).
+			WithArgs(uint64(42), "db-1", "col-c1", "col-c2", "col-m1", "col-m2", "col-r1", "col-r2").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "table_id"}).
+				AddRow("col-c1", "t-c1").
+				AddRow("col-c2", "t-c2").
+				AddRow("col-m1", "t-m1").
+				AddRow("col-m2", "t-m2").
+				AddRow("col-r1", "t-r1").
+				AddRow("col-r2", "t-r2"))
+		lockKeys := []int64{
+			defaultJoinPairLockKey(42, "db-1", "t-c1", "t-c2"),
+			defaultJoinPairLockKey(42, "db-1", "t-m1", "t-m2"),
+			defaultJoinPairLockKey(42, "db-1", "t-r1", "t-r2"),
+		}
+		sort.Slice(lockKeys, func(i, j int) bool { return lockKeys[i] < lockKeys[j] })
+		for _, k := range lockKeys {
+			mock.ExpectExec(`SELECT pg_advisory_xact_lock\(\$1\)`).
+				WithArgs(k).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+		}
+		mock.ExpectQuery(`SELECT \* FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND \(source_type = \$3 OR certified = TRUE OR is_rejected = TRUE OR is_default_join = TRUE\)`).
 			WithArgs(uint64(42), "db-1", types.OntologyFKSourceManual).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "source_column_id", "target_column_id", "source_type", "is_data_backed", "is_default_join", "certified", "is_rejected"}).
 				AddRow("sfk-cert-off", uint64(42), "db-1", "col-c1", "col-c2", types.OntologyFKSourceInferred, true, true, true, false).
 				AddRow("sfk-manual-on", uint64(42), "db-1", "col-m1", "col-m2", types.OntologyFKSourceManual, false, false, true, false).
 				AddRow("sfk-rej", uint64(42), "db-1", "col-r1", "col-r2", types.OntologyFKSourceInferred, true, false, false, true))
-		mock.ExpectExec(`DELETE FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND source_type <> \$3 AND certified = FALSE AND is_rejected = FALSE`).
+		mock.ExpectExec(`DELETE FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND source_type <> \$3 AND certified = FALSE AND is_rejected = FALSE AND is_default_join = FALSE`).
 			WithArgs(uint64(42), "db-1", types.OntologyFKSourceManual).
 			WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectExec(`UPDATE "ont_semantic_fks" SET "is_default_join"=\$1,"updated_at"=\$2 WHERE tenant_id = \$3 AND database_id = \$4 AND id = \$5 AND is_rejected = FALSE`).
-			WithArgs(false, sqlmock.AnyArg(), uint64(42), "db-1", "sfk-cert-off").
-			WillReturnResult(sqlmock.NewResult(0, 1))
+		// 不得降级已设为 true 的受保护行 sfk-cert-off；仅允许将未占用的 sfk-manual-on 提升为 true。
 		mock.ExpectExec(`UPDATE "ont_semantic_fks" SET "is_default_join"=\$1,"updated_at"=\$2 WHERE tenant_id = \$3 AND database_id = \$4 AND id = \$5 AND is_rejected = FALSE`).
 			WithArgs(true, sqlmock.AnyArg(), uint64(42), "db-1", "sfk-manual-on").
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -1015,12 +1065,25 @@ func TestOntologySemanticRepository_CompileToReplaceSemanticFKsPersistsDefaultJo
 		pgDB, mock := newOntologyPostgresMockDB(t)
 		repo := NewOntologySemanticRepository(pgDB)
 
+		pairLockKey := defaultJoinPairLockKey(55, "db-c2r", "t-orders", "t-users")
 		mock.ExpectBegin()
-		mock.ExpectQuery(`SELECT \* FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND \(source_type = \$3 OR certified = TRUE OR is_rejected = TRUE\)`).
+		mock.ExpectQuery(`SELECT "source_column_id","target_column_id" FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2`).
+			WithArgs(uint64(55), "db-c2r").
+			WillReturnRows(sqlmock.NewRows([]string{"source_column_id", "target_column_id"}).
+				AddRow("c-ord-owner", "c-usr-id"))
+		mock.ExpectQuery(`SELECT "id","table_id" FROM "ont_columns" WHERE tenant_id = \$1 AND database_id = \$2 AND id IN \(\$3,\$4\)`).
+			WithArgs(uint64(55), "db-c2r", "c-ord-owner", "c-usr-id").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "table_id"}).
+				AddRow("c-ord-owner", "t-orders").
+				AddRow("c-usr-id", "t-users"))
+		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(\$1\)`).
+			WithArgs(pairLockKey).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT \* FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND \(source_type = \$3 OR certified = TRUE OR is_rejected = TRUE OR is_default_join = TRUE\)`).
 			WithArgs(uint64(55), "db-c2r", types.OntologyFKSourceManual).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "source_column_id", "target_column_id", "source_type", "is_data_backed", "is_default_join", "certified", "is_rejected"}).
 				AddRow("sfk-manual-1", uint64(55), "db-c2r", "c-ord-owner", "c-usr-id", types.OntologyFKSourceManual, false, false, true, false))
-		mock.ExpectExec(`DELETE FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND source_type <> \$3 AND certified = FALSE AND is_rejected = FALSE`).
+		mock.ExpectExec(`DELETE FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND source_type <> \$3 AND certified = FALSE AND is_rejected = FALSE AND is_default_join = FALSE`).
 			WithArgs(uint64(55), "db-c2r", types.OntologyFKSourceManual).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec(`UPDATE "ont_semantic_fks" SET "is_default_join"=\$1,"updated_at"=\$2 WHERE tenant_id = \$3 AND database_id = \$4 AND id = \$5 AND is_rejected = FALSE`).
@@ -1071,12 +1134,26 @@ func TestOntologySemanticRepository_CompileToReplaceSemanticFKsPersistsDefaultJo
 		pgDB, mock := newOntologyPostgresMockDB(t)
 		repo := NewOntologySemanticRepository(pgDB)
 
+		pairLockKey := defaultJoinPairLockKey(55, "db-c2r", "t-orders", "t-users")
 		mock.ExpectBegin()
-		mock.ExpectQuery(`SELECT \* FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND \(source_type = \$3 OR certified = TRUE OR is_rejected = TRUE\)`).
+		mock.ExpectQuery(`SELECT "source_column_id","target_column_id" FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2`).
+			WithArgs(uint64(55), "db-c2r").
+			WillReturnRows(sqlmock.NewRows([]string{"source_column_id", "target_column_id"}).
+				AddRow("c-ord-owner", "c-usr-id"))
+		mock.ExpectQuery(`SELECT "id","table_id" FROM "ont_columns" WHERE tenant_id = \$1 AND database_id = \$2 AND id IN \(\$3,\$4,\$5\)`).
+			WithArgs(uint64(55), "db-c2r", "c-ord-owner", "c-ord-user", "c-usr-id").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "table_id"}).
+				AddRow("c-ord-owner", "t-orders").
+				AddRow("c-ord-user", "t-orders").
+				AddRow("c-usr-id", "t-users"))
+		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(\$1\)`).
+			WithArgs(pairLockKey).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT \* FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND \(source_type = \$3 OR certified = TRUE OR is_rejected = TRUE OR is_default_join = TRUE\)`).
 			WithArgs(uint64(55), "db-c2r", types.OntologyFKSourceManual).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "source_column_id", "target_column_id", "source_type", "is_data_backed", "is_default_join", "certified", "is_rejected"}).
 				AddRow("sfk-manual-1", uint64(55), "db-c2r", "c-ord-owner", "c-usr-id", types.OntologyFKSourceManual, false, false, true, false))
-		mock.ExpectExec(`DELETE FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND source_type <> \$3 AND certified = FALSE AND is_rejected = FALSE`).
+		mock.ExpectExec(`DELETE FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND source_type <> \$3 AND certified = FALSE AND is_rejected = FALSE AND is_default_join = FALSE`).
 			WithArgs(uint64(55), "db-c2r", types.OntologyFKSourceManual).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`UPDATE "ont_semantic_fks" SET "is_default_join"=\$1,"updated_at"=\$2 WHERE tenant_id = \$3 AND database_id = \$4 AND id = \$5 AND is_rejected = FALSE`).
@@ -1087,6 +1164,115 @@ func TestOntologySemanticRepository_CompileToReplaceSemanticFKsPersistsDefaultJo
 		mock.ExpectCommit()
 
 		require.NoError(t, repo.ReplaceSemanticFKs(ctx, 55, "db-c2r", res.SemanticFKs))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("stale compile snapshot never downgrades concurrent user default join or inserts competing default", func(t *testing.T) {
+		pgDB, mock := newOntologyPostgresMockDB(t)
+		repo := NewOntologySemanticRepository(pgDB)
+
+		pairLockKey := defaultJoinPairLockKey(55, "db-c2r", "t-orders", "t-users")
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT "source_column_id","target_column_id" FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2`).
+			WithArgs(uint64(55), "db-c2r").
+			WillReturnRows(sqlmock.NewRows([]string{"source_column_id", "target_column_id"}).
+				AddRow("c-ord-owner", "c-usr-id"))
+		mock.ExpectQuery(`SELECT "id","table_id" FROM "ont_columns" WHERE tenant_id = \$1 AND database_id = \$2 AND id IN \(\$3,\$4,\$5\)`).
+			WithArgs(uint64(55), "db-c2r", "c-ord-owner", "c-ord-user", "c-usr-id").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "table_id"}).
+				AddRow("c-ord-owner", "t-orders").
+				AddRow("c-ord-user", "t-orders").
+				AddRow("c-usr-id", "t-users"))
+		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(\$1\)`).
+			WithArgs(pairLockKey).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		// 数据库中用户已将 sfk-manual-1 设为默认 join=true。
+		mock.ExpectQuery(`SELECT \* FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND \(source_type = \$3 OR certified = TRUE OR is_rejected = TRUE OR is_default_join = TRUE\)`).
+			WithArgs(uint64(55), "db-c2r", types.OntologyFKSourceManual).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "source_column_id", "target_column_id", "source_type", "is_data_backed", "is_default_join", "certified", "is_rejected"}).
+				AddRow("sfk-manual-1", uint64(55), "db-c2r", "c-ord-owner", "c-usr-id", types.OntologyFKSourceManual, false, true, true, false))
+		mock.ExpectExec(`DELETE FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND source_type <> \$3 AND certified = FALSE AND is_rejected = FALSE AND is_default_join = FALSE`).
+			WithArgs(uint64(55), "db-c2r", types.OntologyFKSourceManual).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		// 不得出现 UPDATE 将 sfk-manual-1 降级为 false；且新插入的 declared FK 的 is_default_join 必须被强制置为 false。
+		mock.ExpectExec(`INSERT INTO "ont_semantic_fks"`).
+			WithArgs(
+				"sfk-decl-new", uint64(55), "db-c2r", "c-ord-user", "c-usr-id",
+				types.OntologyFKSourceDeclared, false, false, false, false,
+				sqlmock.AnyArg(), sqlmock.AnyArg(),
+			).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		// 编译器持有陈旧快照：将 sfk-manual-1 标为 false，将 sfk-decl-new 标为 true。
+		err := repo.ReplaceSemanticFKs(ctx, 55, "db-c2r", []*types.OntologySemanticFK{
+			{
+				ID:             "sfk-manual-1",
+				SourceColumnID: "c-ord-owner",
+				TargetColumnID: "c-usr-id",
+				SourceType:     types.OntologyFKSourceManual,
+				IsDefaultJoin:  false,
+				Certified:      true,
+			},
+			{
+				ID:             "sfk-decl-new",
+				SourceColumnID: "c-ord-user",
+				TargetColumnID: "c-usr-id",
+				SourceType:     types.OntologyFKSourceDeclared,
+				IsDefaultJoin:  true,
+			},
+		})
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("uncertified user default join is preserved from deletion and blocks competing stale default", func(t *testing.T) {
+		pgDB, mock := newOntologyPostgresMockDB(t)
+		repo := NewOntologySemanticRepository(pgDB)
+
+		pairLockKey := defaultJoinPairLockKey(55, "db-c2r", "t-orders", "t-users")
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT "source_column_id","target_column_id" FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2`).
+			WithArgs(uint64(55), "db-c2r").
+			WillReturnRows(sqlmock.NewRows([]string{"source_column_id", "target_column_id"}).
+				AddRow("c-ord-owner", "c-usr-id"))
+		mock.ExpectQuery(`SELECT "id","table_id" FROM "ont_columns" WHERE tenant_id = \$1 AND database_id = \$2 AND id IN \(\$3,\$4,\$5\)`).
+			WithArgs(uint64(55), "db-c2r", "c-ord-owner", "c-ord-user", "c-usr-id").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "table_id"}).
+				AddRow("c-ord-owner", "t-orders").
+				AddRow("c-ord-user", "t-orders").
+				AddRow("c-usr-id", "t-users"))
+		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(\$1\)`).
+			WithArgs(pairLockKey).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		// 库内存在未认证但用户刚设为默认的外键 sfk-uncert-default。
+		mock.ExpectQuery(`SELECT \* FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND \(source_type = \$3 OR certified = TRUE OR is_rejected = TRUE OR is_default_join = TRUE\)`).
+			WithArgs(uint64(55), "db-c2r", types.OntologyFKSourceManual).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "source_column_id", "target_column_id", "source_type", "is_data_backed", "is_default_join", "certified", "is_rejected"}).
+				AddRow("sfk-uncert-default", uint64(55), "db-c2r", "c-ord-owner", "c-usr-id", types.OntologyFKSourceInferred, true, true, false, false))
+		mock.ExpectExec(`DELETE FROM "ont_semantic_fks" WHERE tenant_id = \$1 AND database_id = \$2 AND source_type <> \$3 AND certified = FALSE AND is_rejected = FALSE AND is_default_join = FALSE`).
+			WithArgs(uint64(55), "db-c2r", types.OntologyFKSourceManual).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		// 竞争边 sfk-decl-competing 必须被强制降级为 is_default_join = false。
+		mock.ExpectExec(`INSERT INTO "ont_semantic_fks"`).
+			WithArgs(
+				"sfk-decl-competing", uint64(55), "db-c2r", "c-ord-user", "c-usr-id",
+				types.OntologyFKSourceDeclared, false, false, false, false,
+				sqlmock.AnyArg(), sqlmock.AnyArg(),
+			).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		err := repo.ReplaceSemanticFKs(ctx, 55, "db-c2r", []*types.OntologySemanticFK{
+			{
+				ID:             "sfk-decl-competing",
+				SourceColumnID: "c-ord-user",
+				TargetColumnID: "c-usr-id",
+				SourceType:     types.OntologyFKSourceDeclared,
+				IsDefaultJoin:  true,
+			},
+		})
+		require.NoError(t, err)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
@@ -1197,6 +1383,61 @@ func TestOntologyGovernanceRepositories_PostgresOperations(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, fk.IsRejected)
 		require.False(t, fk.IsDefaultJoin)
+
+		// CreateSemanticFK with is_default_join=true acquires shared pair advisory lock and clears competing default joins inside the same tx.
+		pairLockKey := defaultJoinPairLockKey(42, "db-1", "tbl-orders", "tbl-customers")
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT "id","table_id" FROM "ont_columns" WHERE tenant_id = \$1 AND database_id = \$2 AND id IN \(\$3,\$4\)`).
+			WithArgs(uint64(42), "db-1", "col-src", "col-tgt").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "table_id"}).
+				AddRow("col-src", "tbl-orders").
+				AddRow("col-tgt", "tbl-customers"))
+		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(\$1\)`).
+			WithArgs(pairLockKey).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`UPDATE ont_semantic_fks SET is_default_join = FALSE`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`INSERT INTO "ont_semantic_fks"`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+		require.NoError(t, repo.CreateSemanticFK(ctx, &types.OntologySemanticFK{
+			ID:             "fk-default-create",
+			TenantID:       42,
+			DatabaseID:     "db-1",
+			SourceColumnID: "col-src",
+			TargetColumnID: "col-tgt",
+			SourceType:     types.OntologyFKSourceManual,
+			IsDefaultJoin:  true,
+		}))
+
+		// UpdateSemanticFK with is_default_join=true acquires the exact same pair advisory lock (order-independent) and locks the FK row before clearing competitors.
+		tTrue := true
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT "source_column_id","target_column_id" FROM "ont_semantic_fks" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3`).
+			WithArgs("fk-default-upd", uint64(42), "db-1", 1).
+			WillReturnRows(sqlmock.NewRows([]string{"source_column_id", "target_column_id"}).
+				AddRow("col-tgt", "col-src"))
+		mock.ExpectQuery(`SELECT "id","table_id" FROM "ont_columns" WHERE tenant_id = \$1 AND database_id = \$2 AND id IN \(\$3,\$4\)`).
+			WithArgs(uint64(42), "db-1", "col-src", "col-tgt").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "table_id"}).
+				AddRow("col-src", "tbl-orders").
+				AddRow("col-tgt", "tbl-customers"))
+		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(\$1\)`).
+			WithArgs(pairLockKey).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT \* FROM "ont_semantic_fks" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3 ORDER BY "ont_semantic_fks"\."id" LIMIT \$4 FOR UPDATE`).
+			WithArgs("fk-default-upd", uint64(42), "db-1", 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "source_column_id", "target_column_id", "is_default_join", "is_rejected"}).
+				AddRow("fk-default-upd", uint64(42), "db-1", "col-tgt", "col-src", false, false))
+		mock.ExpectExec(`UPDATE ont_semantic_fks SET is_default_join = FALSE`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`UPDATE "ont_semantic_fks" SET "is_default_join"=\$1,"updated_at"=\$2 WHERE id = \$3 AND tenant_id = \$4 AND database_id = \$5`).
+			WithArgs(true, sqlmock.AnyArg(), "fk-default-upd", uint64(42), "db-1").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+		updDefaultFK, err := repo.UpdateSemanticFK(ctx, 42, "db-1", "fk-default-upd", &tTrue, nil, nil)
+		require.NoError(t, err)
+		require.True(t, updDefaultFK.IsDefaultJoin)
 
 		// DeleteSemanticFK hard deletes manual edges
 		mock.ExpectBegin()
@@ -1363,6 +1604,14 @@ func TestOntologyMiningRepository_LiteDegradation(t *testing.T) {
 			require.ErrorIs(t, err, types.ErrOntologyUnavailable)
 			_, err = repo.UpdateCandidateReview(ctx, 1, "db-1", "c-1", types.OntologyMiningCandidateStatusAccepted, "u-1", "", "obj-1", time.Now())
 			require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+			_, err = repo.AcceptCandidateAsSemanticFK(ctx, 1, "db-1", "c-1", "u-1", time.Now(), &types.OntologySemanticFK{
+				SourceColumnID: "col-1", TargetColumnID: "col-2",
+			}, "tbl-1", "tbl-2")
+			require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+			_, err = repo.AcceptCandidateAsSQLAttribute(ctx, 1, "db-1", "c-1", "u-1", time.Now(), &types.OntologySQLAttribute{
+				TermID: "term-1", Name: "gmv", SQLExpression: "SUM(amount)",
+			})
+			require.ErrorIs(t, err, types.ErrOntologyUnavailable)
 		})
 	}
 }
@@ -1513,9 +1762,9 @@ func TestOntologyMiningRepository_PostgresOperations(t *testing.T) {
 	_, err = repo.UpdateCandidateReview(ctx, 42, "db-1", "cand-1", "pending", "admin-1", "", "", time.Now())
 	require.Error(t, err)
 
-	// UpdateCandidateReview 采纳并重载
+	// UpdateCandidateReview 采纳并重载（严格限制 status = 'pending'）
 	reviewedAt := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
-	mock.ExpectExec(`UPDATE "ont_mining_candidates" SET .* WHERE id = \$7 AND tenant_id = \$8 AND database_id = \$9`).
+	mock.ExpectExec(`UPDATE "ont_mining_candidates" SET .* WHERE id = \$7 AND tenant_id = \$8 AND database_id = \$9 AND status = \$10`).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT \* FROM "ont_mining_candidates" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3`).
 		WithArgs("cand-1", uint64(42), "db-1", 1).
@@ -1526,11 +1775,124 @@ func TestOntologyMiningRepository_PostgresOperations(t *testing.T) {
 	require.Equal(t, types.OntologyMiningCandidateStatusAccepted, reviewed.Status)
 	require.Equal(t, "sfk-1", reviewed.AcceptedObjectID)
 
-	// UpdateCandidateReview 拒绝跨租户未命中返回 NotFound
-	mock.ExpectExec(`UPDATE "ont_mining_candidates" SET .* WHERE id = \$7 AND tenant_id = \$8 AND database_id = \$9`).
+	// UpdateCandidateReview 已被其他请求审阅返回 ErrOntologyMiningCandidateAlreadyReviewed
+	mock.ExpectExec(`UPDATE "ont_mining_candidates" SET .* WHERE id = \$7 AND tenant_id = \$8 AND database_id = \$9 AND status = \$10`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT "status" FROM "ont_mining_candidates" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3`).
+		WithArgs("cand-1", uint64(42), "db-1", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow("accepted"))
+	_, err = repo.UpdateCandidateReview(ctx, 42, "db-1", "cand-1", types.OntologyMiningCandidateStatusRejected, "admin-2", "noise", "", reviewedAt)
+	require.ErrorIs(t, err, types.ErrOntologyMiningCandidateAlreadyReviewed)
+
+	// UpdateCandidateReview 拒绝跨租户未命中返回 NotFound
+	mock.ExpectExec(`UPDATE "ont_mining_candidates" SET .* WHERE id = \$7 AND tenant_id = \$8 AND database_id = \$9 AND status = \$10`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT "status" FROM "ont_mining_candidates" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3`).
+		WithArgs("cand-1", uint64(99), "db-1", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"status"}))
 	_, err = repo.UpdateCandidateReview(ctx, 99, "db-1", "cand-1", types.OntologyMiningCandidateStatusRejected, "admin-2", "noise", "", reviewedAt)
 	require.ErrorIs(t, err, types.ErrOntologyMiningCandidateNotFound)
+
+	// defaultJoinPairLockKey 必须对表对顺序对称，且按租户/库/表对隔离。
+	lockKey := defaultJoinPairLockKey(42, "db-1", "tbl-orders", "tbl-customers")
+	require.Equal(t, lockKey, defaultJoinPairLockKey(42, "db-1", "tbl-customers", "tbl-orders"))
+	require.NotEqual(t, lockKey, defaultJoinPairLockKey(99, "db-1", "tbl-orders", "tbl-customers"))
+	require.NotEqual(t, lockKey, defaultJoinPairLockKey(42, "db-2", "tbl-orders", "tbl-customers"))
+	require.NotEqual(t, lockKey, defaultJoinPairLockKey(42, "db-1", "tbl-orders", "tbl-products"))
+
+	// AcceptCandidateAsSemanticFK 单事务成功提交（FOR UPDATE -> 咨询锁串行化 -> 清理竞争默认 join -> INSERT FK -> UPDATE candidate accepted）
+	fk := &types.OntologySemanticFK{
+		ID:             "sfk-tx-1",
+		SourceColumnID: "col-src",
+		TargetColumnID: "col-tgt",
+		SourceType:     types.OntologyFKSourceManual,
+		IsDataBacked:   true,
+		IsDefaultJoin:  true,
+		Certified:      true,
+	}
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT \* FROM "ont_mining_candidates" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3 ORDER BY "ont_mining_candidates"\."id" LIMIT \$4 FOR UPDATE`).
+		WithArgs("cand-fk", uint64(42), "db-1", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "candidate_type", "status"}).
+			AddRow("cand-fk", uint64(42), "db-1", "semantic_fk", "pending"))
+	mock.ExpectExec(`SELECT pg_advisory_xact_lock\(\$1\)`).
+		WithArgs(lockKey).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`UPDATE ont_semantic_fks SET is_default_join = FALSE`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO "ont_semantic_fks"`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`UPDATE "ont_mining_candidates" SET .* WHERE id = \$7 AND tenant_id = \$8 AND database_id = \$9 AND status = \$10`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+	acceptedFKCand, err := repo.AcceptCandidateAsSemanticFK(ctx, 42, "db-1", "cand-fk", "admin-1", reviewedAt, fk, "tbl-orders", "tbl-customers")
+	require.NoError(t, err)
+	require.Equal(t, types.OntologyMiningCandidateStatusAccepted, acceptedFKCand.Status)
+	require.Equal(t, "sfk-tx-1", acceptedFKCand.AcceptedObjectID)
+
+	// AcceptCandidateAsSemanticFK 候选已被审核 -> 回滚并返回 ErrOntologyMiningCandidateAlreadyReviewed
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT \* FROM "ont_mining_candidates" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3 ORDER BY "ont_mining_candidates"\."id" LIMIT \$4 FOR UPDATE`).
+		WithArgs("cand-fk", uint64(42), "db-1", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "candidate_type", "status"}).
+			AddRow("cand-fk", uint64(42), "db-1", "semantic_fk", "rejected"))
+	mock.ExpectRollback()
+	_, err = repo.AcceptCandidateAsSemanticFK(ctx, 42, "db-1", "cand-fk", "admin-1", reviewedAt, &types.OntologySemanticFK{
+		ID: "sfk-tx-2", SourceColumnID: "col-src", TargetColumnID: "col-tgt",
+	}, "tbl-orders", "tbl-customers")
+	require.ErrorIs(t, err, types.ErrOntologyMiningCandidateAlreadyReviewed)
+
+	// AcceptCandidateAsSemanticFK 唯一约束冲突 -> 整笔回滚并返回 ErrOntologySemanticFKConflict
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT \* FROM "ont_mining_candidates" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3 ORDER BY "ont_mining_candidates"\."id" LIMIT \$4 FOR UPDATE`).
+		WithArgs("cand-fk", uint64(42), "db-1", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "candidate_type", "status"}).
+			AddRow("cand-fk", uint64(42), "db-1", "semantic_fk", "pending"))
+	mock.ExpectExec(`INSERT INTO "ont_semantic_fks"`).
+		WillReturnError(errors.New(`ERROR: duplicate key value violates unique constraint "uq_ont_semantic_fks_src_tgt" (SQLSTATE 23505)`))
+	mock.ExpectRollback()
+	_, err = repo.AcceptCandidateAsSemanticFK(ctx, 42, "db-1", "cand-fk", "admin-1", reviewedAt, &types.OntologySemanticFK{
+		ID: "sfk-tx-dup", SourceColumnID: "col-src", TargetColumnID: "col-tgt",
+	}, "tbl-orders", "tbl-customers")
+	require.ErrorIs(t, err, types.ErrOntologySemanticFKConflict)
+
+	// AcceptCandidateAsSQLAttribute 单事务成功提交
+	attr := &types.OntologySQLAttribute{
+		ID:            "sa-tx-1",
+		TermID:        "term-order",
+		Name:          "net_rev",
+		Description:   "net revenue",
+		SQLExpression: "sum(amount * 0.9)",
+		Certified:     true,
+	}
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT \* FROM "ont_mining_candidates" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3 ORDER BY "ont_mining_candidates"\."id" LIMIT \$4 FOR UPDATE`).
+		WithArgs("cand-sa", uint64(42), "db-1", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "candidate_type", "status"}).
+			AddRow("cand-sa", uint64(42), "db-1", "sql_attribute", "pending"))
+	mock.ExpectExec(`INSERT INTO "ont_sql_attributes"`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`UPDATE "ont_mining_candidates" SET .* WHERE id = \$7 AND tenant_id = \$8 AND database_id = \$9 AND status = \$10`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+	acceptedAttrCand, err := repo.AcceptCandidateAsSQLAttribute(ctx, 42, "db-1", "cand-sa", "admin-1", reviewedAt, attr)
+	require.NoError(t, err)
+	require.Equal(t, types.OntologyMiningCandidateStatusAccepted, acceptedAttrCand.Status)
+	require.Equal(t, "sa-tx-1", acceptedAttrCand.AcceptedObjectID)
+
+	// AcceptCandidateAsSQLAttribute 唯一约束冲突 -> 整笔回滚并返回 ErrOntologySQLAttributeConflict
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT \* FROM "ont_mining_candidates" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3 ORDER BY "ont_mining_candidates"\."id" LIMIT \$4 FOR UPDATE`).
+		WithArgs("cand-sa", uint64(42), "db-1", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "candidate_type", "status"}).
+			AddRow("cand-sa", uint64(42), "db-1", "sql_attribute", "pending"))
+	mock.ExpectExec(`INSERT INTO "ont_sql_attributes"`).
+		WillReturnError(errors.New(`ERROR: duplicate key value violates unique constraint "uq_ont_sql_attributes_term_name" (SQLSTATE 23505)`))
+	mock.ExpectRollback()
+	_, err = repo.AcceptCandidateAsSQLAttribute(ctx, 42, "db-1", "cand-sa", "admin-1", reviewedAt, &types.OntologySQLAttribute{
+		ID: "sa-tx-dup", TermID: "term-order", Name: "net_rev", SQLExpression: "sum(amount * 0.9)",
+	})
+	require.ErrorIs(t, err, types.ErrOntologySQLAttributeConflict)
 
 	require.NoError(t, mock.ExpectationsWereMet())
 }

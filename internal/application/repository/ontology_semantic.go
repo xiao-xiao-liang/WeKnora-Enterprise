@@ -549,15 +549,77 @@ func (r *ontologySemanticRepository) ReplaceSemanticFKs(
 		return b + "\x00" + a
 	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 严格按全局无死锁锁序执行：先查询库内既有外键列对并与输入 fks 合并，
+		// 按升序获取全部涉及的无序表对咨询锁，与 AcceptCandidateAsSemanticFK / CreateSemanticFK / UpdateSemanticFK 完全串行化。
+		var existingColPairs []struct {
+			SourceColumnID string `gorm:"column:source_column_id"`
+			TargetColumnID string `gorm:"column:target_column_id"`
+		}
+		if err := tx.Model(&types.OntologySemanticFK{}).
+			Select("source_column_id", "target_column_id").
+			Where("tenant_id = ? AND database_id = ?", tenantID, databaseID).
+			Find(&existingColPairs).Error; err != nil {
+			return fmt.Errorf("load existing semantic fk pairs for lock: %w", err)
+		}
+
+		allColIDs := make([]string, 0, (len(existingColPairs)+len(fks))*2)
+		for _, p := range existingColPairs {
+			allColIDs = append(allColIDs, p.SourceColumnID, p.TargetColumnID)
+		}
+		for _, fk := range fks {
+			if fk == nil {
+				continue
+			}
+			allColIDs = append(allColIDs, fk.SourceColumnID, fk.TargetColumnID)
+		}
+
+		colTableMap, err := lookupColumnTableMapInTx(tx, tenantID, databaseID, allColIDs)
+		if err != nil {
+			return err
+		}
+		lockKeySet := make(map[int64]struct{})
+		for _, p := range existingColPairs {
+			srcTbl := colTableMap[strings.TrimSpace(p.SourceColumnID)]
+			tgtTbl := colTableMap[strings.TrimSpace(p.TargetColumnID)]
+			if srcTbl != "" && tgtTbl != "" {
+				lockKeySet[defaultJoinPairLockKey(tenantID, databaseID, srcTbl, tgtTbl)] = struct{}{}
+			}
+		}
+		for _, fk := range fks {
+			if fk == nil {
+				continue
+			}
+			srcTbl := colTableMap[strings.TrimSpace(fk.SourceColumnID)]
+			tgtTbl := colTableMap[strings.TrimSpace(fk.TargetColumnID)]
+			if srcTbl != "" && tgtTbl != "" {
+				lockKeySet[defaultJoinPairLockKey(tenantID, databaseID, srcTbl, tgtTbl)] = struct{}{}
+			}
+		}
+		if len(lockKeySet) > 0 {
+			lockKeys := make([]int64, 0, len(lockKeySet))
+			for k := range lockKeySet {
+				lockKeys = append(lockKeys, k)
+			}
+			sort.Slice(lockKeys, func(i, j int) bool { return lockKeys[i] < lockKeys[j] })
+			for _, k := range lockKeys {
+				if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", k).Error; err != nil {
+					return fmt.Errorf("acquire default join advisory lock in replace semantic fks: %w", err)
+				}
+			}
+		}
+
+		// 将活跃的默认外键（is_default_join = TRUE）一并纳入受保护集合，
+		// 严禁陈旧编译结果删除或替换用户刚设为默认但尚未认证的外键。
 		var protectedRows []*types.OntologySemanticFK
 		if err := tx.
-			Where("tenant_id = ? AND database_id = ? AND (source_type = ? OR certified = TRUE OR is_rejected = TRUE)",
+			Where("tenant_id = ? AND database_id = ? AND (source_type = ? OR certified = TRUE OR is_rejected = TRUE OR is_default_join = TRUE)",
 				tenantID, databaseID, types.OntologyFKSourceManual).
 			Find(&protectedRows).Error; err != nil {
 			return fmt.Errorf("load protected ontology semantic fks: %w", err)
 		}
 		protectedByDir := make(map[string]*types.OntologySemanticFK, len(protectedRows))
 		rejectedUndirected := make(map[string]struct{})
+		protectedDefaultPairs := make(map[string]bool)
 		for _, pf := range protectedRows {
 			if pf == nil {
 				continue
@@ -571,10 +633,17 @@ func (r *ontologySemanticRepository) ReplaceSemanticFKs(
 			if pf.IsRejected {
 				rejectedUndirected[undirectedKey(src, tgt)] = struct{}{}
 			}
+			if pf.IsDefaultJoin && !pf.IsRejected {
+				srcTbl := colTableMap[src]
+				tgtTbl := colTableMap[tgt]
+				if srcTbl != "" && tgtTbl != "" {
+					protectedDefaultPairs[canonicalTablePairKey(srcTbl, tgtTbl)] = true
+				}
+			}
 		}
 
 		if err := tx.
-			Where("tenant_id = ? AND database_id = ? AND source_type <> ? AND certified = FALSE AND is_rejected = FALSE",
+			Where("tenant_id = ? AND database_id = ? AND source_type <> ? AND certified = FALSE AND is_rejected = FALSE AND is_default_join = FALSE",
 				tenantID, databaseID, types.OntologyFKSourceManual).
 			Delete(&types.OntologySemanticFK{}).Error; err != nil {
 			return fmt.Errorf("clear unlocked ontology semantic fks: %w", err)
@@ -598,13 +667,25 @@ func (r *ontologySemanticRepository) ReplaceSemanticFKs(
 			if srcType == "" {
 				srcType = types.OntologyFKSourceDeclared
 			}
+			srcTbl := colTableMap[src]
+			tgtTbl := colTableMap[tgt]
+			pairKey := ""
+			if srcTbl != "" && tgtTbl != "" {
+				pairKey = canonicalTablePairKey(srcTbl, tgtTbl)
+			}
 			dirKey := src + "\x00" + tgt
 			if pf, ok := protectedByDir[dirKey]; ok {
+				// 并发安全：绝不把用户刚置为 true 的受保护默认 join 降级回 false；
+				// 仅当数据库最新态尚未为该表对指定受保护默认 join 时，才允许从 false 提升为 true。
 				if !pf.IsRejected && !fk.IsRejected &&
 					strings.TrimSpace(pf.ID) != "" &&
 					strings.TrimSpace(fk.ID) == strings.TrimSpace(pf.ID) &&
-					fk.IsDefaultJoin != pf.IsDefaultJoin {
-					defaultUpdates[pf.ID] = fk.IsDefaultJoin
+					!pf.IsDefaultJoin && fk.IsDefaultJoin &&
+					(pairKey == "" || !protectedDefaultPairs[pairKey]) {
+					defaultUpdates[pf.ID] = true
+					if pairKey != "" {
+						protectedDefaultPairs[pairKey] = true
+					}
 				}
 				continue
 			}
@@ -627,6 +708,13 @@ func (r *ontologySemanticRepository) ReplaceSemanticFKs(
 			cp.SourceType = srcType
 			cp.Certified = false
 			cp.IsRejected = false
+			if cp.IsDefaultJoin && pairKey != "" {
+				if protectedDefaultPairs[pairKey] {
+					cp.IsDefaultJoin = false
+				} else {
+					protectedDefaultPairs[pairKey] = true
+				}
+			}
 			if strings.TrimSpace(cp.ID) == "" {
 				cp.ID = uuid.NewString()
 			}
@@ -1044,13 +1132,38 @@ func (r *ontologySemanticRepository) CreateSemanticFK(
 		fk.CreatedAt = now
 	}
 	fk.UpdatedAt = now
-	if err := r.db.WithContext(ctx).Create(fk).Error; err != nil {
-		if isOntologyUniqueViolation(err) {
-			return types.ErrOntologySemanticFKConflict
+	if !fk.IsDefaultJoin {
+		if err := r.db.WithContext(ctx).Create(fk).Error; err != nil {
+			if isOntologyUniqueViolation(err) {
+				return types.ErrOntologySemanticFKConflict
+			}
+			return fmt.Errorf("create ontology semantic fk: %w", err)
 		}
-		return fmt.Errorf("create ontology semantic fk: %w", err)
+		return nil
 	}
-	return nil
+
+	// 默认外键创建必须在单事务内获取与挖掘采纳一致的按表对咨询锁，并先清理竞争默认 join 再插入。
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		srcTblID, tgtTblID, err := lookupColumnTablePairInTx(tx, fk.TenantID, fk.DatabaseID, fk.SourceColumnID, fk.TargetColumnID)
+		if err != nil {
+			return err
+		}
+		if srcTblID != "" && tgtTblID != "" {
+			if err := acquireDefaultJoinPairLockInTx(tx, fk.TenantID, fk.DatabaseID, srcTblID, tgtTblID); err != nil {
+				return err
+			}
+			if err := clearCompetingDefaultJoinsInTx(tx, fk.TenantID, fk.DatabaseID, "", srcTblID, tgtTblID, now); err != nil {
+				return err
+			}
+		}
+		if err := tx.Create(fk).Error; err != nil {
+			if isOntologyUniqueViolation(err) {
+				return types.ErrOntologySemanticFKConflict
+			}
+			return fmt.Errorf("create ontology semantic fk: %w", err)
+		}
+		return nil
+	})
 }
 
 func (r *ontologySemanticRepository) UpdateSemanticFK(
@@ -1069,8 +1182,9 @@ func (r *ontologySemanticRepository) UpdateSemanticFK(
 	if tenantID == 0 || dbID == "" || id == "" {
 		return nil, types.ErrOntologyObjectNotFound
 	}
+	now := time.Now().UTC()
 	updates := map[string]any{
-		"updated_at": time.Now().UTC(),
+		"updated_at": now,
 	}
 	if isDefaultJoin != nil {
 		updates["is_default_join"] = *isDefaultJoin
@@ -1085,26 +1199,109 @@ func (r *ontologySemanticRepository) UpdateSemanticFK(
 		}
 	}
 
-	res := r.db.WithContext(ctx).
-		Model(&types.OntologySemanticFK{}).
-		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
-		Updates(updates)
-	if res.Error != nil {
-		return nil, fmt.Errorf("update ontology semantic fk: %w", res.Error)
-	}
-	if res.RowsAffected == 0 {
-		return nil, types.ErrOntologyObjectNotFound
+	settingDefault := isDefaultJoin != nil && *isDefaultJoin && (isRejected == nil || !*isRejected)
+	if !settingDefault {
+		res := r.db.WithContext(ctx).
+			Model(&types.OntologySemanticFK{}).
+			Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+			Updates(updates)
+		if res.Error != nil {
+			return nil, fmt.Errorf("update ontology semantic fk: %w", res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return nil, types.ErrOntologyObjectNotFound
+		}
+
+		var updated types.OntologySemanticFK
+		err := r.db.WithContext(ctx).
+			Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+			First(&updated).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, types.ErrOntologyObjectNotFound
+		}
+		if err != nil {
+			return nil, fmt.Errorf("reload ontology semantic fk after update: %w", err)
+		}
+		return &updated, nil
 	}
 
+	// 置为默认 join 时，按严格无死锁锁序执行：读取不可变列对 -> 查表对 -> 咨询锁 -> 锁定目标 FK -> 清理竞争默认 join -> 更新目标行。
 	var updated types.OntologySemanticFK
-	err := r.db.WithContext(ctx).
-		Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
-		First(&updated).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, types.ErrOntologyObjectNotFound
-	}
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var meta struct {
+			SourceColumnID string `gorm:"column:source_column_id"`
+			TargetColumnID string `gorm:"column:target_column_id"`
+		}
+		findErr := tx.Model(&types.OntologySemanticFK{}).
+			Select("source_column_id", "target_column_id").
+			Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+			First(&meta).Error
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			return types.ErrOntologyObjectNotFound
+		}
+		if findErr != nil {
+			return fmt.Errorf("find semantic fk columns for default join update: %w", findErr)
+		}
+
+		srcTblID, tgtTblID, err := lookupColumnTablePairInTx(tx, tenantID, dbID, meta.SourceColumnID, meta.TargetColumnID)
+		if err != nil {
+			return err
+		}
+		if srcTblID != "" && tgtTblID != "" {
+			if err := acquireDefaultJoinPairLockInTx(tx, tenantID, dbID, srcTblID, tgtTblID); err != nil {
+				return err
+			}
+		}
+
+		var locked types.OntologySemanticFK
+		lockErr := tx.
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+			First(&locked).Error
+		if errors.Is(lockErr, gorm.ErrRecordNotFound) {
+			return types.ErrOntologyObjectNotFound
+		}
+		if lockErr != nil {
+			return fmt.Errorf("lock ontology semantic fk for default join update: %w", lockErr)
+		}
+		if locked.IsRejected && isRejected == nil {
+			return errors.New("cannot set a rejected semantic foreign key as default join")
+		}
+
+		if srcTblID != "" && tgtTblID != "" {
+			if err := clearCompetingDefaultJoinsInTx(tx, tenantID, dbID, id, srcTblID, tgtTblID, now); err != nil {
+				return err
+			}
+		}
+
+		res := tx.Model(&types.OntologySemanticFK{}).
+			Where("id = ? AND tenant_id = ? AND database_id = ?", id, tenantID, dbID).
+			Updates(updates)
+		if res.Error != nil {
+			return fmt.Errorf("update ontology semantic fk: %w", res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return types.ErrOntologyObjectNotFound
+		}
+
+		if isDefaultJoin != nil {
+			locked.IsDefaultJoin = *isDefaultJoin
+		}
+		if certified != nil {
+			locked.Certified = *certified
+		}
+		if isRejected != nil {
+			locked.IsRejected = *isRejected
+			if *isRejected {
+				locked.IsDefaultJoin = false
+			}
+		}
+		locked.UpdatedAt = now
+		updated = locked
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("reload ontology semantic fk after update: %w", err)
+		return nil, err
 	}
 	return &updated, nil
 }

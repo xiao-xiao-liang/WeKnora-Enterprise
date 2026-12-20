@@ -152,6 +152,8 @@ var (
 	ErrOntologyMiningRunNotFound = errors.New("ontology mining run not found")
 	// ErrOntologyMiningCandidateNotFound 表示目标历史 SQL 挖掘候选不存在或不属于当前租户/数据源。
 	ErrOntologyMiningCandidateNotFound = errors.New("ontology mining candidate not found")
+	// ErrOntologyMiningCandidateAlreadyReviewed 表示目标历史 SQL 挖掘候选已被其他请求采纳或拒绝。
+	ErrOntologyMiningCandidateAlreadyReviewed = errors.New("ontology mining candidate has already been reviewed")
 	// ErrOntologyQueryHistoryUnsupported 表示当前数据库方言不支持从源库直接抽取查询历史日志。
 	ErrOntologyQueryHistoryUnsupported = errors.New("query history extraction is not supported for this dialect")
 )
