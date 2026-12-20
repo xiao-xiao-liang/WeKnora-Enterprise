@@ -153,6 +153,34 @@ func (r *handlerTestOntologyDBRepo) UpdateCompileStatus(_ context.Context, tenan
 	return nil
 }
 
+func (r *handlerTestOntologyDBRepo) ListScheduledDatabases(_ context.Context) ([]*types.OntologyDatabase, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]*types.OntologyDatabase, 0)
+	for _, item := range r.items {
+		if item.SyncEnabled && item.SyncCron != "" {
+			cp := *item
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
+func (r *handlerTestOntologyDBRepo) UpdateScheduleState(_ context.Context, tenantID uint64, id string, nextSyncAt *time.Time, lastScheduledAt *time.Time, lastErr string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	existing, ok := r.items[id]
+	if !ok || existing.TenantID != tenantID {
+		return types.ErrOntologyDatabaseNotFound
+	}
+	existing.LastScheduleError = lastErr
+	existing.NextSyncAt = nextSyncAt
+	if lastScheduledAt != nil {
+		existing.LastScheduledCompileAt = lastScheduledAt
+	}
+	return nil
+}
+
 func (r *handlerTestOntologyDBRepo) Delete(_ context.Context, tenantID uint64, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

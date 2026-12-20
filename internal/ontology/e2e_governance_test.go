@@ -50,6 +50,12 @@ func (r *govE2EDBRepoStub) Update(context.Context, *types.OntologyDatabase) erro
 func (r *govE2EDBRepoStub) UpdateCompileStatus(context.Context, uint64, string, string, *time.Time) error {
 	return nil
 }
+func (r *govE2EDBRepoStub) ListScheduledDatabases(context.Context) ([]*types.OntologyDatabase, error) {
+	return nil, nil
+}
+func (r *govE2EDBRepoStub) UpdateScheduleState(context.Context, uint64, string, *time.Time, *time.Time, string) error {
+	return nil
+}
 func (r *govE2EDBRepoStub) Delete(context.Context, uint64, string) error { return nil }
 
 type govE2EDBServiceStub struct {

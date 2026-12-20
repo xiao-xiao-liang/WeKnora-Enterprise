@@ -3,6 +3,7 @@ package types
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -277,4 +278,167 @@ func TestOntologyPhase8PIIAndModelFields(t *testing.T) {
 	require.Equal(t, OntologyPIITypePhone, colDecoded["pii_type"])
 	require.Equal(t, OntologyPIIPolicyMask, colDecoded["pii_policy"])
 	require.Equal(t, true, colDecoded["pii_certified"])
+}
+
+func TestOntologyPhase9DialectsCronAndMiningTypes(t *testing.T) {
+	// P9.1 仅定义 4 个新方言常量；分阶段启用策略要求连接器/护栏就绪前不得放行。
+	require.Equal(t, "doris", OntologyDialectDoris)
+	require.Equal(t, "duckdb", OntologyDialectDuckDB)
+	require.Equal(t, "clickhouse", OntologyDialectClickHouse)
+	require.Equal(t, "mssql", OntologyDialectMSSQL)
+	for _, pendingDialect := range []string{
+		OntologyDialectDoris,
+		OntologyDialectDuckDB,
+		OntologyDialectClickHouse,
+		OntologyDialectMSSQL,
+	} {
+		require.False(t, IsValidOntologyDialect(pendingDialect), "P9.1 must not enable %s yet", pendingDialect)
+	}
+
+	// 合法 Cron 表达式与 IANA 时区
+	for _, tc := range []struct {
+		name string
+		expr string
+		tz   string
+	}{
+		{name: "five fields utc default", expr: "0 2 * * *", tz: ""},
+		{name: "every 15 minutes", expr: "*/15 * * * *", tz: "UTC"},
+		{name: "hourly descriptor", expr: "@hourly", tz: "Asia/Shanghai"},
+		{name: "daily descriptor", expr: "@daily", tz: "America/New_York"},
+		{name: "weekly descriptor", expr: "@weekly", tz: "UTC"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next, err := ValidateOntologySyncCron(tc.expr, tc.tz)
+			require.NoError(t, err)
+			require.True(t, next.After(time.Now().UTC().Add(-time.Second)))
+			require.Equal(t, time.UTC, next.Location())
+		})
+	}
+
+	// 非法 Cron 与高频风暴拦截
+	for _, tc := range []struct {
+		name string
+		expr string
+		tz   string
+	}{
+		{name: "empty expression", expr: "   ", tz: "UTC"},
+		{name: "embedded CRON_TZ prefix", expr: "CRON_TZ=UTC 0 2 * * *", tz: "UTC"},
+		{name: "embedded TZ prefix", expr: "tz=Asia/Shanghai 0 2 * * *", tz: "UTC"},
+		{name: "invalid timezone", expr: "0 2 * * *", tz: "Mars/Olympus"},
+		{name: "every 5 minutes rejected", expr: "*/5 * * * *", tz: "UTC"},
+		{name: "burst minutes rejected", expr: "0,5 * * * *", tz: "UTC"},
+		{name: "every descriptor below min rejected", expr: "@every 10m", tz: "UTC"},
+		{name: "invalid syntax", expr: "not a cron", tz: "UTC"},
+		{name: "never fires date", expr: "0 0 30 2 *", tz: "UTC"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ValidateOntologySyncCron(tc.expr, tc.tz)
+			require.ErrorIs(t, err, ErrOntologyInvalidCron)
+		})
+	}
+
+	// 挖掘枚举校验
+	require.True(t, IsValidOntologyMiningSourceType(OntologyMiningSourceUpload))
+	require.True(t, IsValidOntologyMiningSourceType(OntologyMiningSourceDBStats))
+	require.False(t, IsValidOntologyMiningSourceType("manual"))
+
+	for _, status := range []string{
+		OntologyMiningRunStatusPending,
+		OntologyMiningRunStatusRunning,
+		OntologyMiningRunStatusSucceeded,
+		OntologyMiningRunStatusFailed,
+	} {
+		require.True(t, IsValidOntologyMiningRunStatus(status))
+	}
+	require.False(t, IsValidOntologyMiningRunStatus("canceled"))
+
+	require.True(t, IsValidOntologyMiningCandidateType(OntologyMiningCandidateTypeSemanticFK))
+	require.True(t, IsValidOntologyMiningCandidateType(OntologyMiningCandidateTypeSQLAttribute))
+	require.False(t, IsValidOntologyMiningCandidateType("term"))
+
+	for _, status := range []string{
+		OntologyMiningCandidateStatusPending,
+		OntologyMiningCandidateStatusAccepted,
+		OntologyMiningCandidateStatusRejected,
+	} {
+		require.True(t, IsValidOntologyMiningCandidateStatus(status))
+	}
+	require.False(t, IsValidOntologyMiningCandidateStatus("ignored"))
+
+	// 哨兵错误唯一性与非空校验
+	phase9Errs := []error{
+		ErrOntologyInvalidCron,
+		ErrOntologyMiningRunNotFound,
+		ErrOntologyMiningCandidateNotFound,
+		ErrOntologyQueryHistoryUnsupported,
+	}
+	seen := make(map[string]struct{}, len(phase9Errs))
+	for _, err := range phase9Errs {
+		require.NotNil(t, err)
+		require.NotEmpty(t, err.Error())
+		_, dup := seen[err.Error()]
+		require.False(t, dup)
+		seen[err.Error()] = struct{}{}
+	}
+
+	// 表名与 JSON 序列化
+	require.Equal(t, "ont_query_history_runs", OntologyQueryHistoryRun{}.TableName())
+	require.Equal(t, "ont_mining_candidates", OntologyMiningCandidate{}.TableName())
+
+	nextAt := time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)
+	db := OntologyDatabase{
+		ID:                     "db-9",
+		SyncEnabled:            true,
+		SyncCron:               "0 2 * * *",
+		SyncTimezone:           "Asia/Shanghai",
+		NextSyncAt:             &nextAt,
+		LastScheduledCompileAt: &nextAt,
+		LastScheduleError:      "transient error",
+	}
+	dbRaw, err := json.Marshal(db)
+	require.NoError(t, err)
+	var dbDecoded map[string]any
+	require.NoError(t, json.Unmarshal(dbRaw, &dbDecoded))
+	require.Equal(t, true, dbDecoded["sync_enabled"])
+	require.Equal(t, "0 2 * * *", dbDecoded["sync_cron"])
+	require.Equal(t, "Asia/Shanghai", dbDecoded["sync_timezone"])
+	require.Equal(t, "transient error", dbDecoded["last_schedule_error"])
+
+	run := OntologyQueryHistoryRun{
+		ID:               "run-1",
+		TenantID:         1,
+		DatabaseID:       "db-9",
+		SourceType:       OntologyMiningSourceUpload,
+		Status:           OntologyMiningRunStatusSucceeded,
+		TotalQueries:     20,
+		ParsedQueries:    18,
+		FKCandidates:     2,
+		MetricCandidates: 3,
+	}
+	runRaw, err := json.Marshal(run)
+	require.NoError(t, err)
+	var runDecoded map[string]any
+	require.NoError(t, json.Unmarshal(runRaw, &runDecoded))
+	require.Equal(t, OntologyMiningSourceUpload, runDecoded["source_type"])
+	require.Equal(t, float64(18), runDecoded["parsed_queries"])
+
+	cand := OntologyMiningCandidate{
+		ID:                "cand-1",
+		TenantID:          1,
+		DatabaseID:        "db-9",
+		RunID:             "run-1",
+		CandidateType:     OntologyMiningCandidateTypeSQLAttribute,
+		Fingerprint:       "abc123",
+		Status:            OntologyMiningCandidateStatusPending,
+		Payload:           JSONMap{"name": "gmv"},
+		Frequency:         7,
+		SampleSQLRedacted: "SELECT SUM(amount) FROM orders WHERE status = ?",
+	}
+	candRaw, err := json.Marshal(cand)
+	require.NoError(t, err)
+	var candDecoded map[string]any
+	require.NoError(t, json.Unmarshal(candRaw, &candDecoded))
+	require.Equal(t, "abc123", candDecoded["fingerprint"])
+	require.Equal(t, float64(7), candDecoded["frequency"])
+	require.Equal(t, "SELECT SUM(amount) FROM orders WHERE status = ?", candDecoded["sample_sql_redacted"])
 }

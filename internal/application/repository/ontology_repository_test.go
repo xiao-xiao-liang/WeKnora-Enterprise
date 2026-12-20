@@ -63,6 +63,9 @@ func TestOntologyDatabaseRepository_LiteDegradation(t *testing.T) {
 			require.ErrorIs(t, err, types.ErrOntologyUnavailable)
 			require.ErrorIs(t, repo.Update(ctx, &types.OntologyDatabase{ID: "db-1", TenantID: 1}), types.ErrOntologyUnavailable)
 			require.ErrorIs(t, repo.UpdateCompileStatus(ctx, 1, "db-1", types.OntologyCompileStatusRunning, nil), types.ErrOntologyUnavailable)
+			_, err = repo.ListScheduledDatabases(ctx)
+			require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+			require.ErrorIs(t, repo.UpdateScheduleState(ctx, 1, "db-1", nil, nil, ""), types.ErrOntologyUnavailable)
 			require.ErrorIs(t, repo.Delete(ctx, 1, "db-1"), types.ErrOntologyUnavailable)
 		})
 	}
@@ -211,13 +214,34 @@ func TestOntologyDatabaseRepository_PostgresCRUDAndTenantIsolation(t *testing.T)
 	require.Len(t, items, 1)
 
 	// Update 携带 tenant_id 且受 RowsAffected==0 保护
-	mock.ExpectExec(`UPDATE "ont_databases" SET .* WHERE id = \$16 AND tenant_id = \$17`).
+	mock.ExpectExec(`UPDATE "ont_databases" SET .* WHERE id = \$21 AND tenant_id = \$22`).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	require.NoError(t, repo.Update(ctx, entity))
 
-	mock.ExpectExec(`UPDATE "ont_databases" SET .* WHERE id = \$16 AND tenant_id = \$17`).
+	mock.ExpectExec(`UPDATE "ont_databases" SET .* WHERE id = \$21 AND tenant_id = \$22`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	require.ErrorIs(t, repo.Update(ctx, entity), types.ErrOntologyDatabaseNotFound)
+
+	// ListScheduledDatabases 仅查询已启用且表达式非空的库
+	mock.ExpectQuery(`SELECT \* FROM "ont_databases" WHERE sync_enabled = \$1 AND sync_cron <> '' ORDER BY created_at ASC, id ASC`).
+		WithArgs(true).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "sync_enabled", "sync_cron"}).
+			AddRow("db-1", uint64(100), true, "0 2 * * *"))
+	scheduled, err := repo.ListScheduledDatabases(ctx)
+	require.NoError(t, err)
+	require.Len(t, scheduled, 1)
+	require.Equal(t, "db-1", scheduled[0].ID)
+
+	// UpdateScheduleState 携带 tenant_id 与 RowsAffected==0 保护
+	nextRun := time.Now().UTC().Add(time.Hour)
+	lastRun := time.Now().UTC()
+	mock.ExpectExec(`UPDATE "ont_databases" SET .* WHERE id = \$5 AND tenant_id = \$6`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, repo.UpdateScheduleState(ctx, 100, "db-1", &nextRun, &lastRun, ""))
+
+	mock.ExpectExec(`UPDATE "ont_databases" SET .* WHERE id = \$3 AND tenant_id = \$4`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	require.ErrorIs(t, repo.UpdateScheduleState(ctx, 200, "db-1", nil, nil, "err"), types.ErrOntologyDatabaseNotFound)
 
 	// UpdateCompileStatus 校验与更新
 	require.Error(t, repo.UpdateCompileStatus(ctx, 100, "db-1", "invalid", nil))
@@ -1125,4 +1149,212 @@ func TestOntologyGovernanceRepositories_PostgresOperations(t *testing.T) {
 
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+}
+
+func TestOntologyMiningRepository_LiteDegradation(t *testing.T) {
+	ctx := context.Background()
+	sqliteDB := newOntologySQLiteDB(t)
+
+	for _, tc := range []struct {
+		name string
+		db   *gorm.DB
+	}{
+		{name: "nil db", db: nil},
+		{name: "sqlite db", db: sqliteDB},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := NewOntologyMiningRepository(tc.db)
+			require.False(t, repo.IsAvailable())
+
+			require.ErrorIs(t, repo.CreateRun(ctx, &types.OntologyQueryHistoryRun{
+				ID: "r-1", TenantID: 1, DatabaseID: "db-1",
+				SourceType: types.OntologyMiningSourceUpload, Status: types.OntologyMiningRunStatusPending,
+			}), types.ErrOntologyUnavailable)
+			_, err := repo.GetRunByID(ctx, 1, "db-1", "r-1")
+			require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+			require.ErrorIs(t, repo.UpdateRun(ctx, &types.OntologyQueryHistoryRun{
+				ID: "r-1", TenantID: 1, DatabaseID: "db-1", Status: types.OntologyMiningRunStatusRunning,
+			}), types.ErrOntologyUnavailable)
+			_, _, err = repo.ListRuns(ctx, 1, "db-1", 1, 20)
+			require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+			require.ErrorIs(t, repo.UpsertCandidate(ctx, &types.OntologyMiningCandidate{
+				ID: "c-1", TenantID: 1, DatabaseID: "db-1", RunID: "r-1",
+				CandidateType: types.OntologyMiningCandidateTypeSemanticFK, Fingerprint: "fp-1",
+			}), types.ErrOntologyUnavailable)
+			_, err = repo.GetCandidateByID(ctx, 1, "db-1", "c-1")
+			require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+			_, _, err = repo.ListCandidates(ctx, 1, "db-1", "", "", 1, 20)
+			require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+			_, err = repo.UpdateCandidateReview(ctx, 1, "db-1", "c-1", types.OntologyMiningCandidateStatusAccepted, "u-1", "", "obj-1", time.Now())
+			require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+		})
+	}
+}
+
+func TestOntologyMiningRepository_PostgresOperations(t *testing.T) {
+	ctx := context.Background()
+	db, mock := newOntologyPostgresMockDB(t)
+	repo := NewOntologyMiningRepository(db)
+	require.True(t, repo.IsAvailable())
+
+	// CreateRun（nil Stats 必须初始化为空 map 防止写 NULL）
+	run := &types.OntologyQueryHistoryRun{
+		ID:         "run-1",
+		TenantID:   42,
+		DatabaseID: "db-1",
+		SourceType: types.OntologyMiningSourceUpload,
+		Status:     types.OntologyMiningRunStatusPending,
+	}
+	mock.ExpectQuery(`INSERT INTO "ont_query_history_runs"`).
+		WillReturnRows(sqlmock.NewRows([]string{"stats"}).AddRow(`{}`))
+	require.NoError(t, repo.CreateRun(ctx, run))
+	require.NotNil(t, run.Stats)
+
+	// Invalid enum rejected before DB call
+	require.Error(t, repo.CreateRun(ctx, &types.OntologyQueryHistoryRun{
+		ID: "run-bad", TenantID: 42, DatabaseID: "db-1",
+		SourceType: "invalid", Status: types.OntologyMiningRunStatusPending,
+	}))
+
+	// GetRunByID 命中与跨租户/跨库 NotFound
+	mock.ExpectQuery(`SELECT \* FROM "ont_query_history_runs" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3`).
+		WithArgs("run-1", uint64(42), "db-1", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "source_type", "status"}).
+			AddRow("run-1", uint64(42), "db-1", "upload", "pending"))
+	gotRun, err := repo.GetRunByID(ctx, 42, "db-1", "run-1")
+	require.NoError(t, err)
+	require.Equal(t, "run-1", gotRun.ID)
+
+	mock.ExpectQuery(`SELECT \* FROM "ont_query_history_runs" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3`).
+		WithArgs("run-1", uint64(99), "db-1", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	_, err = repo.GetRunByID(ctx, 99, "db-1", "run-1")
+	require.ErrorIs(t, err, types.ErrOntologyMiningRunNotFound)
+
+	// UpdateRun 携带 tenant_id 与 database_id
+	run.Status = types.OntologyMiningRunStatusSucceeded
+	run.TotalQueries = 12
+	run.ParsedQueries = 10
+	mock.ExpectExec(`UPDATE "ont_query_history_runs" SET .* WHERE id = \$11 AND tenant_id = \$12 AND database_id = \$13`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, repo.UpdateRun(ctx, run))
+
+	mock.ExpectExec(`UPDATE "ont_query_history_runs" SET .* WHERE id = \$11 AND tenant_id = \$12 AND database_id = \$13`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	require.ErrorIs(t, repo.UpdateRun(ctx, run), types.ErrOntologyMiningRunNotFound)
+
+	// ListRuns 分页查询
+	mock.ExpectQuery(`SELECT count\(\*\) FROM "ont_query_history_runs" WHERE tenant_id = \$1 AND database_id = \$2`).
+		WithArgs(uint64(42), "db-1").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectQuery(`SELECT \* FROM "ont_query_history_runs" WHERE tenant_id = \$1 AND database_id = \$2 ORDER BY created_at DESC, id DESC LIMIT \$3`).
+		WithArgs(uint64(42), "db-1", 10).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "status"}).
+			AddRow("run-1", uint64(42), "db-1", "succeeded"))
+	runs, totalRuns, err := repo.ListRuns(ctx, 42, "db-1", 1, 10)
+	require.NoError(t, err)
+	require.Equal(t, 1, totalRuns)
+	require.Len(t, runs, 1)
+
+	// UpsertCandidate 初始状态限制：禁止直接以 accepted/rejected 或非法状态插入，且不触发任何 SQL
+	for _, badStatus := range []string{
+		types.OntologyMiningCandidateStatusAccepted,
+		types.OntologyMiningCandidateStatusRejected,
+		"unknown",
+	} {
+		err := repo.UpsertCandidate(ctx, &types.OntologyMiningCandidate{
+			ID:            "cand-bad-status",
+			TenantID:      42,
+			DatabaseID:    "db-1",
+			RunID:         "run-1",
+			CandidateType: types.OntologyMiningCandidateTypeSemanticFK,
+			Fingerprint:   "fp-orders-users",
+			Status:        badStatus,
+		})
+		require.Error(t, err, "expected status %q to be rejected", badStatus)
+		require.Contains(t, err.Error(), "pending")
+	}
+
+	// UpsertCandidate 归属校验：跨租户/跨库 run_id 直接返回 ErrOntologyMiningRunNotFound，不触发 INSERT
+	badOwnerCand := &types.OntologyMiningCandidate{
+		ID:            "cand-bad-owner",
+		TenantID:      99,
+		DatabaseID:    "db-1",
+		RunID:         "run-1",
+		CandidateType: types.OntologyMiningCandidateTypeSemanticFK,
+		Fingerprint:   "fp-orders-users",
+	}
+	mock.ExpectQuery(`SELECT "id" FROM "ont_query_history_runs" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3`).
+		WithArgs("run-1", uint64(99), "db-1", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	require.ErrorIs(t, repo.UpsertCandidate(ctx, badOwnerCand), types.ErrOntologyMiningRunNotFound)
+
+	// UpsertCandidate 先校验 run 归属，再以 ON CONFLICT ... DO UPDATE ... WHERE 限定同租户且 status = 'pending'
+	cand := &types.OntologyMiningCandidate{
+		ID:                "cand-1",
+		TenantID:          42,
+		DatabaseID:        "db-1",
+		RunID:             "run-1",
+		CandidateType:     types.OntologyMiningCandidateTypeSemanticFK,
+		Fingerprint:       "fp-orders-users",
+		SampleSQLRedacted: "SELECT * FROM orders o JOIN users u ON o.user_id = u.id",
+	}
+	mock.ExpectQuery(`SELECT "id" FROM "ont_query_history_runs" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3`).
+		WithArgs("run-1", uint64(42), "db-1", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("run-1"))
+	mock.ExpectQuery(`INSERT INTO "ont_mining_candidates".*ON CONFLICT \("database_id","candidate_type","fingerprint"\) DO UPDATE SET.*"run_id"="excluded"\."run_id".*WHERE ont_mining_candidates\.tenant_id = EXCLUDED\.tenant_id AND ont_mining_candidates\.status = \$`).
+		WillReturnRows(sqlmock.NewRows([]string{"payload"}).AddRow(`{}`))
+	require.NoError(t, repo.UpsertCandidate(ctx, cand))
+	require.Equal(t, types.OntologyMiningCandidateStatusPending, cand.Status)
+	require.NotNil(t, cand.Payload)
+	require.Equal(t, 1, cand.Frequency)
+
+	// GetCandidateByID 跨库返回 NotFound
+	mock.ExpectQuery(`SELECT \* FROM "ont_mining_candidates" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3`).
+		WithArgs("cand-1", uint64(42), "db-other", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	_, err = repo.GetCandidateByID(ctx, 42, "db-other", "cand-1")
+	require.ErrorIs(t, err, types.ErrOntologyMiningCandidateNotFound)
+
+	// ListCandidates 筛选与分页
+	mock.ExpectQuery(`SELECT count\(\*\) FROM "ont_mining_candidates" WHERE \(tenant_id = \$1 AND database_id = \$2\) AND status = \$3 AND candidate_type = \$4`).
+		WithArgs(uint64(42), "db-1", "pending", "semantic_fk").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectQuery(`SELECT \* FROM "ont_mining_candidates" WHERE \(tenant_id = \$1 AND database_id = \$2\) AND status = \$3 AND candidate_type = \$4 ORDER BY frequency DESC, created_at DESC, id DESC LIMIT \$5`).
+		WithArgs(uint64(42), "db-1", "pending", "semantic_fk", 20).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "candidate_type", "status", "frequency"}).
+			AddRow("cand-1", uint64(42), "db-1", "semantic_fk", "pending", 5))
+	cands, totalCands, err := repo.ListCandidates(ctx, 42, "db-1", "pending", "semantic_fk", 1, 20)
+	require.NoError(t, err)
+	require.Equal(t, 1, totalCands)
+	require.Len(t, cands, 1)
+
+	// ListCandidates 非法筛选值拦截
+	_, _, err = repo.ListCandidates(ctx, 42, "db-1", "bad-status", "", 1, 20)
+	require.Error(t, err)
+
+	// UpdateCandidateReview 非法状态拦截
+	_, err = repo.UpdateCandidateReview(ctx, 42, "db-1", "cand-1", "pending", "admin-1", "", "", time.Now())
+	require.Error(t, err)
+
+	// UpdateCandidateReview 采纳并重载
+	reviewedAt := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	mock.ExpectExec(`UPDATE "ont_mining_candidates" SET .* WHERE id = \$7 AND tenant_id = \$8 AND database_id = \$9`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(`SELECT \* FROM "ont_mining_candidates" WHERE id = \$1 AND tenant_id = \$2 AND database_id = \$3`).
+		WithArgs("cand-1", uint64(42), "db-1", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "database_id", "status", "reviewed_by", "accepted_object_id"}).
+			AddRow("cand-1", uint64(42), "db-1", "accepted", "admin-1", "sfk-1"))
+	reviewed, err := repo.UpdateCandidateReview(ctx, 42, "db-1", "cand-1", types.OntologyMiningCandidateStatusAccepted, "admin-1", "", "sfk-1", reviewedAt)
+	require.NoError(t, err)
+	require.Equal(t, types.OntologyMiningCandidateStatusAccepted, reviewed.Status)
+	require.Equal(t, "sfk-1", reviewed.AcceptedObjectID)
+
+	// UpdateCandidateReview 拒绝跨租户未命中返回 NotFound
+	mock.ExpectExec(`UPDATE "ont_mining_candidates" SET .* WHERE id = \$7 AND tenant_id = \$8 AND database_id = \$9`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	_, err = repo.UpdateCandidateReview(ctx, 99, "db-1", "cand-1", types.OntologyMiningCandidateStatusRejected, "admin-2", "noise", "", reviewedAt)
+	require.ErrorIs(t, err, types.ErrOntologyMiningCandidateNotFound)
+
+	require.NoError(t, mock.ExpectationsWereMet())
 }

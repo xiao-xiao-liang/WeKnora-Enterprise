@@ -103,6 +103,11 @@ func (s *ontologyDatabaseService) CreateDatabase(
 		return nil, err
 	}
 
+	syncCron, syncTimezone, nextSyncAt, err := resolveOntologySyncSchedule(input.SyncEnabled, input.SyncCron, input.SyncTimezone)
+	if err != nil {
+		return nil, err
+	}
+
 	id := uuid.NewString()
 	ciphertext, err := sealOntologyPassword(tenantID, id, input.Password)
 	if err != nil {
@@ -128,6 +133,10 @@ func (s *ontologyDatabaseService) CreateDatabase(
 		RerankModelID:        rerankModelID,
 		Description:          strings.TrimSpace(input.Description),
 		CompileStatus:        types.OntologyCompileStatusIdle,
+		SyncEnabled:          input.SyncEnabled,
+		SyncCron:             syncCron,
+		SyncTimezone:         syncTimezone,
+		NextSyncAt:           nextSyncAt,
 		CreatedBy:            strings.TrimSpace(input.CreatedBy),
 		CreatedAt:            now,
 		UpdatedAt:            now,
@@ -238,6 +247,29 @@ func (s *ontologyDatabaseService) UpdateDatabase(
 	}
 	if input.Description != nil {
 		updated.Description = strings.TrimSpace(*input.Description)
+	}
+	scheduleChanged := false
+	if input.SyncEnabled != nil {
+		updated.SyncEnabled = *input.SyncEnabled
+		scheduleChanged = true
+	}
+	if input.SyncCron != nil {
+		updated.SyncCron = *input.SyncCron
+		scheduleChanged = true
+	}
+	if input.SyncTimezone != nil {
+		updated.SyncTimezone = *input.SyncTimezone
+		scheduleChanged = true
+	}
+	if scheduleChanged {
+		syncCron, syncTimezone, nextSyncAt, schedErr := resolveOntologySyncSchedule(updated.SyncEnabled, updated.SyncCron, updated.SyncTimezone)
+		if schedErr != nil {
+			return nil, schedErr
+		}
+		updated.SyncCron = syncCron
+		updated.SyncTimezone = syncTimezone
+		updated.NextSyncAt = nextSyncAt
+		updated.LastScheduleError = ""
 	}
 
 	connCfg := connector.ConnectionConfig{
@@ -689,6 +721,29 @@ func normalizeSchemaWhitelistInput(schemas []string) []string {
 	return out
 }
 
+func resolveOntologySyncSchedule(enabled bool, cronExpr, timezone string) (string, string, *time.Time, error) {
+	trimmedCron := strings.TrimSpace(cronExpr)
+	tz := strings.TrimSpace(timezone)
+	if tz == "" {
+		tz = "UTC"
+	}
+	if enabled {
+		nextRun, err := types.ValidateOntologySyncCron(trimmedCron, tz)
+		if err != nil {
+			return "", "", nil, apperrors.NewBadRequestError(err.Error())
+		}
+		return trimmedCron, tz, &nextRun, nil
+	}
+	if trimmedCron != "" {
+		if _, err := types.ValidateOntologySyncCron(trimmedCron, tz); err != nil {
+			return "", "", nil, apperrors.NewBadRequestError(err.Error())
+		}
+	} else if _, err := time.LoadLocation(tz); err != nil {
+		return "", "", nil, apperrors.NewBadRequestError(fmt.Errorf("%w: unknown timezone %q: %v", types.ErrOntologyInvalidCron, tz, err).Error())
+	}
+	return trimmedCron, tz, nil, nil
+}
+
 func toOntologyDatabaseDTO(db *types.OntologyDatabase) *interfaces.OntologyDatabaseDTO {
 	if db == nil {
 		return nil
@@ -696,26 +751,32 @@ func toOntologyDatabaseDTO(db *types.OntologyDatabase) *interfaces.OntologyDatab
 	whitelist := make([]string, len(db.SchemaWhitelist))
 	copy(whitelist, db.SchemaWhitelist)
 	return &interfaces.OntologyDatabaseDTO{
-		ID:               db.ID,
-		TenantID:         db.TenantID,
-		Name:             db.Name,
-		Dialect:          db.Dialect,
-		Host:             db.Host,
-		Port:             db.Port,
-		DatabaseName:     db.DatabaseName,
-		Username:         db.Username,
-		HasPassword:      db.ConnectionCiphertext != "",
-		SSLMode:          db.SSLMode,
-		SchemaWhitelist:  whitelist,
-		ChatModelID:      db.ChatModelID,
-		FastChatModelID:  db.FastChatModelID,
-		EmbeddingModelID: db.EmbeddingModelID,
-		RerankModelID:    db.RerankModelID,
-		Description:      db.Description,
-		CompileStatus:    db.CompileStatus,
-		LastCompiledAt:   db.LastCompiledAt,
-		CreatedBy:        db.CreatedBy,
-		CreatedAt:        db.CreatedAt,
-		UpdatedAt:        db.UpdatedAt,
+		ID:                     db.ID,
+		TenantID:               db.TenantID,
+		Name:                   db.Name,
+		Dialect:                db.Dialect,
+		Host:                   db.Host,
+		Port:                   db.Port,
+		DatabaseName:           db.DatabaseName,
+		Username:               db.Username,
+		HasPassword:            db.ConnectionCiphertext != "",
+		SSLMode:                db.SSLMode,
+		SchemaWhitelist:        whitelist,
+		ChatModelID:            db.ChatModelID,
+		FastChatModelID:        db.FastChatModelID,
+		EmbeddingModelID:       db.EmbeddingModelID,
+		RerankModelID:          db.RerankModelID,
+		Description:            db.Description,
+		CompileStatus:          db.CompileStatus,
+		LastCompiledAt:         db.LastCompiledAt,
+		SyncEnabled:            db.SyncEnabled,
+		SyncCron:               db.SyncCron,
+		SyncTimezone:           db.SyncTimezone,
+		NextSyncAt:             db.NextSyncAt,
+		LastScheduledCompileAt: db.LastScheduledCompileAt,
+		LastScheduleError:      db.LastScheduleError,
+		CreatedBy:              db.CreatedBy,
+		CreatedAt:              db.CreatedAt,
+		UpdatedAt:              db.UpdatedAt,
 	}
 }

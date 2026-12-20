@@ -128,6 +128,11 @@ func (r *ontologyDatabaseRepository) Update(ctx context.Context, db *types.Ontol
 			"embedding_model_id",
 			"rerank_model_id",
 			"description",
+			"sync_enabled",
+			"sync_cron",
+			"sync_timezone",
+			"next_sync_at",
+			"last_schedule_error",
 			"updated_at",
 		).
 		Updates(db)
@@ -173,6 +178,57 @@ func (r *ontologyDatabaseRepository) UpdateCompileStatus(
 		Updates(updates)
 	if res.Error != nil {
 		return fmt.Errorf("update ontology database compile status: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return types.ErrOntologyDatabaseNotFound
+	}
+	return nil
+}
+
+func (r *ontologyDatabaseRepository) ListScheduledDatabases(ctx context.Context) ([]*types.OntologyDatabase, error) {
+	if !r.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	var items []*types.OntologyDatabase
+	if err := r.db.WithContext(ctx).
+		Where("sync_enabled = ? AND sync_cron <> ''", true).
+		Order("created_at ASC, id ASC").
+		Find(&items).Error; err != nil {
+		return nil, fmt.Errorf("list scheduled ontology databases: %w", err)
+	}
+	return items, nil
+}
+
+func (r *ontologyDatabaseRepository) UpdateScheduleState(
+	ctx context.Context,
+	tenantID uint64,
+	id string,
+	nextSyncAt *time.Time,
+	lastScheduledAt *time.Time,
+	lastErr string,
+) error {
+	if !r.IsAvailable() {
+		return types.ErrOntologyUnavailable
+	}
+	if tenantID == 0 || strings.TrimSpace(id) == "" {
+		return types.ErrOntologyDatabaseNotFound
+	}
+	updates := map[string]any{
+		"last_schedule_error": lastErr,
+		"updated_at":          time.Now().UTC(),
+	}
+	if nextSyncAt != nil {
+		updates["next_sync_at"] = nextSyncAt.UTC()
+	}
+	if lastScheduledAt != nil {
+		updates["last_scheduled_compile_at"] = lastScheduledAt.UTC()
+	}
+	res := r.db.WithContext(ctx).
+		Model(&types.OntologyDatabase{}).
+		Where("id = ? AND tenant_id = ?", id, tenantID).
+		Updates(updates)
+	if res.Error != nil {
+		return fmt.Errorf("update ontology database schedule state: %w", res.Error)
 	}
 	if res.RowsAffected == 0 {
 		return types.ErrOntologyDatabaseNotFound

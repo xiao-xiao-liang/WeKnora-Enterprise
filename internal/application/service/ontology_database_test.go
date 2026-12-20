@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/ontology/connector"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -126,6 +127,44 @@ func (r *stubOntologyDBRepo) UpdateCompileStatus(_ context.Context, tenantID uin
 	}
 	existing.CompileStatus = status
 	existing.LastCompiledAt = lastCompiledAt
+	return nil
+}
+
+func (r *stubOntologyDBRepo) ListScheduledDatabases(_ context.Context) ([]*types.OntologyDatabase, error) {
+	if !r.available {
+		return nil, types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]*types.OntologyDatabase, 0)
+	for _, item := range r.items {
+		if item.SyncEnabled && item.SyncCron != "" {
+			copyItem := *item
+			out = append(out, &copyItem)
+		}
+	}
+	return out, nil
+}
+
+func (r *stubOntologyDBRepo) UpdateScheduleState(_ context.Context, tenantID uint64, id string, nextSyncAt *time.Time, lastScheduledAt *time.Time, lastErr string) error {
+	if !r.available {
+		return types.ErrOntologyUnavailable
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	existing, ok := r.items[id]
+	if !ok || existing.TenantID != tenantID {
+		return types.ErrOntologyDatabaseNotFound
+	}
+	existing.LastScheduleError = lastErr
+	if nextSyncAt != nil {
+		cp := nextSyncAt.UTC()
+		existing.NextSyncAt = &cp
+	}
+	if lastScheduledAt != nil {
+		cp := lastScheduledAt.UTC()
+		existing.LastScheduledCompileAt = &cp
+	}
 	return nil
 }
 
@@ -638,4 +677,100 @@ func TestOntologyDatabaseService_LiteDegradation(t *testing.T) {
 	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
 	_, err = svc.OpenConnector(ctx, 1, "id")
 	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+}
+
+func TestOntologyDatabaseService_ScheduleValidationAndUpdates(t *testing.T) {
+	ctx := context.Background()
+	setTestAESKey(t, "0123456789abcdef0123456789abcdef")
+
+	repo := newStubOntologyDBRepo(true)
+	svc := newOntologyDatabaseServiceWithFactory(repo, nil, nil)
+
+	// 1. 启用调度但 cron 为空/高频/非法时区均返回 400
+	for _, tc := range []struct {
+		name string
+		cron string
+		tz   string
+	}{
+		{name: "empty cron", cron: "", tz: "UTC"},
+		{name: "high frequency cron", cron: "*/5 * * * *", tz: "UTC"},
+		{name: "invalid timezone", cron: "0 2 * * *", tz: "Invalid/Zone"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := svc.CreateDatabase(ctx, 10, &interfaces.OntologyDatabaseCreateInput{
+				Name:         "bad-sched-" + tc.name,
+				Dialect:      "postgres",
+				Host:         "db.example.com",
+				DatabaseName: "analytics",
+				Username:     "ro",
+				SyncEnabled:  true,
+				SyncCron:     tc.cron,
+				SyncTimezone: tc.tz,
+			})
+			require.Error(t, err)
+			appErr, ok := apperrors.IsAppError(err)
+			require.True(t, ok, "expected AppError, got %T: %v", err, err)
+			require.Equal(t, 400, appErr.HTTPCode)
+		})
+	}
+
+	// 2. 创建合法调度数据库应计算初始 next_sync_at 并默认 UTC
+	created, err := svc.CreateDatabase(ctx, 10, &interfaces.OntologyDatabaseCreateInput{
+		Name:         "scheduled-pg",
+		Dialect:      "postgres",
+		Host:         "db.example.com",
+		DatabaseName: "analytics",
+		Username:     "ro",
+		SyncEnabled:  true,
+		SyncCron:     "0 2 * * *",
+	})
+	require.NoError(t, err)
+	require.True(t, created.SyncEnabled)
+	require.Equal(t, "0 2 * * *", created.SyncCron)
+	require.Equal(t, "UTC", created.SyncTimezone)
+	require.NotNil(t, created.NextSyncAt)
+
+	// 模拟运行产生错误后仅更新描述：必须保留既有调度状态与错误记录
+	repo.items[created.ID].LastScheduleError = "previous transient error"
+	newDesc := "desc only update"
+	preserved, err := svc.UpdateDatabase(ctx, 10, created.ID, &interfaces.OntologyDatabaseUpdateInput{
+		Description: &newDesc,
+	})
+	require.NoError(t, err)
+	require.True(t, preserved.SyncEnabled)
+	require.Equal(t, "0 2 * * *", preserved.SyncCron)
+	require.Equal(t, created.NextSyncAt, preserved.NextSyncAt)
+	require.Equal(t, "previous transient error", preserved.LastScheduleError)
+
+	// 3. 更新为跨时区合法 Cron：重新计算 next_sync_at 并清空 last_schedule_error
+	newCron := "@hourly"
+	newTZ := "Asia/Shanghai"
+	updated, err := svc.UpdateDatabase(ctx, 10, created.ID, &interfaces.OntologyDatabaseUpdateInput{
+		SyncCron:     &newCron,
+		SyncTimezone: &newTZ,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "@hourly", updated.SyncCron)
+	require.Equal(t, "Asia/Shanghai", updated.SyncTimezone)
+	require.NotNil(t, updated.NextSyncAt)
+	require.Equal(t, "", updated.LastScheduleError)
+
+	// 4. 更新传入非法 Cron 返回 400
+	badCron := "* * * * *"
+	_, err = svc.UpdateDatabase(ctx, 10, created.ID, &interfaces.OntologyDatabaseUpdateInput{
+		SyncCron: &badCron,
+	})
+	require.Error(t, err)
+	appErr, ok := apperrors.IsAppError(err)
+	require.True(t, ok)
+	require.Equal(t, 400, appErr.HTTPCode)
+
+	// 5. 关闭调度应清空 next_sync_at
+	disabled := false
+	turnedOff, err := svc.UpdateDatabase(ctx, 10, created.ID, &interfaces.OntologyDatabaseUpdateInput{
+		SyncEnabled: &disabled,
+	})
+	require.NoError(t, err)
+	require.False(t, turnedOff.SyncEnabled)
+	require.Nil(t, turnedOff.NextSyncAt)
 }

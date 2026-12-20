@@ -25,6 +25,9 @@ type OntologyDatabaseCreateInput struct {
 	EmbeddingModelID string   `json:"embedding_model_id"`
 	RerankModelID    string   `json:"rerank_model_id"`
 	Description      string   `json:"description"`
+	SyncEnabled      bool     `json:"sync_enabled"`
+	SyncCron         string   `json:"sync_cron"`
+	SyncTimezone     string   `json:"sync_timezone"`
 	CreatedBy        string   `json:"created_by"`
 }
 
@@ -45,6 +48,9 @@ type OntologyDatabaseUpdateInput struct {
 	EmbeddingModelID *string   `json:"embedding_model_id"`
 	RerankModelID    *string   `json:"rerank_model_id"`
 	Description      *string   `json:"description"`
+	SyncEnabled      *bool     `json:"sync_enabled"`
+	SyncCron         *string   `json:"sync_cron"`
+	SyncTimezone     *string   `json:"sync_timezone"`
 }
 
 // OntologyConnectionTestInput 描述未持久化连接配置的即时连通性测试请求。
@@ -84,11 +90,17 @@ type OntologyDatabaseDTO struct {
 	EmbeddingModelID string     `json:"embedding_model_id"`
 	RerankModelID    string     `json:"rerank_model_id"`
 	Description      string     `json:"description"`
-	CompileStatus    string     `json:"compile_status"`
-	LastCompiledAt   *time.Time `json:"last_compiled_at,omitempty"`
-	CreatedBy        string     `json:"created_by"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
+	CompileStatus          string     `json:"compile_status"`
+	LastCompiledAt         *time.Time `json:"last_compiled_at,omitempty"`
+	SyncEnabled            bool       `json:"sync_enabled"`
+	SyncCron               string     `json:"sync_cron"`
+	SyncTimezone           string     `json:"sync_timezone"`
+	NextSyncAt             *time.Time `json:"next_sync_at,omitempty"`
+	LastScheduledCompileAt *time.Time `json:"last_scheduled_compile_at,omitempty"`
+	LastScheduleError      string     `json:"last_schedule_error"`
+	CreatedBy              string     `json:"created_by"`
+	CreatedAt              time.Time  `json:"created_at"`
+	UpdatedAt              time.Time  `json:"updated_at"`
 }
 
 // OntologyDatabaseRepository 定义外部业务数据库配置持久化接口。
@@ -100,7 +112,22 @@ type OntologyDatabaseRepository interface {
 	List(ctx context.Context, tenantID uint64) ([]*types.OntologyDatabase, error)
 	Update(ctx context.Context, db *types.OntologyDatabase) error
 	UpdateCompileStatus(ctx context.Context, tenantID uint64, id, status string, lastCompiledAt *time.Time) error
+	ListScheduledDatabases(ctx context.Context) ([]*types.OntologyDatabase, error)
+	UpdateScheduleState(ctx context.Context, tenantID uint64, id string, nextSyncAt *time.Time, lastScheduledAt *time.Time, lastErr string) error
 	Delete(ctx context.Context, tenantID uint64, id string) error
+}
+
+// OntologyMiningRepository 定义历史 SQL 挖掘运行记录与待审核候选持久化接口。
+type OntologyMiningRepository interface {
+	IsAvailable() bool
+	CreateRun(ctx context.Context, run *types.OntologyQueryHistoryRun) error
+	GetRunByID(ctx context.Context, tenantID uint64, databaseID, runID string) (*types.OntologyQueryHistoryRun, error)
+	UpdateRun(ctx context.Context, run *types.OntologyQueryHistoryRun) error
+	ListRuns(ctx context.Context, tenantID uint64, databaseID string, page, pageSize int) ([]*types.OntologyQueryHistoryRun, int, error)
+	UpsertCandidate(ctx context.Context, candidate *types.OntologyMiningCandidate) error
+	GetCandidateByID(ctx context.Context, tenantID uint64, databaseID, candidateID string) (*types.OntologyMiningCandidate, error)
+	ListCandidates(ctx context.Context, tenantID uint64, databaseID, status, candidateType string, page, pageSize int) ([]*types.OntologyMiningCandidate, int, error)
+	UpdateCandidateReview(ctx context.Context, tenantID uint64, databaseID, candidateID, status, reviewedBy, rejectReason, acceptedObjectID string, reviewedAt time.Time) (*types.OntologyMiningCandidate, error)
 }
 
 // OntologyCatalogRepository 定义物理目录（Schema/表/列/外键）与编译运行记录持久化接口。
