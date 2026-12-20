@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/logger"
@@ -28,8 +29,9 @@ func NewAsynqInspector(redisClient *redis.Client) *asynq.Inspector {
 // swallowed so the cancel API still returns success even when Redis is
 // flaky.
 type asynqTaskInspector struct {
-	inspector *asynq.Inspector
-	redis     redis.UniversalClient
+	inspector                 *asynq.Inspector
+	redis                     redis.UniversalClient
+	beforeInspectSnapshotTask func(index int, taskID string)
 }
 
 // NewAsynqTaskInspector returns a TaskInspector wrapping the given
@@ -259,6 +261,120 @@ func (a *asynqTaskInspector) HasQueuedDeleteTasksForKnowledge(
 			if a.queueStateHasMatch(ctx, queue, state.name, state.list, matcher) {
 				return true, nil
 			}
+		}
+	}
+	return false, nil
+}
+
+// snapshotLiveOntologyQueueTaskIDsScript 原子抓取 ontology 队列四个活跃状态的任务 ID，
+// 四个键共享同一个 hash tag {ontology}，兼容 Redis Cluster 且不会在单次脚本执行中被并发出队打断。
+var snapshotLiveOntologyQueueTaskIDsScript = redis.NewScript(`
+local out = {}
+local pending = redis.call("LRANGE", KEYS[1], 0, -1)
+for i = 1, #pending do out[#out + 1] = pending[i] end
+local active = redis.call("LRANGE", KEYS[2], 0, -1)
+for i = 1, #active do out[#out + 1] = active[i] end
+local scheduled = redis.call("ZRANGE", KEYS[3], 0, -1)
+for i = 1, #scheduled do out[#out + 1] = scheduled[i] end
+local retry = redis.call("ZRANGE", KEYS[4], 0, -1)
+for i = 1, #retry do out[#out + 1] = retry[i] end
+return out
+`)
+
+func isLiveAsynqTaskState(state asynq.TaskState) bool {
+	switch state {
+	case asynq.TaskStatePending, asynq.TaskStateScheduled, asynq.TaskStateRetry, asynq.TaskStateActive:
+		return true
+	default:
+		return false
+	}
+}
+
+// matchesOntologyCompileRun 识别指定 run_id 的 ontology:compile 任务。
+func matchesOntologyCompileRun(taskType string, payload []byte, runID string) bool {
+	if taskType != types.TypeOntologyCompile || runID == "" {
+		return false
+	}
+	var probe struct {
+		RunID string `json:"run_id"`
+	}
+	if err := json.Unmarshal(payload, &probe); err != nil {
+		return false
+	}
+	return strings.TrimSpace(probe.RunID) == runID
+}
+
+// HasLiveOntologyCompileTask 检查指定 runID 的 ontology:compile 任务是否仍存活于
+// types.QueueOntology 队列的 pending / active / scheduled / retry 任一状态。
+// - 若传入 taskID，执行 O(1) GetTaskInfo 直查（不受队列消费移位影响）；
+// - 若未传入 taskID，使用单次 Redis Lua 原子快照抓取全部活跃任务 ID 再逐一校验，避免分页偏移漏检；
+// - 后端异常或上下文取消时一律返回 (false, err)（fail-closed）。
+func (a *asynqTaskInspector) HasLiveOntologyCompileTask(
+	ctx context.Context, runID, taskID string,
+) (bool, error) {
+	if a == nil || a.inspector == nil {
+		return false, errors.New("asynq inspector is not configured")
+	}
+	targetRunID := strings.TrimSpace(runID)
+	if targetRunID == "" {
+		return false, nil
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+
+	if targetTaskID := strings.TrimSpace(taskID); targetTaskID != "" {
+		info, err := a.inspector.GetTaskInfo(types.QueueOntology, targetTaskID)
+		if err != nil {
+			if errors.Is(err, asynq.ErrTaskNotFound) || isAsynqQueueNotFound(err) {
+				return false, nil
+			}
+			return false, fmt.Errorf("inspect task %s in queue %s: %w", targetTaskID, types.QueueOntology, err)
+		}
+		return info != nil && isLiveAsynqTaskState(info.State) && matchesOntologyCompileRun(info.Type, info.Payload, targetRunID), nil
+	}
+
+	if a.redis == nil {
+		return false, errors.New("redis client is not configured for atomic queue snapshot")
+	}
+	pendingKey, _ := runtimeTaskStateKey(types.QueueOntology, types.RuntimeTaskPending)
+	activeKey, _ := runtimeTaskStateKey(types.QueueOntology, types.RuntimeTaskActive)
+	scheduledKey, _ := runtimeTaskStateKey(types.QueueOntology, types.RuntimeTaskScheduled)
+	retryKey, _ := runtimeTaskStateKey(types.QueueOntology, types.RuntimeTaskRetry)
+	taskIDs, err := snapshotLiveOntologyQueueTaskIDsScript.Run(
+		ctx, a.redis, []string{pendingKey, activeKey, scheduledKey, retryKey},
+	).StringSlice()
+	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			return false, nil
+		}
+		return false, fmt.Errorf("snapshot live tasks in queue %s: %w", types.QueueOntology, err)
+	}
+
+	seen := make(map[string]struct{}, len(taskIDs))
+	for i, id := range taskIDs {
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		if a.beforeInspectSnapshotTask != nil {
+			a.beforeInspectSnapshotTask(i, id)
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		info, err := a.inspector.GetTaskInfo(types.QueueOntology, id)
+		if err != nil {
+			if errors.Is(err, asynq.ErrTaskNotFound) || isAsynqQueueNotFound(err) {
+				continue
+			}
+			return false, fmt.Errorf("inspect snapshot task %s in queue %s: %w", id, types.QueueOntology, err)
+		}
+		if info != nil && isLiveAsynqTaskState(info.State) && matchesOntologyCompileRun(info.Type, info.Payload, targetRunID) {
+			return true, nil
 		}
 	}
 	return false, nil

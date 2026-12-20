@@ -129,3 +129,15 @@ type RuntimeTaskInspector interface {
 	// semantics of deleting archived records one by one.
 	PurgeArchivedRuntimeTasks(ctx context.Context, queue string) (deleted int, supported bool, err error)
 }
+
+// OntologyCompileTaskInspector 提供离线本体编译任务的队列存活探针，
+// 用于恢复过期 pending 编译记录前确认队列中已无对应待执行/执行中任务。
+// 与 RuntimeTaskInspector 一样独立于 TaskInspector，Lite 模式及未启用 Redis 时不实现该接口（fail-closed）。
+type OntologyCompileTaskInspector interface {
+	// HasLiveOntologyCompileTask 检查指定 runID 的 ontology:compile 任务是否仍存活于
+	// scheduled / retry / pending / active 任一状态。
+	// 提供 taskID 时直接执行 O(1) 按 ID 精确查询；未提供 taskID 时执行单次 Redis Lua 原子快照，
+	// 避免多页偏移扫描在 Worker 并发消费移位时漏检存活任务。
+	// 后端异常或上下文取消时必须返回 (false, err)，调用方据此保持保守不取消。
+	HasLiveOntologyCompileTask(ctx context.Context, runID, taskID string) (bool, error)
+}

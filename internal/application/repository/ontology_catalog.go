@@ -413,6 +413,238 @@ func (r *ontologyCatalogRepository) TryStartCompilationRun(ctx context.Context, 
 	})
 }
 
+// CancelPendingCompilationRun 在单个数据库事务内原子取消指定的未启动 pending 编译记录（started_at IS NULL），
+// 并在确认无其他活跃编译且库仍为 pending 时恢复数据库状态，避免取消与认领/恢复分裂。
+// 返回值表示目标运行记录是否确实从 pending 被取消。
+func (r *ontologyCatalogRepository) CancelPendingCompilationRun(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, runID, reason string,
+) (bool, error) {
+	if !r.IsAvailable() {
+		return false, types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	id := strings.TrimSpace(runID)
+	if tenantID == 0 || dbID == "" || id == "" {
+		return false, errors.New("ontology compilation run id, tenant_id and database_id are required")
+	}
+
+	canceled := false
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var dbRow struct {
+			ID             string     `gorm:"column:id"`
+			CompileStatus  string     `gorm:"column:compile_status"`
+			LastCompiledAt *time.Time `gorm:"column:last_compiled_at"`
+		}
+		err := tx.Table(types.OntologyDatabase{}.TableName()).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "compile_status", "last_compiled_at").
+			Where("id = ? AND tenant_id = ?", dbID, tenantID).
+			First(&dbRow).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return types.ErrOntologyDatabaseNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("lock ontology database for cancel: %w", err)
+		}
+
+		now := time.Now().UTC()
+		res := tx.Model(&types.OntologyCompilationRun{}).
+			Where("id = ? AND tenant_id = ? AND database_id = ? AND status = ? AND started_at IS NULL",
+				id, tenantID, dbID, types.OntologyCompileStatusPending).
+			Updates(map[string]any{
+				"status":        types.OntologyCompileStatusCanceled,
+				"error_message": reason,
+				"finished_at":   now,
+				"updated_at":    now,
+			})
+		if res.Error != nil {
+			return fmt.Errorf("cancel pending ontology compilation run: %w", res.Error)
+		}
+		canceled = res.RowsAffected > 0
+
+		var activeCount int64
+		if err := tx.Model(&types.OntologyCompilationRun{}).
+			Where("tenant_id = ? AND database_id = ? AND status IN ?", tenantID, dbID, []string{
+				types.OntologyCompileStatusPending,
+				types.OntologyCompileStatusRunning,
+			}).
+			Count(&activeCount).Error; err != nil {
+			return fmt.Errorf("check active ontology compilation runs after cancel: %w", err)
+		}
+		if activeCount > 0 || dbRow.CompileStatus != types.OntologyCompileStatusPending {
+			return nil
+		}
+
+		restoreStatus := types.OntologyCompileStatusIdle
+		if dbRow.LastCompiledAt != nil {
+			restoreStatus = types.OntologyCompileStatusSucceeded
+		}
+		if err := tx.Model(&types.OntologyDatabase{}).
+			Where("id = ? AND tenant_id = ?", dbID, tenantID).
+			Updates(map[string]any{
+				"compile_status": restoreStatus,
+				"updated_at":     now,
+			}).Error; err != nil {
+			return fmt.Errorf("restore ontology database compile status after cancel: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return canceled, nil
+}
+
+// ClaimPendingCompilationRun 在单个数据库事务内以 ont_databases FOR UPDATE 行锁与恢复事务互斥，
+// 原子将未启动的 pending 编译记录转换为 running 并同步数据库 compile_status='running'。
+// 若记录已被取消、已启动或不存在则返回 (false, nil) 且不修改 ont_databases，防止 Worker 复活已取消记录。
+func (r *ontologyCatalogRepository) ClaimPendingCompilationRun(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID, runID string,
+	startedAt time.Time,
+) (bool, error) {
+	if !r.IsAvailable() {
+		return false, types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	id := strings.TrimSpace(runID)
+	if tenantID == 0 || dbID == "" || id == "" {
+		return false, errors.New("ontology compilation run id, tenant_id and database_id are required")
+	}
+	if startedAt.IsZero() {
+		startedAt = time.Now().UTC()
+	} else {
+		startedAt = startedAt.UTC()
+	}
+
+	claimed := false
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var dbRow struct {
+			ID string `gorm:"column:id"`
+		}
+		err := tx.Table(types.OntologyDatabase{}.TableName()).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id").
+			Where("id = ? AND tenant_id = ?", dbID, tenantID).
+			First(&dbRow).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return types.ErrOntologyDatabaseNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("lock ontology database for claim: %w", err)
+		}
+
+		res := tx.Model(&types.OntologyCompilationRun{}).
+			Where("id = ? AND tenant_id = ? AND database_id = ? AND status = ? AND started_at IS NULL",
+				id, tenantID, dbID, types.OntologyCompileStatusPending).
+			Updates(map[string]any{
+				"status":        types.OntologyCompileStatusRunning,
+				"stage":         types.OntologyCompileStageIngest,
+				"progress":      0,
+				"error_message": "",
+				"started_at":    startedAt,
+				"finished_at":   nil,
+				"updated_at":    startedAt,
+			})
+		if res.Error != nil {
+			return fmt.Errorf("claim pending ontology compilation run: %w", res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return nil
+		}
+
+		if err := tx.Model(&types.OntologyDatabase{}).
+			Where("id = ? AND tenant_id = ?", dbID, tenantID).
+			Updates(map[string]any{
+				"compile_status": types.OntologyCompileStatusRunning,
+				"updated_at":     startedAt,
+			}).Error; err != nil {
+			return fmt.Errorf("update ontology database compile status to running: %w", err)
+		}
+		claimed = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return claimed, nil
+}
+
+// RestoreOrphanedPendingDatabaseStatus 在单个数据库事务内锁库行检查是否仍存在活跃编译；
+// 当没有任何 pending/running 运行记录且数据库仍停留在 pending 时（孤儿状态），原子恢复为 succeeded/idle。
+func (r *ontologyCatalogRepository) RestoreOrphanedPendingDatabaseStatus(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID string,
+) (bool, error) {
+	if !r.IsAvailable() {
+		return false, types.ErrOntologyUnavailable
+	}
+	dbID := strings.TrimSpace(databaseID)
+	if tenantID == 0 || dbID == "" {
+		return false, nil
+	}
+
+	restored := false
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var dbRow struct {
+			ID             string     `gorm:"column:id"`
+			CompileStatus  string     `gorm:"column:compile_status"`
+			LastCompiledAt *time.Time `gorm:"column:last_compiled_at"`
+		}
+		err := tx.Table(types.OntologyDatabase{}.TableName()).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "compile_status", "last_compiled_at").
+			Where("id = ? AND tenant_id = ?", dbID, tenantID).
+			First(&dbRow).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("lock ontology database for orphaned pending recovery: %w", err)
+		}
+		if dbRow.CompileStatus != types.OntologyCompileStatusPending {
+			return nil
+		}
+
+		var activeCount int64
+		if err := tx.Model(&types.OntologyCompilationRun{}).
+			Where("tenant_id = ? AND database_id = ? AND status IN ?", tenantID, dbID, []string{
+				types.OntologyCompileStatusPending,
+				types.OntologyCompileStatusRunning,
+			}).
+			Count(&activeCount).Error; err != nil {
+			return fmt.Errorf("check active ontology compilation runs during orphaned recovery: %w", err)
+		}
+		if activeCount > 0 {
+			return nil
+		}
+
+		now := time.Now().UTC()
+		restoreStatus := types.OntologyCompileStatusIdle
+		if dbRow.LastCompiledAt != nil {
+			restoreStatus = types.OntologyCompileStatusSucceeded
+		}
+		if err := tx.Model(&types.OntologyDatabase{}).
+			Where("id = ? AND tenant_id = ?", dbID, tenantID).
+			Updates(map[string]any{
+				"compile_status": restoreStatus,
+				"updated_at":     now,
+			}).Error; err != nil {
+			return fmt.Errorf("restore orphaned ontology database compile status: %w", err)
+		}
+		restored = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return restored, nil
+}
+
 func (r *ontologyCatalogRepository) CreateCompilationRun(ctx context.Context, run *types.OntologyCompilationRun) error {
 	if !r.IsAvailable() {
 		return types.ErrOntologyUnavailable

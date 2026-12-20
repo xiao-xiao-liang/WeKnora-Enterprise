@@ -75,6 +75,12 @@ func (s *stubOntologyDBService) UpdateDatabase(ctx context.Context, tenantID uin
 	return s.updateFn(ctx, tenantID, id, input)
 }
 
+func (s *stubOntologyDBService) UpdateDatabaseSchedule(context.Context, uint64, string, *interfaces.OntologyScheduleUpdateInput) (*interfaces.OntologyDatabaseDTO, error) {
+	return nil, nil
+}
+
+func (s *stubOntologyDBService) SetSyncScheduler(interfaces.OntologySyncScheduler) {}
+
 func (s *stubOntologyDBService) DeleteDatabase(ctx context.Context, tenantID uint64, id string) error {
 	return s.deleteFn(ctx, tenantID, id)
 }

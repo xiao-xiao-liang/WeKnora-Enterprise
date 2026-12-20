@@ -276,9 +276,26 @@ func DefaultPIIPolicyForType(piiType string) string {
 	}
 }
 
+// ValidateOntologySyncTimezone 校验定时增量编译时区为显式 IANA 时区。
+// 禁止宿主相关的 "Local" 时区，避免多实例本地时区不一致导致去重失效。
+func ValidateOntologySyncTimezone(timezone string) (string, *time.Location, error) {
+	tz := strings.TrimSpace(timezone)
+	if tz == "" {
+		tz = "UTC"
+	}
+	if strings.EqualFold(tz, "local") {
+		return "", nil, fmt.Errorf("%w: timezone %q is not allowed; specify an explicit IANA timezone such as UTC or Asia/Shanghai", ErrOntologyInvalidCron, tz)
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: unknown timezone %q: %v", ErrOntologyInvalidCron, tz, err)
+	}
+	return tz, loc, nil
+}
+
 // ValidateOntologySyncCron 校验定时增量编译 Cron 表达式与 IANA 时区，并计算下次 UTC 执行时间。
 // 支持标准 5 字段语法及 @hourly/@daily/@weekly 等描述符；禁止在表达式内嵌入 CRON_TZ=/TZ= 前缀，
-// 且相邻两次触发间隔必须不小于 OntologySyncMinInterval（15 分钟）。
+// 禁止相对间隔 @every 与宿主相关 Local 时区，且相邻两次触发间隔必须不小于 OntologySyncMinInterval（15 分钟）。
 func ValidateOntologySyncCron(expr, timezone string) (time.Time, error) {
 	trimmedExpr := strings.TrimSpace(expr)
 	if trimmedExpr == "" {
@@ -288,14 +305,13 @@ func ValidateOntologySyncCron(expr, timezone string) (time.Time, error) {
 	if strings.HasPrefix(upperExpr, "CRON_TZ=") || strings.HasPrefix(upperExpr, "TZ=") {
 		return time.Time{}, fmt.Errorf("%w: specify timezone via sync_timezone instead of TZ prefix", ErrOntologyInvalidCron)
 	}
-
-	tz := strings.TrimSpace(timezone)
-	if tz == "" {
-		tz = "UTC"
+	if strings.HasPrefix(upperExpr, "@EVERY") {
+		return time.Time{}, fmt.Errorf("%w: relative @every expressions are not supported; use a fixed wall-clock cron expression or descriptor such as @hourly/@daily/@weekly", ErrOntologyInvalidCron)
 	}
-	loc, err := time.LoadLocation(tz)
+
+	_, loc, err := ValidateOntologySyncTimezone(timezone)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("%w: unknown timezone %q: %v", ErrOntologyInvalidCron, tz, err)
+		return time.Time{}, err
 	}
 
 	sched, err := ontologySyncCronParser.Parse(trimmedExpr)

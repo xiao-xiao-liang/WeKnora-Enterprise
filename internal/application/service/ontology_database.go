@@ -8,9 +8,11 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/ontology/connector"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -30,6 +32,9 @@ type ontologyDatabaseService struct {
 	repo             interfaces.OntologyDatabaseRepository
 	modelRepo        interfaces.ModelRepository
 	connectorFactory connectorFactoryFunc
+
+	schedulerMu sync.RWMutex
+	scheduler   interfaces.OntologySyncScheduler
 }
 
 // NewOntologyDatabaseService 创建外部业务数据源管理服务实例。
@@ -57,6 +62,18 @@ func newOntologyDatabaseServiceWithFactory(
 
 func (s *ontologyDatabaseService) IsAvailable() bool {
 	return s != nil && s.repo != nil && s.repo.IsAvailable()
+}
+
+func (s *ontologyDatabaseService) SetSyncScheduler(scheduler interfaces.OntologySyncScheduler) {
+	s.schedulerMu.Lock()
+	defer s.schedulerMu.Unlock()
+	s.scheduler = scheduler
+}
+
+func (s *ontologyDatabaseService) getSyncScheduler() interfaces.OntologySyncScheduler {
+	s.schedulerMu.RLock()
+	defer s.schedulerMu.RUnlock()
+	return s.scheduler
 }
 
 func (s *ontologyDatabaseService) CreateDatabase(
@@ -144,6 +161,14 @@ func (s *ontologyDatabaseService) CreateDatabase(
 
 	if err := s.repo.Create(ctx, entity); err != nil {
 		return nil, err
+	}
+	if entity.SyncEnabled {
+		if sched := s.getSyncScheduler(); sched != nil {
+			if schedErr := sched.UpsertSchedule(entity); schedErr != nil {
+				logger.Warnf(ctx, "[OntologyDatabase] failed to register schedule for new db=%s: %s",
+					entity.ID, redactOntologySecrets(schedErr.Error()))
+			}
+		}
 	}
 	return toOntologyDatabaseDTO(entity), nil
 }
@@ -305,6 +330,60 @@ func (s *ontologyDatabaseService) UpdateDatabase(
 	if err := s.repo.Update(ctx, &updated); err != nil {
 		return nil, err
 	}
+	if scheduleChanged {
+		if sched := s.getSyncScheduler(); sched != nil {
+			if schedErr := sched.UpsertSchedule(&updated); schedErr != nil {
+				logger.Warnf(ctx, "[OntologyDatabase] failed to reload schedule for db=%s: %s",
+					updated.ID, redactOntologySecrets(schedErr.Error()))
+			}
+		}
+	}
+	return toOntologyDatabaseDTO(&updated), nil
+}
+
+func (s *ontologyDatabaseService) UpdateDatabaseSchedule(
+	ctx context.Context,
+	tenantID uint64,
+	id string,
+	input *interfaces.OntologyScheduleUpdateInput,
+) (*interfaces.OntologyDatabaseDTO, error) {
+	if !s.IsAvailable() {
+		return nil, types.ErrOntologyUnavailable
+	}
+	if tenantID == 0 {
+		return nil, apperrors.NewUnauthorizedError("workspace context is required")
+	}
+	if input == nil {
+		return nil, apperrors.NewBadRequestError("schedule update payload is required")
+	}
+
+	existing, err := s.repo.GetByID(ctx, tenantID, strings.TrimSpace(id))
+	if err != nil {
+		return nil, err
+	}
+
+	syncCron, syncTimezone, nextSyncAt, err := resolveOntologySyncSchedule(input.SyncEnabled, input.SyncCron, input.SyncTimezone)
+	if err != nil {
+		return nil, err
+	}
+
+	updated := *existing
+	updated.SyncEnabled = input.SyncEnabled
+	updated.SyncCron = syncCron
+	updated.SyncTimezone = syncTimezone
+	updated.NextSyncAt = nextSyncAt
+	updated.LastScheduleError = ""
+	updated.UpdatedAt = time.Now().UTC()
+
+	if err := s.repo.Update(ctx, &updated); err != nil {
+		return nil, err
+	}
+	if sched := s.getSyncScheduler(); sched != nil {
+		if schedErr := sched.UpsertSchedule(&updated); schedErr != nil {
+			logger.Warnf(ctx, "[OntologyDatabase] failed to reload schedule for db=%s: %s",
+				updated.ID, redactOntologySecrets(schedErr.Error()))
+		}
+	}
 	return toOntologyDatabaseDTO(&updated), nil
 }
 
@@ -315,7 +394,14 @@ func (s *ontologyDatabaseService) DeleteDatabase(ctx context.Context, tenantID u
 	if tenantID == 0 {
 		return apperrors.NewUnauthorizedError("workspace context is required")
 	}
-	return s.repo.Delete(ctx, tenantID, strings.TrimSpace(id))
+	trimmedID := strings.TrimSpace(id)
+	if err := s.repo.Delete(ctx, tenantID, trimmedID); err != nil {
+		return err
+	}
+	if sched := s.getSyncScheduler(); sched != nil {
+		sched.RemoveSchedule(trimmedID)
+	}
+	return nil
 }
 
 func (s *ontologyDatabaseService) TestConnection(
@@ -738,8 +824,8 @@ func resolveOntologySyncSchedule(enabled bool, cronExpr, timezone string) (strin
 		if _, err := types.ValidateOntologySyncCron(trimmedCron, tz); err != nil {
 			return "", "", nil, apperrors.NewBadRequestError(err.Error())
 		}
-	} else if _, err := time.LoadLocation(tz); err != nil {
-		return "", "", nil, apperrors.NewBadRequestError(fmt.Errorf("%w: unknown timezone %q: %v", types.ErrOntologyInvalidCron, tz, err).Error())
+	} else if _, _, err := types.ValidateOntologySyncTimezone(tz); err != nil {
+		return "", "", nil, apperrors.NewBadRequestError(err.Error())
 	}
 	return trimmedCron, tz, nil, nil
 }

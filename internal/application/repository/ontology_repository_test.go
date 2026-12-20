@@ -491,6 +491,182 @@ func TestOntologyCatalogRepository_TryStartCompilationRun_AtomicLocking(t *testi
 	})
 }
 
+func TestOntologyCatalogRepository_CancelAndRecoverStalePending(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("Lite mode degrades safely", func(t *testing.T) {
+		repo := NewOntologyCatalogRepository(newOntologySQLiteDB(t)).(*ontologyCatalogRepository)
+		_, err := repo.CancelPendingCompilationRun(ctx, 1, "db-1", "run-1", "dedup")
+		require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+		_, err = repo.ClaimPendingCompilationRun(ctx, 1, "db-1", "run-1", time.Now().UTC())
+		require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+		_, err = repo.RestoreOrphanedPendingDatabaseStatus(ctx, 1, "db-1")
+		require.ErrorIs(t, err, types.ErrOntologyUnavailable)
+	})
+
+	t.Run("CancelPendingCompilationRun atomically cancels unstarted run and restores database status", func(t *testing.T) {
+		db, mock := newOntologyPostgresMockDB(t)
+		repo := NewOntologyCatalogRepository(db).(*ontologyCatalogRepository)
+		lastCompiled := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT "id","compile_status","last_compiled_at" FROM "ont_databases" WHERE id = \$1 AND tenant_id = \$2 ORDER BY "ont_databases"\."id" LIMIT \$3 FOR UPDATE`).
+			WithArgs("db-1", uint64(42), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "compile_status", "last_compiled_at"}).
+				AddRow("db-1", types.OntologyCompileStatusPending, lastCompiled))
+		mock.ExpectExec(`UPDATE "ont_compilation_runs" SET .* WHERE id = \$5 AND tenant_id = \$6 AND database_id = \$7 AND status = \$8 AND started_at IS NULL`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT count\(\*\) FROM "ont_compilation_runs" WHERE tenant_id = \$1 AND database_id = \$2 AND status IN \(\$3,\$4\)`).
+			WithArgs(uint64(42), "db-1", types.OntologyCompileStatusPending, types.OntologyCompileStatusRunning).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+		mock.ExpectExec(`UPDATE "ont_databases" SET .* WHERE id = \$3 AND tenant_id = \$4`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		canceled, err := repo.CancelPendingCompilationRun(ctx, 42, "db-1", "run-1", "deduplicated")
+		require.NoError(t, err)
+		require.True(t, canceled)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("CancelPendingCompilationRun keeps database status when sibling run is active", func(t *testing.T) {
+		db, mock := newOntologyPostgresMockDB(t)
+		repo := NewOntologyCatalogRepository(db).(*ontologyCatalogRepository)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT "id","compile_status","last_compiled_at" FROM "ont_databases" WHERE id = \$1 AND tenant_id = \$2 ORDER BY "ont_databases"\."id" LIMIT \$3 FOR UPDATE`).
+			WithArgs("db-1", uint64(42), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "compile_status", "last_compiled_at"}).
+				AddRow("db-1", types.OntologyCompileStatusPending, nil))
+		mock.ExpectExec(`UPDATE "ont_compilation_runs" SET .* WHERE id = \$5 AND tenant_id = \$6 AND database_id = \$7 AND status = \$8 AND started_at IS NULL`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT count\(\*\) FROM "ont_compilation_runs" WHERE tenant_id = \$1 AND database_id = \$2 AND status IN \(\$3,\$4\)`).
+			WithArgs(uint64(42), "db-1", types.OntologyCompileStatusPending, types.OntologyCompileStatusRunning).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+		mock.ExpectCommit()
+
+		canceled, err := repo.CancelPendingCompilationRun(ctx, 42, "db-1", "run-1", "deduplicated")
+		require.NoError(t, err)
+		require.True(t, canceled)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("CancelPendingCompilationRun returns false when run was already claimed", func(t *testing.T) {
+		db, mock := newOntologyPostgresMockDB(t)
+		repo := NewOntologyCatalogRepository(db).(*ontologyCatalogRepository)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT "id","compile_status","last_compiled_at" FROM "ont_databases" WHERE id = \$1 AND tenant_id = \$2 ORDER BY "ont_databases"\."id" LIMIT \$3 FOR UPDATE`).
+			WithArgs("db-1", uint64(42), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "compile_status", "last_compiled_at"}).
+				AddRow("db-1", types.OntologyCompileStatusRunning, nil))
+		mock.ExpectExec(`UPDATE "ont_compilation_runs" SET .* WHERE id = \$5 AND tenant_id = \$6 AND database_id = \$7 AND status = \$8 AND started_at IS NULL`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(`SELECT count\(\*\) FROM "ont_compilation_runs" WHERE tenant_id = \$1 AND database_id = \$2 AND status IN \(\$3,\$4\)`).
+			WithArgs(uint64(42), "db-1", types.OntologyCompileStatusPending, types.OntologyCompileStatusRunning).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+		mock.ExpectCommit()
+
+		canceled, err := repo.CancelPendingCompilationRun(ctx, 42, "db-1", "run-1", "recovered stale pending compilation run")
+		require.NoError(t, err)
+		require.False(t, canceled)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("ClaimPendingCompilationRun transitions pending run and database to running", func(t *testing.T) {
+		db, mock := newOntologyPostgresMockDB(t)
+		repo := NewOntologyCatalogRepository(db).(*ontologyCatalogRepository)
+		startedAt := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT "id" FROM "ont_databases" WHERE id = \$1 AND tenant_id = \$2 ORDER BY "ont_databases"\."id" LIMIT \$3 FOR UPDATE`).
+			WithArgs("db-1", uint64(42), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("db-1"))
+		mock.ExpectExec(`UPDATE "ont_compilation_runs" SET .* WHERE id = \$8 AND tenant_id = \$9 AND database_id = \$10 AND status = \$11 AND started_at IS NULL`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`UPDATE "ont_databases" SET .* WHERE id = \$3 AND tenant_id = \$4`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		claimed, err := repo.ClaimPendingCompilationRun(ctx, 42, "db-1", "run-1", startedAt)
+		require.NoError(t, err)
+		require.True(t, claimed)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("ClaimPendingCompilationRun refuses canceled run without touching database status", func(t *testing.T) {
+		db, mock := newOntologyPostgresMockDB(t)
+		repo := NewOntologyCatalogRepository(db).(*ontologyCatalogRepository)
+		startedAt := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT "id" FROM "ont_databases" WHERE id = \$1 AND tenant_id = \$2 ORDER BY "ont_databases"\."id" LIMIT \$3 FOR UPDATE`).
+			WithArgs("db-1", uint64(42), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("db-1"))
+		mock.ExpectExec(`UPDATE "ont_compilation_runs" SET .* WHERE id = \$8 AND tenant_id = \$9 AND database_id = \$10 AND status = \$11 AND started_at IS NULL`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectCommit()
+
+		claimed, err := repo.ClaimPendingCompilationRun(ctx, 42, "db-1", "run-1", startedAt)
+		require.NoError(t, err)
+		require.False(t, claimed)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("ClaimPendingCompilationRun returns not found when database is missing", func(t *testing.T) {
+		db, mock := newOntologyPostgresMockDB(t)
+		repo := NewOntologyCatalogRepository(db).(*ontologyCatalogRepository)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT "id" FROM "ont_databases" WHERE id = \$1 AND tenant_id = \$2 ORDER BY "ont_databases"\."id" LIMIT \$3 FOR UPDATE`).
+			WithArgs("db-1", uint64(42), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		mock.ExpectRollback()
+
+		claimed, err := repo.ClaimPendingCompilationRun(ctx, 42, "db-1", "run-1", time.Now().UTC())
+		require.ErrorIs(t, err, types.ErrOntologyDatabaseNotFound)
+		require.False(t, claimed)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("RestoreOrphanedPendingDatabaseStatus restores only when no active run exists", func(t *testing.T) {
+		db, mock := newOntologyPostgresMockDB(t)
+		repo := NewOntologyCatalogRepository(db).(*ontologyCatalogRepository)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT "id","compile_status","last_compiled_at" FROM "ont_databases" WHERE id = \$1 AND tenant_id = \$2 ORDER BY "ont_databases"\."id" LIMIT \$3 FOR UPDATE`).
+			WithArgs("db-1", uint64(42), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "compile_status", "last_compiled_at"}).
+				AddRow("db-1", types.OntologyCompileStatusPending, nil))
+		mock.ExpectQuery(`SELECT count\(\*\) FROM "ont_compilation_runs" WHERE tenant_id = \$1 AND database_id = \$2 AND status IN \(\$3,\$4\)`).
+			WithArgs(uint64(42), "db-1", types.OntologyCompileStatusPending, types.OntologyCompileStatusRunning).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+		mock.ExpectExec(`UPDATE "ont_databases" SET .* WHERE id = \$3 AND tenant_id = \$4`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		restored, err := repo.RestoreOrphanedPendingDatabaseStatus(ctx, 42, "db-1")
+		require.NoError(t, err)
+		require.True(t, restored)
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT "id","compile_status","last_compiled_at" FROM "ont_databases" WHERE id = \$1 AND tenant_id = \$2 ORDER BY "ont_databases"\."id" LIMIT \$3 FOR UPDATE`).
+			WithArgs("db-1", uint64(42), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "compile_status", "last_compiled_at"}).
+				AddRow("db-1", types.OntologyCompileStatusPending, nil))
+		mock.ExpectQuery(`SELECT count\(\*\) FROM "ont_compilation_runs" WHERE tenant_id = \$1 AND database_id = \$2 AND status IN \(\$3,\$4\)`).
+			WithArgs(uint64(42), "db-1", types.OntologyCompileStatusPending, types.OntologyCompileStatusRunning).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+		mock.ExpectCommit()
+
+		restored, err = repo.RestoreOrphanedPendingDatabaseStatus(ctx, 42, "db-1")
+		require.NoError(t, err)
+		require.False(t, restored)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
 func TestOntologySemanticRepository_LiteDegradation(t *testing.T) {
 	ctx := context.Background()
 	sqliteDB := newOntologySQLiteDB(t)

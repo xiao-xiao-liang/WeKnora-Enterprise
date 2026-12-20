@@ -53,6 +53,13 @@ type OntologyDatabaseUpdateInput struct {
 	SyncTimezone     *string   `json:"sync_timezone"`
 }
 
+// OntologyScheduleUpdateInput 描述独立更新数据源定时增量编译调度配置的入参。
+type OntologyScheduleUpdateInput struct {
+	SyncEnabled  bool   `json:"sync_enabled"`
+	SyncCron     string `json:"sync_cron"`
+	SyncTimezone string `json:"sync_timezone"`
+}
+
 // OntologyConnectionTestInput 描述未持久化连接配置的即时连通性测试请求。
 type OntologyConnectionTestInput struct {
 	Dialect      string `json:"dialect"`
@@ -173,11 +180,24 @@ type OntologyDatabaseService interface {
 	GetDatabase(ctx context.Context, tenantID uint64, id string) (*OntologyDatabaseDTO, error)
 	ListDatabases(ctx context.Context, tenantID uint64) ([]*OntologyDatabaseDTO, error)
 	UpdateDatabase(ctx context.Context, tenantID uint64, id string, input *OntologyDatabaseUpdateInput) (*OntologyDatabaseDTO, error)
+	UpdateDatabaseSchedule(ctx context.Context, tenantID uint64, id string, input *OntologyScheduleUpdateInput) (*OntologyDatabaseDTO, error)
+	SetSyncScheduler(scheduler OntologySyncScheduler)
 	DeleteDatabase(ctx context.Context, tenantID uint64, id string) error
 	TestConnection(ctx context.Context, input *OntologyConnectionTestInput) (*OntologyConnectionTestResult, error)
 	TestSavedConnection(ctx context.Context, tenantID uint64, id string) (*OntologyConnectionTestResult, error)
 	ListRemoteSchemas(ctx context.Context, tenantID uint64, id string) ([]string, error)
 	OpenConnector(ctx context.Context, tenantID uint64, id string) (connector.Connector, error)
+}
+
+// OntologySyncScheduler 定义基于 Cron 的外部业务数据源定时增量编译调度器接口。
+type OntologySyncScheduler interface {
+	IsAvailable() bool
+	Start(ctx context.Context) error
+	Stop()
+	StopWithin(timeout time.Duration)
+	UpsertSchedule(db *types.OntologyDatabase) error
+	RemoveSchedule(databaseID string)
+	EntryCount() int
 }
 
 // OntologyCompileStatusDTO 描述数据源当前的编译状态与近期编译运行记录。

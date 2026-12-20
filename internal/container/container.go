@@ -290,6 +290,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	must(container.Provide(service.NewOntologyDatabaseService))
 	must(container.Provide(service.NewOntologyCompileService))
 	must(container.Provide(service.NewOntologyGovernanceService))
+	must(container.Provide(service.NewOntologySyncScheduler))
 	must(container.Provide(service.NewDatasetService))
 	must(container.Provide(service.NewEvaluationService))
 	must(container.Provide(service.NewUserService))
@@ -755,13 +756,22 @@ func BuildContainer(container *dig.Container) *dig.Container {
 		semanticRepo interfaces.OntologySemanticRepository,
 		vecStore vector.Store,
 		modelSvc interfaces.ModelService,
+		taskInspector interfaces.TaskInspector,
 	) {
 		if compileSvc == nil {
 			return
 		}
 		compileSvc.SetSemanticRepository(semanticRepo)
 		compileSvc.SetPipeline(service.BuildOntologyCompilePipeline(dbSvc, catalogRepo, semanticRepo, vecStore, modelSvc))
+		if s, ok := compileSvc.(interface {
+			SetTaskInspector(interfaces.OntologyCompileTaskInspector)
+		}); ok {
+			if oi, ok := taskInspector.(interfaces.OntologyCompileTaskInspector); ok {
+				s.SetTaskInspector(oi)
+			}
+		}
 	}))
+	must(container.Invoke(startOntologySyncScheduler))
 	must(container.Invoke(func(
 		agents interfaces.AgentService,
 		sessions interfaces.SessionService,
@@ -2253,6 +2263,31 @@ func startDataSourceScheduler(scheduler *datasource.Scheduler, cleaner interface
 		scheduler.StopWithin(cleanupStepTimeout)
 		return nil
 	})
+}
+
+// startOntologySyncScheduler wires the ontology cron scheduler into OntologyDatabaseService,
+// starts it on PostgreSQL deployments, and registers graceful shutdown cleanup.
+// Lite (SQLite) mode safely skips startup.
+func startOntologySyncScheduler(
+	scheduler interfaces.OntologySyncScheduler,
+	dbSvc interfaces.OntologyDatabaseService,
+	cleaner interfaces.ResourceCleaner,
+) {
+	if dbSvc != nil && scheduler != nil {
+		dbSvc.SetSyncScheduler(scheduler)
+	}
+	if scheduler == nil || !scheduler.IsAvailable() {
+		return
+	}
+	if err := scheduler.Start(context.Background()); err != nil {
+		logger.Warnf(context.Background(), "[Container] ontology sync scheduler start failed: %v", err)
+	}
+	if cleaner != nil {
+		cleaner.RegisterWithName("OntologySyncScheduler", func() error {
+			scheduler.StopWithin(cleanupStepTimeout)
+			return nil
+		})
+	}
 }
 
 // startHousekeepingService starts the knowledge housekeeping cron and registers

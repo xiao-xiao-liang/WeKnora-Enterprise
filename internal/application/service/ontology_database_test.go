@@ -694,6 +694,8 @@ func TestOntologyDatabaseService_ScheduleValidationAndUpdates(t *testing.T) {
 	}{
 		{name: "empty cron", cron: "", tz: "UTC"},
 		{name: "high frequency cron", cron: "*/5 * * * *", tz: "UTC"},
+		{name: "relative every cron", cron: "@every 15m", tz: "UTC"},
+		{name: "local timezone rejected", cron: "0 2 * * *", tz: "Local"},
 		{name: "invalid timezone", cron: "0 2 * * *", tz: "Invalid/Zone"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -773,4 +775,104 @@ func TestOntologyDatabaseService_ScheduleValidationAndUpdates(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, turnedOff.SyncEnabled)
 	require.Nil(t, turnedOff.NextSyncAt)
+}
+
+type dbSvcStubScheduler struct {
+	mu       sync.Mutex
+	upserted []*types.OntologyDatabase
+	removed  []string
+}
+
+func (s *dbSvcStubScheduler) IsAvailable() bool               { return true }
+func (s *dbSvcStubScheduler) Start(context.Context) error     { return nil }
+func (s *dbSvcStubScheduler) Stop()                           {}
+func (s *dbSvcStubScheduler) StopWithin(time.Duration)        {}
+func (s *dbSvcStubScheduler) EntryCount() int                 { return 0 }
+func (s *dbSvcStubScheduler) UpsertSchedule(db *types.OntologyDatabase) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := *db
+	s.upserted = append(s.upserted, &cp)
+	return nil
+}
+func (s *dbSvcStubScheduler) RemoveSchedule(databaseID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.removed = append(s.removed, databaseID)
+}
+
+func TestOntologyDatabaseService_UpdateDatabaseScheduleAndHooks(t *testing.T) {
+	ctx := context.Background()
+	setTestAESKey(t, "0123456789abcdef0123456789abcdef")
+
+	repo := newStubOntologyDBRepo(true)
+	svc := newOntologyDatabaseServiceWithFactory(repo, nil, nil)
+	sched := &dbSvcStubScheduler{}
+	svc.SetSyncScheduler(sched)
+
+	// 创建启用调度的库应触发 UpsertSchedule
+	created, err := svc.CreateDatabase(ctx, 10, &interfaces.OntologyDatabaseCreateInput{
+		Name:         "hook-pg",
+		Dialect:      "postgres",
+		Host:         "db.example.com",
+		DatabaseName: "analytics",
+		Username:     "ro",
+		SyncEnabled:  true,
+		SyncCron:     "@hourly",
+		SyncTimezone: "Asia/Shanghai",
+	})
+	require.NoError(t, err)
+	require.Len(t, sched.upserted, 1)
+	require.Equal(t, created.ID, sched.upserted[0].ID)
+
+	// 独立 UpdateDatabaseSchedule 切换配置并清空错误
+	repo.items[created.ID].LastScheduleError = "stale error"
+	dto, err := svc.UpdateDatabaseSchedule(ctx, 10, created.ID, &interfaces.OntologyScheduleUpdateInput{
+		SyncEnabled:  true,
+		SyncCron:     "0 3 * * *",
+		SyncTimezone: "UTC",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "0 3 * * *", dto.SyncCron)
+	require.Equal(t, "UTC", dto.SyncTimezone)
+	require.Equal(t, "", dto.LastScheduleError)
+	require.NotNil(t, dto.NextSyncAt)
+	require.Len(t, sched.upserted, 2)
+
+	// 非法 Cron 返回 400 且不触发热更新
+	_, err = svc.UpdateDatabaseSchedule(ctx, 10, created.ID, &interfaces.OntologyScheduleUpdateInput{
+		SyncEnabled:  true,
+		SyncCron:     "*/5 * * * *",
+		SyncTimezone: "UTC",
+	})
+	require.Error(t, err)
+	appErr, ok := apperrors.IsAppError(err)
+	require.True(t, ok)
+	require.Equal(t, 400, appErr.HTTPCode)
+	require.Len(t, sched.upserted, 2)
+
+	// 跨租户更新返回 404 ErrOntologyDatabaseNotFound
+	_, err = svc.UpdateDatabaseSchedule(ctx, 99, created.ID, &interfaces.OntologyScheduleUpdateInput{
+		SyncEnabled: false,
+	})
+	require.ErrorIs(t, err, types.ErrOntologyDatabaseNotFound)
+
+	// 关闭调度并触发热更新
+	disabledDTO, err := svc.UpdateDatabaseSchedule(ctx, 10, created.ID, &interfaces.OntologyScheduleUpdateInput{
+		SyncEnabled: false,
+		SyncCron:    "0 3 * * *",
+	})
+	require.NoError(t, err)
+	require.False(t, disabledDTO.SyncEnabled)
+	require.Nil(t, disabledDTO.NextSyncAt)
+	require.Len(t, sched.upserted, 3)
+
+	// 删除库应触发 RemoveSchedule
+	require.NoError(t, svc.DeleteDatabase(ctx, 10, created.ID))
+	require.Equal(t, []string{created.ID}, sched.removed)
+
+	// Lite 模式返回 ErrOntologyUnavailable
+	liteSvc := NewOntologyDatabaseService(newStubOntologyDBRepo(false), nil)
+	_, err = liteSvc.UpdateDatabaseSchedule(ctx, 10, "db-1", &interfaces.OntologyScheduleUpdateInput{SyncEnabled: false})
+	require.ErrorIs(t, err, types.ErrOntologyUnavailable)
 }

@@ -38,6 +38,10 @@ func (s *routerStubOntologyService) ListDatabases(context.Context, uint64) ([]*i
 func (s *routerStubOntologyService) UpdateDatabase(context.Context, uint64, string, *interfaces.OntologyDatabaseUpdateInput) (*interfaces.OntologyDatabaseDTO, error) {
 	return &interfaces.OntologyDatabaseDTO{ID: "db-1"}, nil
 }
+func (s *routerStubOntologyService) UpdateDatabaseSchedule(context.Context, uint64, string, *interfaces.OntologyScheduleUpdateInput) (*interfaces.OntologyDatabaseDTO, error) {
+	return &interfaces.OntologyDatabaseDTO{ID: "db-1"}, nil
+}
+func (s *routerStubOntologyService) SetSyncScheduler(interfaces.OntologySyncScheduler) {}
 func (s *routerStubOntologyService) DeleteDatabase(context.Context, uint64, string) error {
 	return nil
 }

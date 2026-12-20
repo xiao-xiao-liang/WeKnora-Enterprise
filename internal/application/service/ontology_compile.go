@@ -26,19 +26,79 @@ import (
 const (
 	defaultOntologyCompileTimeout     = 30 * time.Minute
 	ontologyCompileStatusWriteTimeout = 10 * time.Second
+	defaultDedupRollbackAttempts      = 3
+	defaultDedupRollbackRetryDelay    = 100 * time.Millisecond
+	defaultStalePendingCompileTTL     = 10 * time.Minute
 	defaultRecentCompilationRunsLimit = 10
 	defaultOntologyBrowsePageSize     = 50
 	maxOntologyBrowsePageSize         = 200
 	maxOntologyCompileErrorLen        = 4096
+	ontologyCompileStatsTaskIDKey     = "_asynq_task_id"
 )
+
+func extractOntologyCompileTaskID(run *types.OntologyCompilationRun) string {
+	if run == nil || run.Stats == nil {
+		return ""
+	}
+	raw, ok := run.Stats[ontologyCompileStatsTaskIDKey].(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(raw)
+}
+
+func stripInternalCompilationRunStats(run *types.OntologyCompilationRun) *types.OntologyCompilationRun {
+	if run == nil {
+		return nil
+	}
+	cp := cloneCompilationRun(run)
+	delete(cp.Stats, ontologyCompileStatsTaskIDKey)
+	return cp
+}
 
 // ErrOntologyCompilerNotConfigured 表示尚未装配实际的离线编译管线（Stage 1~3）。
 var ErrOntologyCompilerNotConfigured = errors.New("ontology compiler pipeline is not configured")
+
+type ontologyCompileTaskIDKey struct{}
+
+// WithOntologyCompileTaskID 在 context 中附带确定性 Asynq TaskID，用于定时调度多实例去重。
+func WithOntologyCompileTaskID(ctx context.Context, taskID string) context.Context {
+	trimmed := strings.TrimSpace(taskID)
+	if trimmed == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, ontologyCompileTaskIDKey{}, trimmed)
+}
+
+func ontologyCompileTaskIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	val, _ := ctx.Value(ontologyCompileTaskIDKey{}).(string)
+	return strings.TrimSpace(val)
+}
 
 var ontologyCompileStageOrder = map[string]int{
 	types.OntologyCompileStageIngest:     1,
 	types.OntologyCompileStagePerTable:   2,
 	types.OntologyCompileStageCrossTable: 3,
+}
+
+type atomicPendingRunCanceler interface {
+	CancelPendingCompilationRun(ctx context.Context, tenantID uint64, databaseID, runID, reason string) (bool, error)
+}
+
+type atomicPendingRunClaimer interface {
+	ClaimPendingCompilationRun(ctx context.Context, tenantID uint64, databaseID, runID string, startedAt time.Time) (bool, error)
+}
+
+type atomicOrphanedPendingRestorer interface {
+	RestoreOrphanedPendingDatabaseStatus(ctx context.Context, tenantID uint64, databaseID string) (bool, error)
+}
+
+type dedupRollbackAttemptState struct {
+	run         *types.OntologyCompilationRun
+	runCanceled bool
 }
 
 type ontologyCompileService struct {
@@ -51,6 +111,14 @@ type ontologyCompileService struct {
 
 	pipelineMu sync.RWMutex
 	pipeline   interfaces.OntologyCompilePipeline
+
+	taskInspectorMu sync.RWMutex
+	taskInspector   interfaces.OntologyCompileTaskInspector
+
+	dedupRollbackAttempts   int
+	dedupRollbackRetryDelay time.Duration
+	stalePendingTTL         time.Duration
+	nowFn                   func() time.Time
 }
 
 // NewOntologyCompileService 创建离线语义本体编译任务调度与生命周期管理服务。
@@ -69,10 +137,14 @@ func newOntologyCompileServiceWithPipeline(
 	pipeline interfaces.OntologyCompilePipeline,
 ) interfaces.OntologyCompileService {
 	return &ontologyCompileService{
-		dbRepo:      dbRepo,
-		catalogRepo: catalogRepo,
-		enqueuer:    enqueuer,
-		pipeline:    pipeline,
+		dbRepo:                  dbRepo,
+		catalogRepo:             catalogRepo,
+		enqueuer:                enqueuer,
+		pipeline:                pipeline,
+		dedupRollbackAttempts:   defaultDedupRollbackAttempts,
+		dedupRollbackRetryDelay: defaultDedupRollbackRetryDelay,
+		stalePendingTTL:         defaultStalePendingCompileTTL,
+		nowFn:                   func() time.Time { return time.Now().UTC() },
 	}
 }
 
@@ -104,6 +176,19 @@ func (s *ontologyCompileService) getSemanticRepository() interfaces.OntologySema
 	s.semanticMu.RLock()
 	defer s.semanticMu.RUnlock()
 	return s.semanticRepo
+}
+
+// SetTaskInspector 注入队列存活探针，用于在恢复过期 pending 编译记录前确认队列中已无存活任务。
+func (s *ontologyCompileService) SetTaskInspector(inspector interfaces.OntologyCompileTaskInspector) {
+	s.taskInspectorMu.Lock()
+	defer s.taskInspectorMu.Unlock()
+	s.taskInspector = inspector
+}
+
+func (s *ontologyCompileService) getTaskInspector() interfaces.OntologyCompileTaskInspector {
+	s.taskInspectorMu.RLock()
+	defer s.taskInspectorMu.RUnlock()
+	return s.taskInspector
 }
 
 // BuildOntologyCompilePipeline 装配连接器与三阶段编译管线（Stage 1~3），供服务 DI 与异步任务执行器调用。
@@ -172,18 +257,28 @@ func (s *ontologyCompileService) TriggerCompile(
 		return nil, errors.New("task enqueuer is not configured")
 	}
 
-	now := time.Now().UTC()
+	// 尝试编译前从数据库自愈遗留的过期 pending run 或孤儿 pending 库状态（跨进程重启安全，无内存队列）。
+	s.recoverStalePendingCompilation(ctx, tenantID, dbID)
+
+	now := s.currentTime()
+	runID := uuid.NewString()
+	taskID := ontologyCompileTaskIDFromContext(ctx)
+	if taskID == "" {
+		taskID = "ont-run:" + runID
+	}
 	run := &types.OntologyCompilationRun{
-		ID:         uuid.NewString(),
+		ID:         runID,
 		TenantID:   tenantID,
 		DatabaseID: dbID,
 		Mode:       normalizedMode,
 		Status:     types.OntologyCompileStatusPending,
 		Stage:      "",
 		Progress:   0,
-		Stats:      types.JSONMap{},
-		CreatedAt:  now,
-		UpdatedAt:  now,
+		Stats: types.JSONMap{
+			ontologyCompileStatsTaskIDKey: taskID,
+		},
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
 	if err := s.catalogRepo.TryStartCompilationRun(ctx, run); err != nil {
 		return nil, err
@@ -203,17 +298,25 @@ func (s *ontologyCompileService) TriggerCompile(
 	}
 
 	task := asynq.NewTask(types.TypeOntologyCompile, body)
-	if _, err := s.enqueuer.Enqueue(
-		task,
+	enqueueOpts := []asynq.Option{
 		asynq.Queue(types.QueueOntology),
 		asynq.MaxRetry(0),
 		asynq.Timeout(defaultOntologyCompileTimeout),
-	); err != nil {
+		asynq.TaskID(taskID),
+	}
+	if _, err := s.enqueuer.Enqueue(task, enqueueOpts...); err != nil {
+		if errors.Is(err, asynq.ErrTaskIDConflict) {
+			if rbErr := s.rollbackDedupEnqueueConflict(ctx, run); rbErr != nil {
+				// 回滚失败时故意不包装 asynq.ErrTaskIDConflict，确保调度器记录 last_schedule_error 暴露状态风险。
+				return nil, fmt.Errorf("rollback deduplicated ontology compile run %s failed (original conflict: %v): %w", run.ID, err, rbErr)
+			}
+			return nil, fmt.Errorf("enqueue ontology compile task: %w", err)
+		}
 		s.rollbackEnqueueFailure(ctx, run, err.Error())
 		return nil, fmt.Errorf("enqueue ontology compile task: %w", err)
 	}
 
-	return cloneCompilationRun(run), nil
+	return stripInternalCompilationRunStats(run), nil
 }
 
 func (s *ontologyCompileService) GetCompileStatus(
@@ -242,6 +345,12 @@ func (s *ontologyCompileService) GetCompileStatus(
 	}
 	if runs == nil {
 		runs = []*types.OntologyCompilationRun{}
+	} else {
+		sanitized := make([]*types.OntologyCompilationRun, 0, len(runs))
+		for _, item := range runs {
+			sanitized = append(sanitized, stripInternalCompilationRunStats(item))
+		}
+		runs = sanitized
 	}
 
 	var latest *types.OntologyCompilationRun
@@ -737,7 +846,7 @@ func (s *ontologyCompileService) Handle(ctx context.Context, t *asynq.Task) erro
 	if run == nil || run.DatabaseID != payload.DatabaseID {
 		return fmt.Errorf("ontology compilation run %q not found for database %q: %w", payload.RunID, payload.DatabaseID, asynq.SkipRetry)
 	}
-	if isTerminalOntologyCompileStatus(run.Status) {
+	if run.Status != types.OntologyCompileStatusPending {
 		return nil
 	}
 
@@ -756,24 +865,24 @@ func (s *ontologyCompileService) Handle(ctx context.Context, t *asynq.Task) erro
 	}
 
 	startedAt := time.Now().UTC()
-	run.Status = types.OntologyCompileStatusRunning
-	run.Stage = types.OntologyCompileStageIngest
-	run.Progress = 0
-	run.ErrorMessage = ""
-	if run.Stats == nil {
-		run.Stats = types.JSONMap{}
-	}
-	run.StartedAt = &startedAt
-	run.FinishedAt = nil
-	run.UpdatedAt = startedAt
-
-	if err := s.catalogRepo.UpdateCompilationRun(ctx, run); err != nil {
+	claimed, err := s.claimPendingCompilationRun(ctx, payload.TenantID, payload.DatabaseID, run, startedAt)
+	if err != nil {
+		if errors.Is(err, types.ErrOntologyDatabaseNotFound) {
+			finished := time.Now().UTC()
+			run.Status = types.OntologyCompileStatusCanceled
+			run.ErrorMessage = "target database no longer exists"
+			run.FinishedAt = &finished
+			run.UpdatedAt = finished
+			_ = s.catalogRepo.UpdateCompilationRun(ctx, run)
+			return nil
+		}
 		return err
 	}
-	if err := s.dbRepo.UpdateCompileStatus(ctx, payload.TenantID, payload.DatabaseID, types.OntologyCompileStatusRunning, nil); err != nil {
-		s.finalizeFailure(ctx, run, err)
-		return err
+	if !claimed {
+		logger.Infof(ctx, "[OntologyCompile] skipped run=%s for db=%s because it is no longer pending", run.ID, payload.DatabaseID)
+		return nil
 	}
+	delete(run.Stats, ontologyCompileStatsTaskIDKey)
 
 	mode := run.Mode
 	if strings.TrimSpace(mode) == "" {
@@ -854,6 +963,281 @@ func (s *ontologyCompileService) rollbackEnqueueFailure(ctx context.Context, run
 	if err := s.dbRepo.UpdateCompileStatus(writeCtx, run.TenantID, run.DatabaseID, types.OntologyCompileStatusFailed, nil); err != nil {
 		logger.Warnf(ctx, "[OntologyCompile] failed to roll back database %s compile status: %v", run.DatabaseID, err)
 	}
+}
+
+func (s *ontologyCompileService) currentTime() time.Time {
+	if s.nowFn != nil {
+		return s.nowFn().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// rollbackDedupEnqueueConflict 处理多实例同分钟投递导致的 asynq.ErrTaskIDConflict：
+// 1. 优先调用数据库单事务原子 CancelPendingCompilationRun（同步重试默认 3 次），杜绝部分成功分裂；
+// 2. 不支持原子取消的仓储回退为幂等两步取消+恢复（取消失败绝不恢复库状态）；
+// 3. 全部重试失败仍返回错误触发告警，后续由数据库级 recoverStalePendingCompilation 在本进程或重启后自愈。
+func (s *ontologyCompileService) rollbackDedupEnqueueConflict(ctx context.Context, run *types.OntologyCompilationRun) error {
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ontologyCompileStatusWriteTimeout)
+	defer cancel()
+
+	finishedAt := s.currentTime()
+	run.Status = types.OntologyCompileStatusCanceled
+	run.ErrorMessage = "deduplicated: task already enqueued by another instance"
+	run.FinishedAt = &finishedAt
+	run.UpdatedAt = finishedAt
+
+	entry := &dedupRollbackAttemptState{run: cloneCompilationRun(run)}
+	attempts := s.dedupRollbackAttempts
+	if attempts <= 0 {
+		attempts = 1
+	}
+	delay := s.dedupRollbackRetryDelay
+
+	var lastErr error
+	for attempt := 0; attempt < attempts; attempt++ {
+		if attempt > 0 && delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-writeCtx.Done():
+				timer.Stop()
+				if lastErr == nil {
+					lastErr = writeCtx.Err()
+				}
+				return lastErr
+			case <-timer.C:
+			}
+		}
+		if err := s.rollbackDedupEnqueueConflictOnce(writeCtx, entry); err != nil {
+			lastErr = err
+			continue
+		}
+		return nil
+	}
+	return lastErr
+}
+
+func (s *ontologyCompileService) rollbackDedupEnqueueConflictOnce(ctx context.Context, entry *dedupRollbackAttemptState) error {
+	if entry == nil || entry.run == nil {
+		return nil
+	}
+	run := entry.run
+	if canceler, ok := s.catalogRepo.(atomicPendingRunCanceler); ok {
+		if _, err := canceler.CancelPendingCompilationRun(ctx, run.TenantID, run.DatabaseID, run.ID, run.ErrorMessage); err != nil {
+			logger.Warnf(ctx, "[OntologyCompile] atomic cancel of deduplicated run %s failed: %s", run.ID, redactOntologySecrets(err.Error()))
+			return fmt.Errorf("cancel deduplicated run: %w", err)
+		}
+		entry.runCanceled = true
+		return nil
+	}
+
+	if !entry.runCanceled {
+		if err := s.catalogRepo.UpdateCompilationRun(ctx, run); err != nil {
+			logger.Warnf(ctx, "[OntologyCompile] failed to mark deduplicated run %s as canceled: %s", run.ID, redactOntologySecrets(err.Error()))
+			return fmt.Errorf("cancel deduplicated run: %w", err)
+		}
+		entry.runCanceled = true
+	}
+
+	activeRun, err := s.catalogRepo.GetActiveCompilationRun(ctx, run.TenantID, run.DatabaseID)
+	if err != nil {
+		logger.Warnf(ctx, "[OntologyCompile] failed to check active compilation runs for db=%s after deduplication: %s", run.DatabaseID, redactOntologySecrets(err.Error()))
+		return fmt.Errorf("check active compilation runs: %w", err)
+	}
+	if activeRun != nil {
+		return nil
+	}
+
+	db, err := s.dbRepo.GetByID(ctx, run.TenantID, run.DatabaseID)
+	if err != nil {
+		logger.Warnf(ctx, "[OntologyCompile] failed to load database %s after task deduplication: %s", run.DatabaseID, redactOntologySecrets(err.Error()))
+		return fmt.Errorf("reload database status: %w", err)
+	}
+	if db == nil || db.CompileStatus != types.OntologyCompileStatusPending {
+		return nil
+	}
+	restoreStatus := types.OntologyCompileStatusIdle
+	if db.LastCompiledAt != nil {
+		restoreStatus = types.OntologyCompileStatusSucceeded
+	}
+	if err := s.dbRepo.UpdateCompileStatus(ctx, run.TenantID, run.DatabaseID, restoreStatus, nil); err != nil {
+		logger.Warnf(ctx, "[OntologyCompile] failed to restore database %s compile status after deduplication: %s", run.DatabaseID, redactOntologySecrets(err.Error()))
+		return fmt.Errorf("restore database status: %w", err)
+	}
+	return nil
+}
+
+// claimPendingCompilationRun 原子认领未启动的 pending 编译记录并转换为 running。
+// 优先通过数据库行锁事务与恢复取消互斥，避免 Worker 复活已被取消的运行记录。
+func (s *ontologyCompileService) claimPendingCompilationRun(
+	ctx context.Context,
+	tenantID uint64,
+	databaseID string,
+	run *types.OntologyCompilationRun,
+	startedAt time.Time,
+) (bool, error) {
+	if claimer, ok := s.catalogRepo.(atomicPendingRunClaimer); ok {
+		claimed, err := claimer.ClaimPendingCompilationRun(ctx, tenantID, databaseID, run.ID, startedAt)
+		if err != nil || !claimed {
+			return false, err
+		}
+		run.Status = types.OntologyCompileStatusRunning
+		run.Stage = types.OntologyCompileStageIngest
+		run.Progress = 0
+		run.ErrorMessage = ""
+		if run.Stats == nil {
+			run.Stats = types.JSONMap{}
+		}
+		run.StartedAt = &startedAt
+		run.FinishedAt = nil
+		run.UpdatedAt = startedAt
+		return true, nil
+	}
+
+	latest, err := s.catalogRepo.GetCompilationRunByID(ctx, tenantID, run.ID)
+	if err != nil {
+		return false, err
+	}
+	if latest == nil || latest.DatabaseID != databaseID || latest.Status != types.OntologyCompileStatusPending || latest.StartedAt != nil {
+		return false, nil
+	}
+	run.Status = types.OntologyCompileStatusRunning
+	run.Stage = types.OntologyCompileStageIngest
+	run.Progress = 0
+	run.ErrorMessage = ""
+	if run.Stats == nil {
+		run.Stats = types.JSONMap{}
+	}
+	run.StartedAt = &startedAt
+	run.FinishedAt = nil
+	run.UpdatedAt = startedAt
+
+	if err := s.catalogRepo.UpdateCompilationRun(ctx, run); err != nil {
+		return false, err
+	}
+	if err := s.dbRepo.UpdateCompileStatus(ctx, tenantID, databaseID, types.OntologyCompileStatusRunning, nil); err != nil {
+		s.finalizeFailure(ctx, run, err)
+		return false, err
+	}
+	return true, nil
+}
+
+// recoverStalePendingCompilation 基于数据库持久化状态与队列存活探针安全恢复遗留 pending 编译：
+// 1. 若数据库已无任何活跃 run（pending/running），无需等待 TTL、无需队列检测，立即恢复孤儿 pending 库状态；
+// 2. 若存在过期未启动的 pending run（started_at IS NULL && updated_at <= staleBefore），
+//    必须先经 OntologyCompileTaskInspector 确认队列中已无对应存活任务（fail-closed：探针缺失或报错一律延后）；
+// 3. 确认队列无存活任务后，定向调用原子 CancelPendingCompilationRun 与 Worker 认领互斥取消。
+func (s *ontologyCompileService) recoverStalePendingCompilation(ctx context.Context, tenantID uint64, databaseID string) {
+	if !s.IsAvailable() || tenantID == 0 || strings.TrimSpace(databaseID) == "" {
+		return
+	}
+	ttl := s.stalePendingTTL
+	if ttl <= 0 {
+		ttl = defaultStalePendingCompileTTL
+	}
+	now := s.currentTime()
+	staleBefore := now.Add(-ttl)
+
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ontologyCompileStatusWriteTimeout)
+	defer cancel()
+
+	activeRun, err := s.catalogRepo.GetActiveCompilationRun(writeCtx, tenantID, databaseID)
+	if err != nil {
+		logger.Warnf(writeCtx, "[OntologyCompile] failed to query active run during stale recovery for db=%s: %s", databaseID, redactOntologySecrets(err.Error()))
+		return
+	}
+
+	// 分支 A：已无任何活跃 run，仅恢复孤儿 pending 库状态。
+	if activeRun == nil {
+		if restorer, ok := s.catalogRepo.(atomicOrphanedPendingRestorer); ok {
+			restored, err := restorer.RestoreOrphanedPendingDatabaseStatus(writeCtx, tenantID, databaseID)
+			if err != nil {
+				logger.Warnf(writeCtx, "[OntologyCompile] orphaned pending recovery failed for db=%s: %s", databaseID, redactOntologySecrets(err.Error()))
+				return
+			}
+			if restored {
+				logger.Infof(writeCtx, "[OntologyCompile] recovered orphaned pending database status for db=%s", databaseID)
+			}
+			return
+		}
+		db, err := s.dbRepo.GetByID(writeCtx, tenantID, databaseID)
+		if err != nil || db == nil || db.CompileStatus != types.OntologyCompileStatusPending {
+			return
+		}
+		restoreStatus := types.OntologyCompileStatusIdle
+		if db.LastCompiledAt != nil {
+			restoreStatus = types.OntologyCompileStatusSucceeded
+		}
+		if err := s.dbRepo.UpdateCompileStatus(writeCtx, tenantID, databaseID, restoreStatus, nil); err != nil {
+			logger.Warnf(writeCtx, "[OntologyCompile] failed to restore orphaned pending status for db=%s: %s", databaseID, redactOntologySecrets(err.Error()))
+			return
+		}
+		logger.Infof(writeCtx, "[OntologyCompile] recovered orphaned pending database status for db=%s -> %s", databaseID, restoreStatus)
+		return
+	}
+
+	// 分支 B：存在活跃 run，仅处理超过 TTL 且尚未启动的 pending run。
+	if activeRun.Status != types.OntologyCompileStatusPending || activeRun.StartedAt != nil || activeRun.UpdatedAt.IsZero() || activeRun.UpdatedAt.After(staleBefore) {
+		return
+	}
+
+	// 队列存活判定（fail-closed）：探针不可用、后端错误或任务仍在队列中时，一律跳过不取消。
+	inspector := s.getTaskInspector()
+	if inspector == nil {
+		logger.Debugf(writeCtx, "[OntologyCompile] skip stale pending recovery for db=%s run=%s: task inspector unavailable", databaseID, activeRun.ID)
+		return
+	}
+	taskID := extractOntologyCompileTaskID(activeRun)
+	live, err := inspector.HasLiveOntologyCompileTask(writeCtx, activeRun.ID, taskID)
+	if err != nil {
+		logger.Warnf(writeCtx, "[OntologyCompile] queue liveness probe failed for db=%s run=%s, deferring recovery: %s", databaseID, activeRun.ID, redactOntologySecrets(err.Error()))
+		return
+	}
+	if live {
+		logger.Debugf(writeCtx, "[OntologyCompile] keep stale-looking pending run=%s for db=%s because task is still live in queue", activeRun.ID, databaseID)
+		return
+	}
+
+	if canceler, ok := s.catalogRepo.(atomicPendingRunCanceler); ok {
+		canceled, err := canceler.CancelPendingCompilationRun(writeCtx, tenantID, databaseID, activeRun.ID, "recovered stale pending compilation run")
+		if err != nil {
+			logger.Warnf(writeCtx, "[OntologyCompile] atomic stale pending cancel failed for db=%s run=%s: %s", databaseID, activeRun.ID, redactOntologySecrets(err.Error()))
+			return
+		}
+		if canceled {
+			logger.Infof(writeCtx, "[OntologyCompile] recovered stale pending compilation run=%s for db=%s", activeRun.ID, databaseID)
+		}
+		return
+	}
+
+	latest, err := s.catalogRepo.GetCompilationRunByID(writeCtx, tenantID, activeRun.ID)
+	if err != nil || latest == nil || latest.DatabaseID != databaseID || latest.Status != types.OntologyCompileStatusPending || latest.StartedAt != nil {
+		return
+	}
+	latest.Status = types.OntologyCompileStatusCanceled
+	latest.ErrorMessage = "recovered stale pending compilation run"
+	latest.FinishedAt = &now
+	latest.UpdatedAt = now
+	if err := s.catalogRepo.UpdateCompilationRun(writeCtx, latest); err != nil {
+		logger.Warnf(writeCtx, "[OntologyCompile] failed to cancel stale pending run %s for db=%s: %s", latest.ID, databaseID, redactOntologySecrets(err.Error()))
+		return
+	}
+	activeAfter, err := s.catalogRepo.GetActiveCompilationRun(writeCtx, tenantID, databaseID)
+	if err != nil || activeAfter != nil {
+		return
+	}
+	db, err := s.dbRepo.GetByID(writeCtx, tenantID, databaseID)
+	if err != nil || db == nil || db.CompileStatus != types.OntologyCompileStatusPending {
+		return
+	}
+	restoreStatus := types.OntologyCompileStatusIdle
+	if db.LastCompiledAt != nil {
+		restoreStatus = types.OntologyCompileStatusSucceeded
+	}
+	if err := s.dbRepo.UpdateCompileStatus(writeCtx, tenantID, databaseID, restoreStatus, nil); err != nil {
+		logger.Warnf(writeCtx, "[OntologyCompile] failed to restore orphaned pending status for db=%s: %s", databaseID, redactOntologySecrets(err.Error()))
+		return
+	}
+	logger.Infof(writeCtx, "[OntologyCompile] recovered stale pending compilation run=%s for db=%s -> %s", latest.ID, databaseID, restoreStatus)
 }
 
 func (s *ontologyCompileService) failRunBestEffort(ctx context.Context, run *types.OntologyCompilationRun, errMsg string) {

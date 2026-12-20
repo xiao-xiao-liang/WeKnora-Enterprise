@@ -1625,6 +1625,10 @@ func (s *stubServiceDBService) ListDatabases(context.Context, uint64) ([]*interf
 func (s *stubServiceDBService) UpdateDatabase(context.Context, uint64, string, *interfaces.OntologyDatabaseUpdateInput) (*interfaces.OntologyDatabaseDTO, error) {
 	return nil, nil
 }
+func (s *stubServiceDBService) UpdateDatabaseSchedule(context.Context, uint64, string, *interfaces.OntologyScheduleUpdateInput) (*interfaces.OntologyDatabaseDTO, error) {
+	return nil, nil
+}
+func (s *stubServiceDBService) SetSyncScheduler(interfaces.OntologySyncScheduler) {}
 func (s *stubServiceDBService) DeleteDatabase(context.Context, uint64, string) error {
 	return nil
 }
